@@ -12,14 +12,14 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 
-**WhatsMySpeed** is a lightweight, native Windows 11 network speed monitor and speed test app built in pure Go and Win32 APIs (zero CGO). It sits cleanly on the Windows 11 taskbar beside the system tray overflow chevron (`^`) and matches Windows Light, Dark, and High Contrast themes.
+**WhatsMySpeed** is a free, open-source, lightweight internet speed monitor and speed test app built for Windows 11. It displays live upload and download speeds directly on your taskbar beside the system tray.
 
-## Install
+## ⬇️ Install
 
-- **Microsoft Store (Recommended):** [Download WhatsMySpeed](https://apps.microsoft.com/store/detail/9NJJNDC6VC3Q?cid=DevShareMCLPCS) (signed MSIX package, automatic updates, and clean uninstall).
+- **Microsoft Store (Recommended):** [Download WhatsMySpeed](https://apps.microsoft.com/store/detail/9NJJNDC6VC3Q?cid=DevShareMCLPCS) for automatic updates and clean uninstall.
 - **Standalone EXE / ZIP:** Download the latest portable build (`checksums.txt` included) from [GitHub Releases](https://github.com/theshubh77/WhatsMySpeed/releases/latest).
 
-## Screenshots
+## 📸 Screenshots
 
 <table>
   <tr>
@@ -44,23 +44,54 @@
   </tr>
 </table>
 
-## Features
+## ✨ Features
 
-- **Real-Time Taskbar Speed Meter:** Polls active network adapters every second via `GetIfTable2`, filtering out loopback and virtual filter shims to avoid double counting.
-- **Bytes/s & Bits/s Formatting:** Scales automatically from `B/s` to `GB/s` or `bps` to `Gbps` using fixed-width columns so numbers stay steady.
-- **Customizable Overlay & Quick Menu:**
-  - **Display Modes:** `Show Both`, `Download Only`, `Upload Only`, `Hide Speed`
-  - **Label Styles:** `Arrows` (vector icons), `U / D`, or `Up / Down`
-  - **Layouts:** `Stacked (Upload Top)`, `Stacked (Download Top)`, `Inline`, and `Compact` across horizontal and vertical taskbars
-  - **Context Menu:** Custom Windows 11 rounded popup menu from both the tray icon and taskbar meter
-- **Native Hover Tooltip:** Native `tooltips_class32` hover popup with DPI-scaled text, bold vector direction arrows, and double-buffered live updates.
-- **Built-In Speed Test & Dashboard:**
-  - Open by launching `WhatsMySpeed.exe`, clicking the tray icon, double-clicking the taskbar meter, or selecting **Open WhatsMySpeed**.
-  - Includes a 270-degree animated gauge running Ping (`8` probes), Download (`8s`), and Upload (`8s`) tests over `4` parallel streams against Cloudflare Edge.
-  - Includes Light/Dark/System theme switching, live header speeds, and a `Start with Windows` toggle.
-- **Native Windows 11 Behavior:** Supports Per-Monitor V2 DPI scaling, Explorer restarts, taskbar auto-hide, fullscreen hiding, third-party taskbar topmost fallback, single-instance focus, `--tray` silent startup, and local JSON config persistence.
+- **Live upload and download speeds right on your taskbar:** Updates every second and automatically scales from `B/s` to `GB/s` or `bps` to `Gbps` without jumping around.
+- **Built-in internet speed test:** Test Ping, Download, and Upload speeds in one click directly from the dashboard, with no browser tabs needed.
+- **Customize labels, display modes, and taskbar layouts:**
+  - **Show:** `Both`, `Download`, `Upload`, or `Hide`
+  - **Labels:** `Arrows`, `U / D`, or `Up / Down`
+  - **Layouts:** `Stacked (Upload Top)`, `Stacked (Download Top)`, `Inline`, or `Compact`
+  - **Units:** `Bytes/s (MB/s)` or `Bits/s (Mbps)`
+  - **Quick access:** Right-click the taskbar meter or tray icon anytime, or hover to view live speeds.
+- **Matches Windows Light and Dark themes automatically:** Also supports manual Light/Dark switching and High Contrast mode.
+- **Free, open-source, and ad-free with zero tracking:** Uses around 5-6 MB of RAM in the background, supports `Start with Windows`, hides during fullscreen apps, and stores settings only on your PC.
 
-## Project Structure
+## ⚙️ Settings
+
+All preferences are saved locally in `%APPDATA%\WhatsMySpeed\config.json` (or inside your app container if installed from the Microsoft Store):
+
+```json
+{
+  "display_mode": "both",
+  "speed_unit": "bytes",
+  "label_style": "arrows",
+  "layout": "stacked_up",
+  "theme": "system",
+  "start_with_windows": true
+}
+```
+
+See [PRIVACY.md](PRIVACY.md) for privacy details.
+
+## 🛠️ Build from Source
+
+Requires Windows 11 (x64) and Go 1.27+ (`CGO_ENABLED=0`).
+
+```powershell
+# Build standalone WhatsMySpeed.exe
+.\build.ps1
+.\WhatsMySpeed.exe
+
+# Run tests and checks
+go test -v -count=1 ./...
+go vet ./...
+```
+
+Use `--tray` to start silently in the taskbar and tray.
+
+<details>
+<summary>Project Structure &amp; MSIX Packaging</summary>
 
 ```text
 WhatsMySpeed/
@@ -77,73 +108,21 @@ WhatsMySpeed/
 └── build-msix.ps1          # Stage and package MSIX installer
 ```
 
-## Build & Run
-
-### Prerequisites
-
-- Windows 11 (x64)
-- Go 1.27+ (pure Go, `CGO_ENABLED=0`)
-
-### Build executable
-
-```powershell
-.\build.ps1
-.\WhatsMySpeed.exe
-```
-
-Or with `go build`:
-
-```powershell
-go build -trimpath -ldflags="-s -w -H=windowsgui" -o WhatsMySpeed.exe ./cmd/whatsmyspeed
-.\WhatsMySpeed.exe
-```
-
-Use `--tray` to start silently in the taskbar and tray.
-
-### Build MSIX package
+Build an MSIX package:
 
 ```powershell
 .\build-msix.ps1
 ```
 
-Override Store identity flags cleanly via CLI when packaging a signed release:
+Override Store identity flags when packaging a release:
 
 ```powershell
 .\build-msix.ps1 -IdentityName "YourPublisher.WhatsMySpeed" -Publisher "CN=YOUR_PUBLISHER_ID" -PublisherDisplayName "Your Publisher Name" -Version "1.0.0.0"
 ```
 
-### Run tests & checks
+</details>
 
-```powershell
-go test -v -count=1 ./...
-go vet ./...
-```
-
-## Configuration
-
-Settings are saved locally at `%APPDATA%\WhatsMySpeed\config.json`:
-
-```json
-{
-  "display_mode": "both",
-  "speed_unit": "bytes",
-  "label_style": "arrows",
-  "layout": "stacked_up",
-  "theme": "system",
-  "start_with_windows": true
-}
-```
-
-- `display_mode`: `"both"` (default), `"download"`, `"upload"`, `"hide"`
-- `speed_unit`: `"bytes"` (default) or `"bits"`
-- `label_style`: `"arrows"` (default), `"ud"`, `"words"`
-- `layout`: `"stacked_up"` (default), `"stacked_down"`, `"inline"`, `"compact"`
-- `theme`: `"system"` (default), `"dark"`, `"light"`
-- `start_with_windows`: `true` (default) or `false`
-
-See [PRIVACY.md](PRIVACY.md) for privacy details.
-
-## Contributing
+## 🤝 Contributing
 
 Pull requests and bug reports are welcome. Run `go test ./...` and `go vet ./...` before submitting changes.
 
@@ -153,7 +132,7 @@ Created and maintained by [Shubham Bhamare](https://github.com/theshubh77).
 
 If you find this project useful, consider giving the repository a ⭐!
 
-## License & Credits
+## 📄 License & Credits
 
 - Licensed under the [MIT License](LICENSE).
 - App icon based on `andrsrxn:wifi-in-out` by [Andrés Raxón](https://github.com/andrsrxn/icons) (MIT License).
