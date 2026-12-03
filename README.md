@@ -28,8 +28,8 @@
       <strong>Live Taskbar Speed Meter</strong>
     </td>
     <td align="center">
-      <img src="docs/screenshots/2-controls.webp" alt="Flexible Controls and Units" width="420" /><br />
-      <strong>Flexible Controls &amp; Units</strong>
+      <img src="docs/screenshots/2-controls.webp" alt="Flexible Controls and Layouts" width="420" /><br />
+      <strong>Flexible Controls &amp; Layouts</strong>
     </td>
   </tr>
   <tr>
