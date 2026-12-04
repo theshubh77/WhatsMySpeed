@@ -137,8 +137,8 @@ func TestDefaultOptionsIndustryStandards(t *testing.T) {
 		t.Fatalf("expected UploadChunkBytes >= 4MB to avoid per-MB RTT stalls, got %d", opts.UploadChunkBytes)
 	}
 	tr, ok := opts.Client.Transport.(*http.Transport)
-	if !ok || tr.TLSNextProto == nil || tr.Proxy == nil || !tr.DisableCompression {
-		t.Fatal("expected HTTP/2 disabled, proxy resolver, and DisableCompression configured on default transport")
+	if !ok || tr.TLSNextProto == nil || tr.Proxy == nil || !tr.DisableCompression || tr.MaxIdleConnsPerHost < 24 {
+		t.Fatal("expected HTTP/2 disabled, proxy resolver, DisableCompression, and multi-Gig connection pool on default transport")
 	}
 }
 
@@ -290,5 +290,39 @@ func TestMeasureDownloadMidStreamTransientRetry(t *testing.T) {
 	}, nil)
 	if res.Phase != PhaseDone || res.DownloadMbps <= 0 {
 		t.Fatalf("expected Run to recover from transient mid-stream reset, got phase=%s err=%q mbps=%.2f", res.Phase, res.Error, res.DownloadMbps)
+	}
+}
+
+func TestAdaptiveMultiGigStreamScaling(t *testing.T) {
+	payload := make([]byte, 512*1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/__down":
+			w.WriteHeader(http.StatusOK)
+			if r.URL.Query().Get("bytes") == "0" {
+				return
+			}
+			_, _ = w.Write(payload)
+		case "/__up":
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	res := Run(context.Background(), Options{
+		BaseURL:          srv.URL,
+		PingCount:        2,
+		DownloadDuration: 900 * time.Millisecond,
+		UploadDuration:   900 * time.Millisecond,
+		Streams:          4,
+		DownloadBytes:    int64(len(payload)),
+		UploadChunkBytes: int64(len(payload)),
+		Warmup:           200 * time.Millisecond,
+		PhaseGap:         -1,
+		Client:           srv.Client(),
+	}, nil)
+	if res.Phase != PhaseDone || res.DownloadMbps < 400 || res.UploadMbps < 400 {
+		t.Fatalf("expected adaptive loopback run to exceed 400 Mbps and finish cleanly, got %+v", res)
 	}
 }

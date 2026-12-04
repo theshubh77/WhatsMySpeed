@@ -161,38 +161,38 @@ type SettingsWindow struct {
 	dibH      int32
 
 	// Cached fonts & vector icons.
-	fontTitle      uintptr
-	fontBody       uintptr
-	fontSmall      uintptr
-	fontCaption    uintptr
-	fontCaps       uintptr
-	fontGaugeHero  uintptr
-	fontGaugeUnit  uintptr
-	fontPillMetric uintptr
-	logoBmp        uintptr
-	logoBuf        []byte
-	sunBmp         uintptr
-	sunBuf         []byte
-	sunSelBmp      uintptr
-	sunSelBuf      []byte
-	moonBmp        uintptr
-	moonBuf        []byte
-	moonSelBmp     uintptr
-	moonSelBuf     []byte
-	monBmp         uintptr
-	monBuf         []byte
-	monSelBmp      uintptr
-	monSelBuf      []byte
-	githubBmp      uintptr
-	githubBuf      []byte
-	heartBmp       uintptr
-	heartBuf       []byte
-	madeHeartBmp   uintptr
-	madeHeartBuf   []byte
-	dlSmallBmp     uintptr
-	dlSmallBuf     []byte
-	ulSmallBmp     uintptr
-	ulSmallBuf     []byte
+	fontTitle         uintptr
+	fontBody          uintptr
+	fontSmall         uintptr
+	fontCaption       uintptr
+	fontCaps          uintptr
+	fontGaugeHero     uintptr
+	fontGaugeUnit     uintptr
+	fontPillMetric    uintptr
+	logoBmp           uintptr
+	logoBuf           []byte
+	sunBmp            uintptr
+	sunBuf            []byte
+	sunSelBmp         uintptr
+	sunSelBuf         []byte
+	moonBmp           uintptr
+	moonBuf           []byte
+	moonSelBmp        uintptr
+	moonSelBuf        []byte
+	monBmp            uintptr
+	monBuf            []byte
+	monSelBmp         uintptr
+	monSelBuf         []byte
+	githubBmp         uintptr
+	githubBuf         []byte
+	heartBmp          uintptr
+	heartBuf          []byte
+	madeHeartBmp      uintptr
+	madeHeartBuf      []byte
+	dlSmallBmp        uintptr
+	dlSmallBuf        []byte
+	ulSmallBmp        uintptr
+	ulSmallBuf        []byte
 	dlMetricBmp       uintptr
 	dlMetricBuf       []byte
 	ulMetricBmp       uintptr
@@ -215,6 +215,7 @@ type SettingsWindow struct {
 	stRunning       bool
 	stCancel        context.CancelFunc
 	stProgress      speedtest.Progress
+	stGaugeScaleMax float64
 	animTimerOn     bool
 	animLastTick    time.Time
 	animGaugeFrac   float64
@@ -248,12 +249,13 @@ func NewSettingsWindow(app *App) *SettingsWindow {
 		stProgress: speedtest.Progress{
 			Phase: speedtest.PhaseIdle,
 		},
-		switchPos:    initPos,
-		switchFrom:   initPos,
-		switchTarget: initPos,
-		themePos:     initTheme,
-		themeFrom:    initTheme,
-		themeTarget:  initTheme,
+		stGaugeScaleMax: 1000,
+		switchPos:       initPos,
+		switchFrom:      initPos,
+		switchTarget:    initPos,
+		themePos:        initTheme,
+		themeFrom:       initTheme,
+		themeTarget:     initTheme,
 	}
 }
 
@@ -706,9 +708,10 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			w.stMu.Lock()
 			p := w.stProgress
 			running := w.stRunning
+			scaleMax := w.syncGaugeScaleLocked(p)
 			w.stMu.Unlock()
 			if !running && !w.switchAnimating && !w.themeAnimating {
-				w.animGaugeFrac, w.animDisplay = targetGaugeState(p)
+				w.animGaugeFrac, w.animDisplay = targetGaugeStateScaled(p, scaleMax)
 				w.stopAnimTimer()
 			}
 			return 0
@@ -864,6 +867,10 @@ func (w *SettingsWindow) stopAnimTimer() {
 }
 
 func targetGaugeState(p speedtest.Progress) (frac float64, val float64) {
+	return targetGaugeStateScaled(p, 1000)
+}
+
+func targetGaugeStateScaled(p speedtest.Progress, scaleMax float64) (frac float64, val float64) {
 	switch p.Phase {
 	case speedtest.PhasePing:
 		t := float64(p.Percent) / 10.0
@@ -880,14 +887,14 @@ func targetGaugeState(p speedtest.Progress) (frac float64, val float64) {
 		case speedtest.PhaseDownload:
 			return 0, 0
 		case speedtest.PhaseUpload:
-			return speedToGaugeFraction(p.UploadMbps), p.UploadMbps
+			return speedToGaugeFractionForMax(p.UploadMbps, scaleMax), p.UploadMbps
 		default:
 			return 0, 0
 		}
 	case speedtest.PhaseDownload:
-		return speedToGaugeFraction(p.DownloadMbps), p.DownloadMbps
+		return speedToGaugeFractionForMax(p.DownloadMbps, scaleMax), p.DownloadMbps
 	case speedtest.PhaseUpload:
-		return speedToGaugeFraction(p.UploadMbps), p.UploadMbps
+		return speedToGaugeFractionForMax(p.UploadMbps, scaleMax), p.UploadMbps
 	case speedtest.PhaseDone:
 		return 0, 0
 	default:
@@ -1031,9 +1038,10 @@ func (w *SettingsWindow) stepAnimation() {
 	w.stMu.Lock()
 	p := w.stProgress
 	running := w.stRunning
+	scaleMax := w.syncGaugeScaleLocked(p)
 	w.stMu.Unlock()
 
-	targetFrac, targetVal := targetGaugeState(p)
+	targetFrac, targetVal := targetGaugeStateScaled(p, scaleMax)
 	tau := 0.10
 	if p.Phase == speedtest.PhasePause {
 		tau = 0.13
@@ -1123,6 +1131,7 @@ func (w *SettingsWindow) startSpeedTest() {
 		Phase:   speedtest.PhasePing,
 		Percent: 2,
 	}
+	w.stGaugeScaleMax = 1000
 	w.stMu.Unlock()
 	w.animGaugeFrac = 0
 	w.animDisplay = 0
@@ -1329,12 +1338,13 @@ func (w *SettingsWindow) paintClient(hdc uintptr) {
 	)
 }
 
-// speedToGaugeFraction maps Mbps onto a Speedtest-style non-linear gauge scale [0..1].
-func speedToGaugeFraction(mbps float64) float64 {
-	if mbps <= 0 {
-		return 0
-	}
-	stops := []struct{ mbps, frac float64 }{
+type gaugeStop struct {
+	mbps float64
+	frac float64
+}
+
+var (
+	gaugeStops1G = []gaugeStop{
 		{0, 0.00},
 		{5, 0.16},
 		{15, 0.34},
@@ -1344,6 +1354,80 @@ func speedToGaugeFraction(mbps float64) float64 {
 		{250, 0.88},
 		{500, 0.95},
 		{1000, 1.00},
+	}
+	gaugeStops2_5G = []gaugeStop{
+		{0, 0.00},
+		{10, 0.14},
+		{35, 0.30},
+		{100, 0.46},
+		{250, 0.62},
+		{500, 0.75},
+		{1000, 0.86},
+		{2500, 1.00},
+	}
+	gaugeStops5G = []gaugeStop{
+		{0, 0.00},
+		{25, 0.14},
+		{100, 0.30},
+		{250, 0.44},
+		{500, 0.58},
+		{1000, 0.72},
+		{2500, 0.87},
+		{5000, 1.00},
+	}
+	gaugeStops10G = []gaugeStop{
+		{0, 0.00},
+		{50, 0.14},
+		{150, 0.30},
+		{500, 0.46},
+		{1000, 0.60},
+		{2500, 0.75},
+		{5000, 0.88},
+		{10000, 1.00},
+	}
+)
+
+func gaugeScaleCeilingMbps(peakMbps float64) float64 {
+	switch {
+	case peakMbps > 5000:
+		return 10000
+	case peakMbps > 2500:
+		return 5000
+	case peakMbps > 1000:
+		return 2500
+	default:
+		return 1000
+	}
+}
+
+func (w *SettingsWindow) syncGaugeScaleLocked(p speedtest.Progress) float64 {
+	if w.stGaugeScaleMax < 1000 {
+		w.stGaugeScaleMax = 1000
+	}
+	peak := math.Max(p.DownloadMbps, p.UploadMbps)
+	if need := gaugeScaleCeilingMbps(peak); need > w.stGaugeScaleMax {
+		w.stGaugeScaleMax = need
+	}
+	return w.stGaugeScaleMax
+}
+
+// speedToGaugeFraction maps Mbps onto a Speedtest-style non-linear 1 Gbps gauge scale [0..1].
+func speedToGaugeFraction(mbps float64) float64 {
+	return speedToGaugeFractionForMax(mbps, 1000)
+}
+
+func speedToGaugeFractionForMax(mbps, scaleMax float64) float64 {
+	if mbps <= 0 {
+		return 0
+	}
+	stops := gaugeStops1G
+	switch {
+	case scaleMax > 5000:
+		stops = gaugeStops10G
+	case scaleMax > 2500:
+		stops = gaugeStops5G
+	case scaleMax > 1000:
+		stops = gaugeStops2_5G
 	}
 	if mbps >= stops[len(stops)-1].mbps {
 		return 1.0
@@ -1356,6 +1440,30 @@ func speedToGaugeFraction(mbps float64) float64 {
 		}
 	}
 	return 1.0
+}
+
+// formatSpeedtestRate scales SI Mbps into Gbps at the industry-standard 1000 Mbps boundary.
+func formatSpeedtestRate(mbps float64) (value, unit string) {
+	if math.IsNaN(mbps) || math.IsInf(mbps, 0) || mbps <= 0 {
+		return "0.0", "Mbps"
+	}
+	if mbps < 999.95 {
+		return fmt.Sprintf("%.1f", mbps), "Mbps"
+	}
+	gbps := mbps / 1000.0
+	switch {
+	case gbps < 9.995:
+		return fmt.Sprintf("%.2f", gbps), "Gbps"
+	case gbps < 99.95:
+		return fmt.Sprintf("%.1f", gbps), "Gbps"
+	default:
+		return fmt.Sprintf("%.0f", gbps), "Gbps"
+	}
+}
+
+func formatSpeedtestMetric(mbps float64) string {
+	val, unit := formatSpeedtestRate(mbps)
+	return val + " " + unit
 }
 
 // buildGaugeArcPath constructs a closed rounded-cap ring arc around (cx, cy) using pure integer Beziers.
@@ -1725,6 +1833,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	w.stMu.Lock()
 	stProg := w.stProgress
 	stRunning := w.stRunning
+	stScaleMax := w.syncGaugeScaleLocked(stProg)
 	w.stMu.Unlock()
 
 	gaugeCX := float64(width) / 2.0
@@ -1746,7 +1855,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		gpFillRoundedRect(gfx, bTick, tx, ty, tickSize, tickSize, tickSize/2)
 	}
 
-	rawFrac, rawVal := targetGaugeState(stProg)
+	rawFrac, rawVal := targetGaugeStateScaled(stProg, stScaleMax)
 	gaugeFrac := rawFrac
 	displayVal := rawVal
 	if w.animTimerOn {
@@ -1784,19 +1893,16 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 			heroUnit = "Mbps"
 		case speedtest.PhaseUpload:
 			phaseLabel = "UPLOAD"
-			heroValue = fmt.Sprintf("%.1f", displayVal)
-			heroUnit = "Mbps"
+			heroValue, heroUnit = formatSpeedtestRate(displayVal)
 		default:
 			phaseLabel = "PREPARING"
 		}
 	case speedtest.PhaseDownload:
 		phaseLabel = "DOWNLOAD"
-		heroValue = fmt.Sprintf("%.1f", displayVal)
-		heroUnit = "Mbps"
+		heroValue, heroUnit = formatSpeedtestRate(displayVal)
 	case speedtest.PhaseUpload:
 		phaseLabel = "UPLOAD"
-		heroValue = fmt.Sprintf("%.1f", displayVal)
-		heroUnit = "Mbps"
+		heroValue, heroUnit = formatSpeedtestRate(displayVal)
 	case speedtest.PhaseDone:
 		phaseLabel = "COMPLETED"
 		heroValue = "--"
@@ -1853,11 +1959,11 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	}
 	dlTxt := "--"
 	if stProg.DownloadMbps > 0 || stProg.Phase == speedtest.PhaseDone || stProg.Phase == speedtest.PhaseUpload || (stProg.Phase == speedtest.PhasePause && stProg.CompletedPhase != speedtest.PhasePing) {
-		dlTxt = fmt.Sprintf("%.1f Mbps", stProg.DownloadMbps)
+		dlTxt = formatSpeedtestMetric(stProg.DownloadMbps)
 	}
 	ulTxt := "--"
 	if stProg.UploadMbps > 0 || stProg.Phase == speedtest.PhaseDone {
-		ulTxt = fmt.Sprintf("%.1f Mbps", stProg.UploadMbps)
+		ulTxt = formatSpeedtestMetric(stProg.UploadMbps)
 	}
 
 	metricArrowSz := s(18)
