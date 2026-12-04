@@ -60,6 +60,7 @@ const (
 	wmRButtonDown           = 0x0204
 	wmRButtonUp             = 0x0205
 	wmMButtonDown           = 0x0207
+	wmCaptureChanged        = 0x0215
 	wmPowerBroadcast        = 0x0218
 	wmMouseLeave            = 0x02A3
 	wmDpiChanged            = 0x02E0
@@ -227,8 +228,9 @@ const (
 	dpiAwarenessPerMonitorAwareV2 = ^uintptr(3) // -4
 	dpiAwarenessPerMonitorAware   = ^uintptr(2) // -3
 
-	idcArrow = 32512
-	idcHand  = 32649
+	idcArrow   = 32512
+	idcSizeAll = 32646
+	idcHand    = 32649
 
 	lfFaceSize = 32
 )
@@ -306,6 +308,8 @@ var (
 	procInvalidateRect                = modUser32.NewProc("InvalidateRect")
 	procUpdateLayeredWindow           = modUser32.NewProc("UpdateLayeredWindow")
 	procTrackMouseEvent               = modUser32.NewProc("TrackMouseEvent")
+	procSetCapture                    = modUser32.NewProc("SetCapture")
+	procReleaseCapture                = modUser32.NewProc("ReleaseCapture")
 	procGetCursorPos                  = modUser32.NewProc("GetCursorPos")
 	procDestroyIcon                   = modUser32.NewProc("DestroyIcon")
 	procSendMessageW                  = modUser32.NewProc("SendMessageW")
@@ -938,13 +942,17 @@ func isTaskbarChromeClass(className string) bool {
 		"WinUIDesktopWin32WindowClass",
 		"Windows.UI.Composition.DesktopWindowContentBridge",
 		"Windows.UI.Input.InputSite.WindowClass",
+		"Xaml_WindowedPopupClass",
+		"TaskbarFrame",
+		"PopupHost",
 		"tooltips_class32",
 		"SysShadow",
 		"IME",
 		"MSCTFIME UI":
 		return true
 	default:
-		return false
+		low := strings.ToLower(className)
+		return strings.Contains(low, "tooltip") || strings.Contains(low, "popup") || strings.Contains(low, "shadow")
 	}
 }
 

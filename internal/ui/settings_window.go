@@ -60,6 +60,8 @@ const (
 	actUnitBits
 	actPosTray
 	actPosLeft
+	actPosCustom
+	actLockPosition
 	actOffsetMinus
 	actOffsetReset
 	actOffsetPlus
@@ -872,9 +874,22 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actUnitBits:
 		cfg.SpeedUnit = config.UnitBits
 	case actPosTray:
+		if cfg.WidgetPosition == config.PositionCustom {
+			cfg.PositionOffsetX = 0
+		}
 		cfg.WidgetPosition = config.PositionNearTray
 	case actPosLeft:
+		if cfg.WidgetPosition == config.PositionCustom {
+			cfg.PositionOffsetX = 0
+		}
 		cfg.WidgetPosition = config.PositionLeft
+	case actPosCustom:
+		if cfg.WidgetPosition != config.PositionCustom {
+			cfg.PositionOffsetX = w.app.captureCurrentCustomOffset()
+		}
+		cfg.WidgetPosition = config.PositionCustom
+	case actLockPosition:
+		cfg.LockPosition = !cfg.LockPosition
 	case actOffsetMinus:
 		cfg.PositionOffsetX = config.ClampPositionOffsetX(cfg.PositionOffsetX - 8)
 	case actOffsetPlus:
@@ -912,6 +927,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actResetCustom:
 		def := config.Default()
 		cfg.WidgetPosition = def.WidgetPosition
+		cfg.LockPosition = def.LockPosition
 		cfg.PositionOffsetX = def.PositionOffsetX
 		cfg.FontFamily = def.FontFamily
 		cfg.FontWeight = def.FontWeight
@@ -2208,7 +2224,16 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 			bounds: rect{Left: resetX, Top: tabY, Right: resetX + resetW, Bottom: tabY + tabH},
 			label:  "Reset",
 		}
-		w.controls = append(w.controls, resetCtrl)
+		lockW := s(106)
+		lockX := resetX - s(8) - lockW
+		lockCtrl := uiControl{
+			action:   actLockPosition,
+			bounds:   rect{Left: lockX, Top: tabY, Right: lockX + lockW, Bottom: tabY + tabH},
+			label:    "Lock Drag",
+			selected: cfg.LockPosition,
+		}
+		w.controls = append(w.controls, lockCtrl, resetCtrl)
+		drawPill(lockCtrl)
 		drawPill(resetCtrl)
 	}
 
@@ -2271,11 +2296,12 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		customY0 := appCardY + s(50)
 
 		drawWeightedRow(customY0, customH, "Place", []weightedControl{
-			{ctrl: uiControl{action: actPosTray, label: "Near Tray", selected: cfg.WidgetPosition == config.PositionNearTray}, weight: 28},
-			{ctrl: uiControl{action: actPosLeft, label: "Left", selected: cfg.WidgetPosition == config.PositionLeft}, weight: 20},
-			{ctrl: uiControl{action: actOffsetMinus, label: "<"}, weight: 10},
-			{ctrl: uiControl{action: actOffsetReset, label: formatOffsetLabel(cfg.PositionOffsetX)}, weight: 26},
-			{ctrl: uiControl{action: actOffsetPlus, label: ">"}, weight: 10},
+			{ctrl: uiControl{action: actPosTray, label: "Near Tray", selected: cfg.WidgetPosition == config.PositionNearTray}, weight: 22},
+			{ctrl: uiControl{action: actPosLeft, label: "Left", selected: cfg.WidgetPosition == config.PositionLeft}, weight: 14},
+			{ctrl: uiControl{action: actPosCustom, label: "Custom", selected: cfg.WidgetPosition == config.PositionCustom}, weight: 18},
+			{ctrl: uiControl{action: actOffsetMinus, label: "<"}, weight: 9},
+			{ctrl: uiControl{action: actOffsetReset, label: formatOffsetLabel(cfg.PositionOffsetX)}, weight: 24},
+			{ctrl: uiControl{action: actOffsetPlus, label: ">"}, weight: 9},
 		})
 		drawWeightedRow(customY0+customStep, customH, "Font", []weightedControl{
 			{ctrl: uiControl{action: actFontPrev, label: "<"}, weight: 10},

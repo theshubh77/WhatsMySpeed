@@ -87,6 +87,14 @@ type App struct {
 	lastW             int32
 	lastH             int32
 	hasPos            bool
+	dragPressed       bool
+	dragging          bool
+	dragVertical      bool
+	dragStartCursor   point
+	dragStartOriginX  int32
+	dragStartOriginY  int32
+	dragTaskbarRect   rect
+	dragDPI           uint32
 
 	winEventCB         uintptr
 	foregroundHook     uintptr
@@ -386,12 +394,57 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 		a.OpenSettingsWindow(false)
 		return 0
 
+	case wmSetCursor:
+		if a.hwnd != 0 && hwnd == a.hwnd && a.dragging {
+			if hCur, _, _ := procLoadCursorW.Call(0, idcSizeAll); hCur != 0 {
+				_, _, _ = procSetCursor.Call(hCur)
+				return 1
+			}
+		}
+
 	case wmMouseMove:
+		if a.hwnd != 0 && hwnd == a.hwnd && a.dragPressed {
+			var pt point
+			_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			dx := pt.X - a.dragStartCursor.X
+			dy := pt.Y - a.dragStartCursor.Y
+			if !a.dragging {
+				absDX, absDY := dx, dy
+				if absDX < 0 {
+					absDX = -absDX
+				}
+				if absDY < 0 {
+					absDY = -absDY
+				}
+				if absDX >= 4 || absDY >= 4 {
+					a.dragging = true
+					a.hideOverlayTooltip()
+					if hCur, _, _ := procLoadCursorW.Call(0, idcSizeAll); hCur != 0 {
+						_, _, _ = procSetCursor.Call(hCur)
+					}
+				}
+			}
+			if a.dragging {
+				nx, ny := computeDraggedOverlayOrigin(
+					a.dragVertical,
+					a.dragStartOriginX,
+					a.dragStartOriginY,
+					dx,
+					dy,
+					a.dragTaskbarRect,
+					a.metrics.width,
+					a.metrics.height,
+					a.dragDPI,
+				)
+				a.moveDraggedOverlayToScreen(nx, ny)
+				return 0
+			}
+		}
 		wasHovered := a.isHovered
 		if !wasHovered {
 			a.isHovered = true
 			a.paintLayered()
-			if !a.menuOpen && a.hostHWND != 0 && (a.tooltip == nil || !a.tooltip.visible) && !a.tooltipTimerOn {
+			if !a.dragPressed && !a.menuOpen && a.hostHWND != 0 && (a.tooltip == nil || !a.tooltip.visible) && !a.tooltipTimerOn {
 				a.tooltipTimerOn = true
 				_, _, _ = procSetTimer.Call(a.hostHWND, timerTooltipID, tooltipHoverDelayMs, 0)
 			}
@@ -422,14 +475,39 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 			a.tray.DismissMenu()
 		}
 		a.hideOverlayTooltip()
+		if a.hwnd != 0 && hwnd == a.hwnd && !a.cfg.LockPosition {
+			a.beginOverlayDrag()
+		}
+		return 0
+
+	case wmLButtonUp:
+		if a.hwnd != 0 && hwnd == a.hwnd && (a.dragPressed || a.dragging) {
+			a.finishOverlayDrag()
+			return 0
+		}
 		return 0
 
 	case wmLButtonDblClk:
+		a.cancelOverlayDrag(false)
 		a.hideOverlayTooltip()
 		a.OpenSettingsWindow(false)
 		return 0
 
+	case wmCaptureChanged, wmCancelMode:
+		if a.hwnd != 0 && hwnd == a.hwnd && (a.dragPressed || a.dragging) {
+			wasDragging := a.dragging
+			a.dragPressed = false
+			a.dragging = false
+			if wasDragging {
+				a.positionOverlay(false)
+			}
+		}
+		return 0
+
 	case wmRButtonUp, wmContextMenu:
+		if a.dragPressed || a.dragging {
+			a.cancelOverlayDrag(true)
+		}
 		a.hideOverlayTooltip()
 		a.openContextMenu()
 		return 0
@@ -1246,9 +1324,174 @@ func (a *App) hideOverlayWindow() {
 	}
 }
 
+func computeDraggedOverlayOrigin(dragVertical bool, startX, startY, dx, dy int32, tb rect, overlayW, overlayH int32, dpi uint32) (int32, int32) {
+	if tb.Empty() {
+		return startX + dx, startY + dy
+	}
+	pad := scaleDPIInt(4, dpi)
+	if dragVertical {
+		x := tb.Left + (tb.Width()-overlayW)/2
+		if x+overlayW > tb.Right {
+			x = tb.Right - overlayW
+		}
+		if x < tb.Left {
+			x = tb.Left
+		}
+		minY := tb.Top + pad
+		maxY := tb.Bottom - overlayH - pad
+		if maxY < minY {
+			minY = tb.Top
+			maxY = tb.Bottom - overlayH
+		}
+		y := startY + dy
+		if y < minY {
+			y = minY
+		}
+		if maxY >= minY && y > maxY {
+			y = maxY
+		}
+		return x, y
+	}
+
+	y := tb.Top + (tb.Height()-overlayH)/2
+	if y < tb.Top {
+		y = tb.Top
+	}
+	minX := tb.Left + pad
+	maxX := tb.Right - overlayW - pad
+	if maxX < minX {
+		minX = tb.Left
+		maxX = tb.Right - overlayW
+	}
+	x := startX + dx
+	if x < minX {
+		x = minX
+	}
+	if maxX >= minX && x > maxX {
+		x = maxX
+	}
+	return x, y
+}
+
+func customOffsetFromOverlayOrigin(dragVertical bool, x, y int32, tb rect, dpi uint32) int {
+	if tb.Empty() {
+		return 0
+	}
+	if dpi == 0 {
+		dpi = 96
+	}
+	px := x - tb.Left
+	if dragVertical {
+		px = y - tb.Top
+	}
+	dp := int(math.Round(float64(px) * 96.0 / float64(dpi)))
+	return config.ClampPositionOffsetX(dp)
+}
+
+func (a *App) captureCurrentCustomOffset() int {
+	if !a.hasPos || a.lastTaskbarRect.Empty() {
+		return 0
+	}
+	dpi := a.currentDPI
+	if dpi == 0 {
+		dpi = getSystemDPI()
+	}
+	isVertical := a.lastTaskbarRect.Height() > a.lastTaskbarRect.Width()
+	return customOffsetFromOverlayOrigin(isVertical, a.lastX, a.lastY, a.lastTaskbarRect, dpi)
+}
+
+func (a *App) beginOverlayDrag() {
+	var pt point
+	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	startX, startY := a.lastX, a.lastY
+	if r, ok := getWindowRect(a.hwnd); ok {
+		startX, startY = r.Left, r.Top
+	}
+	tb := a.lastTaskbarRect
+	if tb.Empty() {
+		if info := QueryTaskbarInfoWithExclusion(a.hwnd); info.Valid && !info.TaskbarRect.Empty() {
+			tb = info.TaskbarRect
+			a.lastTaskbarRect = tb
+		}
+	}
+	dpi := a.currentDPI
+	if dpi == 0 {
+		dpi = getSystemDPI()
+	}
+	a.dragPressed = true
+	a.dragging = false
+	a.dragStartCursor = pt
+	a.dragStartOriginX = startX
+	a.dragStartOriginY = startY
+	a.dragTaskbarRect = tb
+	a.dragVertical = tb.Height() > tb.Width()
+	a.dragDPI = dpi
+	_, _, _ = procSetCapture.Call(a.hwnd)
+}
+
+func (a *App) moveDraggedOverlayToScreen(x, y int32) {
+	if a.hwnd == 0 {
+		return
+	}
+	paintX, paintY := x, y
+	if a.attachedParent != 0 {
+		if cx, cy, ok := screenToClientPoint(a.attachedParent, x, y); ok {
+			paintX, paintY = cx, cy
+		} else if !a.dragTaskbarRect.Empty() {
+			paintX = x - a.dragTaskbarRect.Left
+			paintY = y - a.dragTaskbarRect.Top
+		}
+	}
+	a.lastX = x
+	a.lastY = y
+	a.lastPaintX = paintX
+	a.lastPaintY = paintY
+	a.hasPos = true
+	_, _, _ = procSetWindowPos.Call(
+		a.hwnd,
+		0,
+		uintptr(paintX),
+		uintptr(paintY),
+		0, 0,
+		swpNoSize|swpNoZOrder|swpNoActivate,
+	)
+}
+
+func (a *App) cancelOverlayDrag(restorePos bool) {
+	wasDragging := a.dragging
+	wasPressed := a.dragPressed
+	a.dragPressed = false
+	a.dragging = false
+	if wasPressed || wasDragging {
+		_, _, _ = procReleaseCapture.Call()
+	}
+	if restorePos && wasDragging {
+		a.positionOverlay(false)
+	}
+}
+
+func (a *App) finishOverlayDrag() {
+	wasDragging := a.dragging
+	x, y := a.lastX, a.lastY
+	tb, dpi, vert := a.dragTaskbarRect, a.dragDPI, a.dragVertical
+	a.dragPressed = false
+	a.dragging = false
+	_, _, _ = procReleaseCapture.Call()
+	if !wasDragging {
+		return
+	}
+	next := a.cfg
+	next.WidgetPosition = config.PositionCustom
+	next.PositionOffsetX = customOffsetFromOverlayOrigin(vert, x, y, tb, dpi)
+	a.ApplyConfig(next)
+}
+
 func (a *App) positionOverlay(repaint bool) {
 	if a.cfg.DisplayMode == config.ModeHide {
 		a.hideOverlayWindow()
+		return
+	}
+	if a.dragging {
 		return
 	}
 
@@ -1737,10 +1980,26 @@ func (a *App) openContextMenu() {
 		}
 		return
 	case cmdPosTray:
+		if next.WidgetPosition == config.PositionCustom {
+			next.PositionOffsetX = 0
+		}
 		next.WidgetPosition = config.PositionNearTray
 	case cmdPosLeft:
+		if next.WidgetPosition == config.PositionCustom {
+			next.PositionOffsetX = 0
+		}
 		next.WidgetPosition = config.PositionLeft
+	case cmdPosCustom:
+		if next.WidgetPosition != config.PositionCustom {
+			next.PositionOffsetX = a.captureCurrentCustomOffset()
+		}
+		next.WidgetPosition = config.PositionCustom
+	case cmdLockPosition:
+		next.LockPosition = !next.LockPosition
 	case cmdPosResetOffset:
+		if next.WidgetPosition == config.PositionCustom {
+			next.WidgetPosition = config.PositionNearTray
+		}
 		next.PositionOffsetX = 0
 	case cmdShowBoth:
 		next.DisplayMode = config.ModeBoth

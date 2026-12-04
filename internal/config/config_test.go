@@ -83,8 +83,9 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 		Layout:           LayoutInline,
 		Theme:            ThemeDark,
 		StartWithWindows: false,
-		WidgetPosition:   PositionLeft,
-		PositionOffsetX:  -120,
+		WidgetPosition:   PositionCustom,
+		PositionOffsetX:  1520,
+		LockPosition:     true,
 		FontFamily:       "Consolas",
 		FontWeight:       WeightRegular,
 		FontSize:         13,
@@ -105,7 +106,7 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 	// Out-of-range offsets, invalid enum strings, and Auto font family normalize safely.
 	unbounded := Config{
 		WidgetPosition:  WidgetPosition("top_center"),
-		PositionOffsetX: 2500,
+		PositionOffsetX: 25000,
 		FontFamily:      "  Auto  ",
 		FontWeight:      FontWeight("heavy"),
 		FontSize:        99,

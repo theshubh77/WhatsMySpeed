@@ -34,6 +34,8 @@ const (
 	cmdPosTray         uint32 = 1021
 	cmdPosLeft         uint32 = 1022
 	cmdPosResetOffset  uint32 = 1023
+	cmdPosCustom       uint32 = 1024
+	cmdLockPosition    uint32 = 1025
 )
 
 // TrayManager owns the Shell_NotifyIconW icon and popup context menu.
@@ -184,8 +186,10 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 			children: []menuItemSpec{
 				{id: cmdPosTray, text: "Near System Tray", isRadio: true, checked: cfg.WidgetPosition == config.PositionNearTray},
 				{id: cmdPosLeft, text: "Left Side of Taskbar", isRadio: true, checked: cfg.WidgetPosition == config.PositionLeft},
+				{id: cmdPosCustom, text: "Custom (Dragged)", isRadio: true, checked: cfg.WidgetPosition == config.PositionCustom},
 				{isSep: true},
-				{id: cmdPosResetOffset, text: "Reset Horizontal Offset"},
+				{id: cmdLockPosition, text: "Lock Position (Disable Drag)", checked: cfg.LockPosition},
+				{id: cmdPosResetOffset, text: "Reset Position"},
 			},
 		},
 		{

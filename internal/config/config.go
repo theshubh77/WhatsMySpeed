@@ -67,8 +67,9 @@ const (
 type WidgetPosition string
 
 const (
-	PositionNearTray WidgetPosition = "tray" // Auto-dock next to the system tray (avoiding third-party widgets)
-	PositionLeft     WidgetPosition = "left" // Dock on the left edge of the taskbar
+	PositionNearTray WidgetPosition = "tray"   // Auto-dock next to the system tray (avoiding third-party widgets)
+	PositionLeft     WidgetPosition = "left"   // Dock on the left edge of the taskbar
+	PositionCustom   WidgetPosition = "custom" // Free user-dragged position along the taskbar
 )
 
 // FontWeight controls the taskbar overlay font weight.
@@ -99,8 +100,8 @@ const (
 )
 
 const (
-	MinPositionOffsetX = -600
-	MaxPositionOffsetX = 600
+	MinPositionOffsetX = -4000
+	MaxPositionOffsetX = 8000
 	MinFontSize        = 9
 	MaxFontSize        = 22
 	MaxFontFamilyLen   = 31
@@ -116,6 +117,7 @@ type Config struct {
 	StartWithWindows bool           `json:"start_with_windows"`
 	WidgetPosition   WidgetPosition `json:"widget_position"`
 	PositionOffsetX  int            `json:"position_offset_x"`
+	LockPosition     bool           `json:"lock_position"`
 	FontFamily       string         `json:"font_family"`
 	FontWeight       FontWeight     `json:"font_weight"`
 	FontSize         int            `json:"font_size"`
@@ -195,7 +197,7 @@ func ValidThemeMode(theme ThemeMode) bool {
 // ValidWidgetPosition reports whether pos is one of the supported taskbar placement anchors.
 func ValidWidgetPosition(pos WidgetPosition) bool {
 	switch pos {
-	case PositionNearTray, PositionLeft:
+	case PositionNearTray, PositionLeft, PositionCustom:
 		return true
 	default:
 		return false
@@ -232,7 +234,7 @@ func ValidWidgetStyle(s WidgetStyle) bool {
 	}
 }
 
-// ClampPositionOffsetX bounds a logical horizontal taskbar offset to [-600, 600].
+// ClampPositionOffsetX bounds a logical horizontal taskbar offset to [-4000, 8000].
 func ClampPositionOffsetX(offset int) int {
 	if offset < MinPositionOffsetX {
 		return MinPositionOffsetX

@@ -1986,6 +1986,15 @@ func TestThirdPartyTaskbarWidgetDetectionAndAvoidance(t *testing.T) {
 	if !isTaskbarWidgetExcludedWindow("Shell_TrayWnd", "explorer.exe") {
 		t.Fatal("Shell_TrayWnd explorer window should be excluded")
 	}
+	if !isTaskbarWidgetExcludedWindow("Xaml_WindowedPopupClass", "explorer.exe") {
+		t.Fatal("transient Xaml_WindowedPopupClass should be excluded")
+	}
+	if !isTaskbarWidgetExcludedWindow("tooltips_class32", "SomeApp.exe") {
+		t.Fatal("tooltip windows should be excluded")
+	}
+	if !isTaskbarWidgetExcludedWindow("TaskbarFrame", "explorer.exe") {
+		t.Fatal("TaskbarFrame chrome should be excluded")
+	}
 
 	widgetPill := rect{Left: 1550, Top: 1036, Right: 1650, Bottom: 1076}
 	if !isCompactTaskbarWidgetRect(widgetPill, tb, dpi) {
@@ -1999,15 +2008,17 @@ func TestThirdPartyTaskbarWidgetDetectionAndAvoidance(t *testing.T) {
 		t.Fatal("tall non-taskbar window must not pass compact widget rect check")
 	}
 
-	// 2. UIA probe absorbs non-SystemTray compact widget sitting next to Chevron while ignoring centered app buttons.
+	// 2. UIA probe accepts SystemTray.* elements while ignoring app buttons and generic XAML controls
+	// adjacent to the chevron so dynamic app icons/tooltips cannot jump the widget position.
 	candidates := []trayCandidate{
 		{className: "Taskbar.TaskListButtonAutomationPeer", automationID: "Appid: Chrome", bounds: rect{Left: 860, Top: 1032, Right: 908, Bottom: 1080}},
+		{className: "Windows.UI.Xaml.Controls.Button", automationID: "PinnedAppNearTray", bounds: rect{Left: 1580, Top: 1036, Right: 1654, Bottom: 1076}},
 		{className: "SystemTray.ChevronIconView", automationID: "ShowHiddenIcons", bounds: rect{Left: 1660, Top: 1036, Right: 1692, Bottom: 1076}},
-		{className: "Windows.UI.Xaml.Controls.Button", automationID: "WirelessBatteryBadge", bounds: rect{Left: 1580, Top: 1036, Right: 1654, Bottom: 1076}},
+		{className: "SystemTray.NormalIcon", automationID: "Network", bounds: rect{Left: 1696, Top: 1036, Right: 1732, Bottom: 1076}},
 	}
 	uxTray, uOK := computeTrayUnionFromCandidates(candidates, tb, dpi, false)
-	if !uOK || uxTray.Left != 1580 {
-		t.Fatalf("expected tray-adjacent UIA extension to expand tray union to 1580, got %+v (ok=%v)", uxTray, uOK)
+	if !uOK || uxTray.Left != 1660 || uxTray.Right != 1732 {
+		t.Fatalf("expected strict SystemTray union [1660..1732], got %+v (ok=%v)", uxTray, uOK)
 	}
 
 	// 3. Collision-free placement avoids chained third-party widgets without pushing offscreen.
@@ -2057,8 +2068,85 @@ func TestThirdPartyTaskbarWidgetDetectionAndAvoidance(t *testing.T) {
 		t.Fatalf("expected RTL placement to clear widget (>= 360), got rx=%d", rx)
 	}
 
-	// 6. Live Win32 taskbar query smoke test.
+	// 6. PositionCustom pins to the dragged taskbar offset without being pushed by third-party widgets.
+	customCfg := config.Default()
+	customCfg.WidgetPosition = config.PositionCustom
+	customCfg.PositionOffsetX = 1480
+	cx, _, cvis := ComputeOverlayBoundsWithConfig(info, 120, 38, customCfg)
+	if !cvis || cx != 1480 {
+		t.Fatalf("expected PositionCustom to stay pinned at 1480, got cx=%d (vis=%v)", cx, cvis)
+	}
+	customCfg.PositionOffsetX = 4000
+	cxClamped, _, _ := ComputeOverlayBoundsWithConfig(info, 120, 38, customCfg)
+	if cxClamped != 1920-120-4 {
+		t.Fatalf("expected PositionCustom offset 4000 to clamp to right taskbar margin %d, got %d", 1920-120-4, cxClamped)
+	}
+
+	// 7. Live Win32 taskbar query smoke test.
 	_ = QueryTaskbarInfo()
+}
+
+func TestOverlayDragMathAndPositionCustomPersistence(t *testing.T) {
+	tbH := rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080}
+	x, y := computeDraggedOverlayOrigin(false, 1500, 1037, -300, 25, tbH, 120, 38, 96)
+	if x != 1200 || y != 1037 {
+		t.Fatalf("unexpected horizontal drag origin: (%d,%d), want (1200,1037)", x, y)
+	}
+	// Clamping to left/right taskbar edges on extreme drag.
+	xLeft, _ := computeDraggedOverlayOrigin(false, 100, 1037, -500, 0, tbH, 120, 38, 96)
+	if xLeft != 4 {
+		t.Fatalf("expected left clamp at 4, got %d", xLeft)
+	}
+	xRight, _ := computeDraggedOverlayOrigin(false, 1700, 1037, 500, 0, tbH, 120, 38, 96)
+	if xRight != 1920-120-4 {
+		t.Fatalf("expected right clamp at %d, got %d", 1920-120-4, xRight)
+	}
+
+	dpOffset := customOffsetFromOverlayOrigin(false, x, y, tbH, 96)
+	if dpOffset != 1200 {
+		t.Fatalf("expected dpOffset 1200 at 96 DPI, got %d", dpOffset)
+	}
+
+	// 150% DPI round-trip with ComputeOverlayBoundsWithConfig.
+	dpScaled := customOffsetFromOverlayOrigin(false, 900, 1037, tbH, 144)
+	if dpScaled != 600 {
+		t.Fatalf("expected dpScaled 600 at 144 DPI, got %d", dpScaled)
+	}
+	cfgScaled := config.Default()
+	cfgScaled.WidgetPosition = config.PositionCustom
+	cfgScaled.PositionOffsetX = dpScaled
+	sx, _, svis := ComputeOverlayBoundsWithConfig(TaskbarInfo{
+		Valid:       true,
+		TaskbarRect: tbH,
+		MonitorRect: rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+		DPI:         144,
+	}, 180, 56, cfgScaled)
+	if !svis || sx != 900 {
+		t.Fatalf("expected 144 DPI round-trip x=900, got %d (vis=%v)", sx, svis)
+	}
+
+	// Vertical taskbar drag & custom offset round-trip.
+	tbV := rect{Left: 0, Top: 0, Right: 72, Bottom: 1080}
+	vx, vy := computeDraggedOverlayOrigin(true, 6, 400, 30, 150, tbV, 60, 44, 96)
+	if vx != 6 || vy != 550 {
+		t.Fatalf("unexpected vertical drag origin: (%d,%d), want (6,550)", vx, vy)
+	}
+	vOff := customOffsetFromOverlayOrigin(true, vx, vy, tbV, 96)
+	if vOff != 550 {
+		t.Fatalf("expected vertical custom offset 550, got %d", vOff)
+	}
+	cfgV := config.Default()
+	cfgV.WidgetPosition = config.PositionCustom
+	cfgV.PositionOffsetX = vOff
+	rx, ry, rvis := ComputeOverlayBoundsWithConfig(TaskbarInfo{
+		Valid:       true,
+		TaskbarRect: tbV,
+		MonitorRect: rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+		DPI:         96,
+	}, 60, 44, cfgV)
+	if !rvis || rx != 6 || ry != 550 {
+		t.Fatalf("expected vertical PositionCustom round-trip (6,550), got (%d,%d) vis=%v", rx, ry, rvis)
+	}
 }
 
 func TestOverlayFontWeightFamilySizePaddingAndStyle(t *testing.T) {
@@ -2205,8 +2293,8 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	renderCustomize()
 
 	wantCustomActions := []controlAction{
-		actTabGeneral, actTabCustomize, actResetCustom,
-		actPosTray, actPosLeft, actOffsetMinus, actOffsetReset, actOffsetPlus,
+		actTabGeneral, actTabCustomize, actLockPosition, actResetCustom,
+		actPosTray, actPosLeft, actPosCustom, actOffsetMinus, actOffsetReset, actOffsetPlus,
 		actFontPrev, actFontNext, actFontSizeMinus, actFontSizeReset, actFontSizePlus,
 		actWeightRegular, actWeightMedium, actWeightBold,
 		actPadTight, actPadNormal, actPadWide,
@@ -2235,6 +2323,7 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 		actPosLeft,
 		actOffsetPlus,
 		actOffsetPlus,
+		actLockPosition,
 		actFontNext,
 		actFontSizeMinus,
 		actWeightRegular,
@@ -2248,9 +2337,24 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 		t.Fatalf("LoadFrom failed: %v", err)
 	}
 	if loaded != app.cfg || loaded.WidgetPosition != config.PositionLeft || loaded.PositionOffsetX != 16 ||
-		loaded.FontWeight != config.WeightRegular || loaded.FontSize != 13 ||
+		!loaded.LockPosition || loaded.FontWeight != config.WeightRegular || loaded.FontSize != 13 ||
 		loaded.WidgetPadding != config.PaddingTight || loaded.WidgetStyle != config.StylePill {
 		t.Fatalf("unexpected persisted customize config: %+v", loaded)
+	}
+
+	// Verify actPosCustom pins current overlay position and switching back to Near Tray clears custom offset.
+	app.hasPos = true
+	app.currentDPI = 96
+	app.lastTaskbarRect = rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080}
+	app.lastX = 1120
+	app.lastY = 1037
+	sw.handleAction(actPosCustom)
+	if app.cfg.WidgetPosition != config.PositionCustom || app.cfg.PositionOffsetX != 1120 {
+		t.Fatalf("expected actPosCustom to pin offset 1120, got %+v", app.cfg)
+	}
+	sw.handleAction(actPosTray)
+	if app.cfg.WidgetPosition != config.PositionNearTray || app.cfg.PositionOffsetX != 0 {
+		t.Fatalf("expected leaving PositionCustom to reset offset to 0, got %+v", app.cfg)
 	}
 
 	sw.handleAction(actResetCustom)

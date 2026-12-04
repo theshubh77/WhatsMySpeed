@@ -316,18 +316,8 @@ func collectWin32TrayRect(shellTray, ignoreHWND uintptr, tb rect, dpi uint32, is
 				cls := getWindowClassName(child)
 				if isWin32TrayDescendant(cls, r, tb, dpi, isRTL) {
 					out, ok = unionRect(out, ok, r, true)
-				} else if !isContainerOrChromeChildClass(cls) && isCompactTaskbarWidgetRect(r, tb, dpi) {
-					if childPID != 0 && childPID != tbPID {
-						widgets = append(widgets, r)
-					} else if tb.Width() >= tb.Height() {
-						if isRTL && r.Right <= tb.Left+tb.Width()/2 {
-							widgets = append(widgets, r)
-						} else if !isRTL && r.Left >= tb.Left+tb.Width()/2 {
-							widgets = append(widgets, r)
-						}
-					} else if r.Top >= tb.Top+tb.Height()/2 {
-						widgets = append(widgets, r)
-					}
+				} else if childPID != 0 && childPID != tbPID && !isContainerOrChromeChildClass(cls) && !isTaskbarChromeClass(cls) && isCompactTaskbarWidgetRect(r, tb, dpi) {
+					widgets = append(widgets, r)
 				}
 			}
 			walk(child, depth+1)
@@ -366,6 +356,9 @@ func collectTopLevelTaskbarWidgets(taskbarHWND, ignoreHWND uintptr, tb rect, dpi
 			continue
 		}
 		if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+			continue
+		}
+		if (getWindowExStyle(hwnd) & wsExTopmost) == 0 {
 			continue
 		}
 		// Rect fast-path filters out ~99% of windows before querying DWM or OpenProcess.
@@ -544,12 +537,30 @@ func ComputeOverlayBoundsWithConfig(info TaskbarInfo, overlayW, overlayH int32, 
 	gap := scaleDPIInt(4, info.DPI)
 	offsetPx := scaleDPIInt(int32(config.ClampPositionOffsetX(cfg.PositionOffsetX)), info.DPI)
 	posLeft := cfg.WidgetPosition == config.PositionLeft
+	posCustom := cfg.WidgetPosition == config.PositionCustom
 
 	if tb.Width() >= tb.Height() {
 		// Standard horizontal taskbar (bottom or top).
 		y = tb.Top + (tb.Height()-overlayH)/2
 		minX := tb.Left + gap
 		maxX := tb.Right - overlayW - gap
+
+		if posCustom {
+			x = tb.Left + offsetPx
+			if x > maxX {
+				x = maxX
+			}
+			if x < minX {
+				x = minX
+			}
+			if x+overlayW > tb.Right {
+				x = tb.Right - overlayW
+				if x < tb.Left {
+					x = tb.Left
+				}
+			}
+			return x, y, true
+		}
 
 		if posLeft {
 			if info.RTL {
@@ -637,6 +648,16 @@ func ComputeOverlayBoundsWithConfig(info TaskbarInfo, overlayW, overlayH int32, 
 	}
 	minY := tb.Top + gap
 	maxY := tb.Bottom - overlayH - gap
+	if posCustom {
+		y = tb.Top + offsetPx
+		if y > maxY {
+			y = maxY
+		}
+		if y < minY {
+			y = minY
+		}
+		return x, y, true
+	}
 	if posLeft {
 		if !info.TrayRect.Empty() && info.TrayRect.Top > tb.Top {
 			maxY = info.TrayRect.Top - overlayH - gap
