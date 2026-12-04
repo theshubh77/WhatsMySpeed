@@ -467,14 +467,27 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 		return 0
 
 	case wmPowerBroadcast:
+		if wParam == pbtApmSuspend {
+			a.monitor.Reset()
+			a.currentSample = network.SpeedSample{Timestamp: time.Now()}
+			a.updateTrayTooltip()
+			a.renderAndPosition()
+			return 1
+		}
 		if wParam == pbtApmResumeAutomatic || wParam == pbtApmResumeSuspend {
 			a.hideOverlayTooltip()
 			a.monitor.Reset()
+			if s, err := a.monitor.Sample(); err == nil {
+				a.currentSample = s
+			} else {
+				a.currentSample = network.SpeedSample{Timestamp: time.Now()}
+			}
 			a.startupSettleUntil = time.Now().Add(15 * time.Second)
 			a.refreshEnvironment(true)
 			if a.taskbarHWND != 0 && !a.lastTaskbarRect.Empty() {
 				globalTrayProbe.Trigger(a.taskbarHWND, a.lastTaskbarRect, a.currentDPI, 0)
 			}
+			a.updateTrayTooltip()
 			a.renderAndPosition()
 		}
 		return 1

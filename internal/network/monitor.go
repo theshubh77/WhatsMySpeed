@@ -243,9 +243,10 @@ var (
 	// Checked even when flagHardwareInterface is set because some third-party VPN/TAP
 	// and loopback drivers misreport themselves as physical adapters.
 	virtualAndVPNDriverDescriptions = []string{
-		"hyper-v virtual ethernet",
-		"hyper-v virtual switch",
+		"hyper-v virtual",
 		"hyper-v network switch",
+		"failover cluster",
+		"netft",
 		"vmware virtual ethernet",
 		"vmware network adapter",
 		"virtualbox host-only",
@@ -293,6 +294,7 @@ var (
 		"fortinet",
 		"fortissl",
 		"forticlient",
+		"endpoint security vpn",
 		"check point",
 		"pulse secure",
 		"ivanti",
@@ -365,6 +367,7 @@ var (
 		"loopback",
 		"network bridge",
 		"virtual ethernet",
+		"pseudo-interface",
 		"tunnel",
 		"vpn",
 	}

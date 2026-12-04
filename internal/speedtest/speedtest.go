@@ -71,8 +71,8 @@ func DefaultOptions() Options {
 		DownloadDuration: 8 * time.Second,
 		UploadDuration:   8 * time.Second,
 		Streams:          4,
-		DownloadBytes:    25_000_000,
-		UploadChunkBytes: 4_000_000,
+		DownloadBytes:    50_000_000,
+		UploadChunkBytes: 16_000_000,
 		Warmup:           2 * time.Second,
 		PhaseGap:         1500 * time.Millisecond,
 	}
@@ -124,8 +124,9 @@ func (o Options) withDefaults() Options {
 			MaxIdleConns:          o.Streams * 2,
 			MaxIdleConnsPerHost:   o.Streams * 2,
 			IdleConnTimeout:       30 * time.Second,
-			WriteBufferSize:       32 * 1024,
-			ReadBufferSize:        32 * 1024,
+			WriteBufferSize:       64 * 1024,
+			ReadBufferSize:        64 * 1024,
+			DisableCompression:    true,
 			TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 		}
 		clientTimeout := 30 * time.Second
@@ -473,8 +474,10 @@ func measureDownload(ctx context.Context, opts Options, onUpdate func(frac, mbps
 					return
 				}
 			}
-			buf := make([]byte, 32*1024)
+			buf := make([]byte, 64*1024)
 			rateRetries := 0
+			transientRetries := 0
+			hadSuccess := false
 			for phaseCtx.Err() == nil {
 				req, err := http.NewRequestWithContext(phaseCtx, http.MethodGet, url, nil)
 				if err != nil {
@@ -486,6 +489,13 @@ func measureDownload(ctx context.Context, opts Options, onUpdate func(frac, mbps
 				resp, err := opts.Client.Do(req)
 				if err != nil {
 					if phaseCtx.Err() == nil {
+						if hadSuccess && transientRetries < 2 {
+							transientRetries++
+							if waitErr := waitPhaseGap(phaseCtx, 50*time.Millisecond); waitErr != nil {
+								return
+							}
+							continue
+						}
 						firstErr.CompareAndSwap(nil, err)
 						workerErrored = true
 					}
@@ -514,6 +524,7 @@ func measureDownload(ctx context.Context, opts Options, onUpdate func(frac, mbps
 				for {
 					n, readErr := resp.Body.Read(buf)
 					if n > 0 {
+						hadSuccess = true
 						totalBytes.Add(int64(n))
 					}
 					if readErr != nil {
@@ -540,12 +551,26 @@ func measureDownload(ctx context.Context, opts Options, onUpdate func(frac, mbps
 	return finalMbps, samples, nil
 }
 
-type zeroChunkReader struct {
+var uploadPatternChunk [64 * 1024]byte
+
+func init() {
+	// Deterministic incompressible pattern so proxies/WAN/VPN compression cannot inflate speeds.
+	state := uint32(0x6d2b79f5)
+	for i := range uploadPatternChunk {
+		state ^= state << 13
+		state ^= state >> 17
+		state ^= state << 5
+		uploadPatternChunk[i] = byte(state >> 24)
+	}
+}
+
+type uploadPayloadReader struct {
 	remaining int64
+	offset    int
 	counter   *atomic.Int64
 }
 
-func (r *zeroChunkReader) Read(p []byte) (int, error) {
+func (r *uploadPayloadReader) Read(p []byte) (int, error) {
 	if r.remaining <= 0 {
 		return 0, io.EOF
 	}
@@ -553,7 +578,12 @@ func (r *zeroChunkReader) Read(p []byte) (int, error) {
 	if int64(n) > r.remaining {
 		n = int(r.remaining)
 	}
-	clear(p[:n])
+	written := 0
+	for written < n {
+		chunk := copy(p[written:n], uploadPatternChunk[r.offset:])
+		r.offset = (r.offset + chunk) % len(uploadPatternChunk)
+		written += chunk
+	}
 	r.remaining -= int64(n)
 	r.counter.Add(int64(n))
 	return n, nil
@@ -594,8 +624,10 @@ func measureUpload(ctx context.Context, opts Options, onUpdate func(frac, mbps f
 				}
 			}
 			rateRetries := 0
+			transientRetries := 0
+			hadSuccess := false
 			for phaseCtx.Err() == nil {
-				body := &zeroChunkReader{
+				body := &uploadPayloadReader{
 					remaining: opts.UploadChunkBytes,
 					counter:   &totalBytes,
 				}
@@ -611,6 +643,13 @@ func measureUpload(ctx context.Context, opts Options, onUpdate func(frac, mbps f
 				resp, err := opts.Client.Do(req)
 				if err != nil {
 					if phaseCtx.Err() == nil {
+						if hadSuccess && transientRetries < 2 {
+							transientRetries++
+							if waitErr := waitPhaseGap(phaseCtx, 50*time.Millisecond); waitErr != nil {
+								return
+							}
+							continue
+						}
 						firstErr.CompareAndSwap(nil, err)
 						workerErrored = true
 					}
@@ -635,6 +674,7 @@ func measureUpload(ctx context.Context, opts Options, onUpdate func(frac, mbps f
 					workerErrored = true
 					return
 				}
+				hadSuccess = true
 				rateRetries = 0
 			}
 		}(i)

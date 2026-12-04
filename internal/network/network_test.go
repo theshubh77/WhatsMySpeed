@@ -395,6 +395,21 @@ func TestIsCountableInterfaceVPNAndTunnelEdgeCases(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "Microsoft Failover Cluster Virtual Adapter",
+			row:  makeTestIfRow("Cluster", "Microsoft Failover Cluster Virtual Adapter", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Check Point Endpoint Security VPN",
+			row:  makeTestIfRow("VPN", "Check Point Virtual Network Adapter For Endpoint VPN Client", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Localized Pseudo-Interface without hardware flag",
+			row:  makeTestIfRow("Pseudo-Interface 2", "Generic Kernel Pseudo-Interface", ifTypeEthernetCsmacd, flagConnectorPresent),
+			want: false,
+		},
+		{
 			name: "Physical Wi-Fi NIC remains countable alongside VPNs",
 			row:  makeTestIfRow("Wi-Fi", "Intel(R) Wi-Fi 6E AX211 160MHz", ifTypeIEEE80211, flagHardwareInterface|flagConnectorPresent),
 			want: true,
