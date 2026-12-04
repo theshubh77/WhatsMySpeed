@@ -71,8 +71,8 @@ func DefaultOptions() Options {
 		DownloadDuration: 8 * time.Second,
 		UploadDuration:   8 * time.Second,
 		Streams:          4,
-		DownloadBytes:    25_000_000,
-		UploadChunkBytes: 4_000_000,
+		DownloadBytes:    75_000_000,
+		UploadChunkBytes: 24_000_000,
 		Warmup:           2 * time.Second,
 		PhaseGap:         1500 * time.Millisecond,
 	}
@@ -113,18 +113,24 @@ func (o Options) withDefaults() Options {
 	if o.Client == nil {
 		// Disable HTTP/2 multiplexing so concurrent worker streams use independent
 		// parallel TCP connections instead of sharing one HTTP/2 flow-controlled socket.
+		maxIdle := o.Streams * 4
+		if maxIdle < 24 {
+			maxIdle = 24
+		}
 		tr := &http.Transport{
+			Proxy: resolveProxy,
 			DialContext: (&net.Dialer{
 				Timeout:   10 * time.Second,
 				KeepAlive: 30 * time.Second,
 			}).DialContext,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: 15 * time.Second,
-			MaxIdleConns:          o.Streams * 2,
-			MaxIdleConnsPerHost:   o.Streams * 2,
+			MaxIdleConns:          maxIdle,
+			MaxIdleConnsPerHost:   maxIdle,
 			IdleConnTimeout:       30 * time.Second,
-			WriteBufferSize:       32 * 1024,
-			ReadBufferSize:        32 * 1024,
+			WriteBufferSize:       64 * 1024,
+			ReadBufferSize:        64 * 1024,
+			DisableCompression:    true,
 			TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 		}
 		clientTimeout := 30 * time.Second
@@ -438,81 +444,147 @@ func medianFloat64(vals []float64) float64 {
 	return (cp[mid-1] + cp[mid]) / 2.0
 }
 
-func measureDownload(ctx context.Context, opts Options, onUpdate func(frac, mbps float64, samples []float64)) (float64, []float64, error) {
-	phaseCtx, cancel := context.WithTimeout(ctx, opts.DownloadDuration)
+func runMultiStreamPhase(
+	ctx context.Context,
+	dur time.Duration,
+	warmup time.Duration,
+	baseStreams int,
+	emptyErrMsg string,
+	onUpdate func(frac, mbps float64, samples []float64),
+	workerFn func(phaseCtx context.Context, totalBytes *atomic.Int64, stagger time.Duration) error,
+) (float64, []float64, error) {
+	phaseCtx, cancel := context.WithTimeout(ctx, dur)
 	defer cancel()
 
 	var totalBytes atomic.Int64
 	var activeWorkers atomic.Int32
+	var totalSpawned atomic.Int32
 	var errorExits atomic.Int32
 	var abortedEarly atomic.Bool
 	var firstErr atomic.Value
-	url := fmt.Sprintf("%s/__down?bytes=%d", opts.BaseURL, opts.DownloadBytes)
-
 	var wg sync.WaitGroup
-	activeWorkers.Store(int32(opts.Streams))
-	for i := 0; i < opts.Streams; i++ {
+
+	spawnWorker := func(stagger time.Duration) {
+		totalSpawned.Add(1)
+		activeWorkers.Add(1)
 		wg.Add(1)
-		go func(idx int) {
-			workerErrored := false
+		go func() {
 			defer func() {
-				if workerErrored {
-					errorExits.Add(1)
-				}
 				if activeWorkers.Add(-1) == 0 {
-					if errorExits.Load() == int32(opts.Streams) && phaseCtx.Err() == nil {
+					if errorExits.Load() == totalSpawned.Load() && phaseCtx.Err() == nil {
 						abortedEarly.Store(true)
 					}
 					cancel()
 				}
 				wg.Done()
 			}()
-			if idx > 0 {
-				if err := waitPhaseGap(phaseCtx, time.Duration(idx)*40*time.Millisecond); err != nil {
-					return
+			if err := workerFn(phaseCtx, &totalBytes, stagger); err != nil {
+				errorExits.Add(1)
+				firstErr.CompareAndSwap(nil, err)
+			}
+		}()
+	}
+
+	for i := 0; i < baseStreams; i++ {
+		spawnWorker(time.Duration(i) * 40 * time.Millisecond)
+	}
+
+	// Scale parallel TCP connections automatically on multi-Gigabit links while leaving
+	// slower connections on 4 streams to avoid bufferbloat and rate-limit pressure.
+	var onScale func(elapsed time.Duration, mbps float64)
+	if baseStreams >= 4 {
+		var stage atomic.Int32
+		onScale = func(elapsed time.Duration, mbps float64) {
+			if phaseCtx.Err() != nil {
+				return
+			}
+			if elapsed >= 500*time.Millisecond && mbps >= 400 && stage.CompareAndSwap(0, 1) {
+				for i := 0; i < 4; i++ {
+					spawnWorker(0)
 				}
 			}
-			buf := make([]byte, 32*1024)
+			if elapsed >= 900*time.Millisecond && mbps >= 2000 && stage.CompareAndSwap(1, 2) {
+				for i := 0; i < 4; i++ {
+					spawnWorker(0)
+				}
+			}
+		}
+	}
+
+	finalMbps, samples := trackThroughputWithScale(phaseCtx, dur, warmup, &totalBytes, onUpdate, onScale)
+	wg.Wait()
+
+	if ctx.Err() != nil {
+		return finalMbps, samples, ctx.Err()
+	}
+	if totalBytes.Load() == 0 || abortedEarly.Load() {
+		if v := firstErr.Load(); v != nil {
+			return 0, nil, v.(error)
+		}
+		return 0, nil, errors.New(emptyErrMsg)
+	}
+	return finalMbps, samples, nil
+}
+
+func measureDownload(ctx context.Context, opts Options, onUpdate func(frac, mbps float64, samples []float64)) (float64, []float64, error) {
+	url := fmt.Sprintf("%s/__down?bytes=%d", opts.BaseURL, opts.DownloadBytes)
+	return runMultiStreamPhase(
+		ctx,
+		opts.DownloadDuration,
+		opts.Warmup,
+		opts.Streams,
+		"no download bytes received",
+		onUpdate,
+		func(phaseCtx context.Context, totalBytes *atomic.Int64, stagger time.Duration) error {
+			if stagger > 0 {
+				if err := waitPhaseGap(phaseCtx, stagger); err != nil {
+					return nil
+				}
+			}
+			buf := make([]byte, 64*1024)
 			rateRetries := 0
+			transientRetries := 0
+			hadSuccess := false
 			for phaseCtx.Err() == nil {
 				req, err := http.NewRequestWithContext(phaseCtx, http.MethodGet, url, nil)
 				if err != nil {
-					firstErr.CompareAndSwap(nil, err)
-					workerErrored = true
-					return
+					return err
 				}
 				applyRequestHeaders(req, opts.BaseURL)
 				resp, err := opts.Client.Do(req)
 				if err != nil {
-					if phaseCtx.Err() == nil {
-						firstErr.CompareAndSwap(nil, err)
-						workerErrored = true
+					if phaseCtx.Err() != nil {
+						return nil
 					}
-					return
+					if hadSuccess && transientRetries < 2 {
+						transientRetries++
+						if waitErr := waitPhaseGap(phaseCtx, 50*time.Millisecond); waitErr != nil {
+							return nil
+						}
+						continue
+					}
+					return err
 				}
 				if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
 					_ = resp.Body.Close()
 					if rateRetries < 2 {
 						rateRetries++
 						if err := waitPhaseGap(phaseCtx, time.Duration(rateRetries)*400*time.Millisecond); err != nil {
-							return
+							return nil
 						}
 						continue
 					}
-					firstErr.CompareAndSwap(nil, fmt.Errorf("download HTTP %d", resp.StatusCode))
-					workerErrored = true
-					return
+					return fmt.Errorf("download HTTP %d", resp.StatusCode)
 				}
 				if resp.StatusCode >= 400 {
 					_ = resp.Body.Close()
-					firstErr.CompareAndSwap(nil, fmt.Errorf("download HTTP %d", resp.StatusCode))
-					workerErrored = true
-					return
+					return fmt.Errorf("download HTTP %d", resp.StatusCode)
 				}
 				rateRetries = 0
 				for {
 					n, readErr := resp.Body.Read(buf)
 					if n > 0 {
+						hadSuccess = true
 						totalBytes.Add(int64(n))
 					}
 					if readErr != nil {
@@ -521,30 +593,31 @@ func measureDownload(ctx context.Context, opts Options, onUpdate func(frac, mbps
 				}
 				_ = resp.Body.Close()
 			}
-		}(i)
-	}
-
-	finalMbps, samples := trackThroughput(phaseCtx, opts.DownloadDuration, opts.Warmup, &totalBytes, onUpdate)
-	wg.Wait()
-
-	if ctx.Err() != nil {
-		return finalMbps, samples, ctx.Err()
-	}
-	if totalBytes.Load() == 0 || abortedEarly.Load() {
-		if v := firstErr.Load(); v != nil {
-			return 0, nil, v.(error)
-		}
-		return 0, nil, errors.New("no download bytes received")
-	}
-	return finalMbps, samples, nil
+			return nil
+		},
+	)
 }
 
-type zeroChunkReader struct {
+var uploadPatternChunk [64 * 1024]byte
+
+func init() {
+	// Deterministic incompressible pattern so proxies/WAN/VPN compression cannot inflate speeds.
+	state := uint32(0x6d2b79f5)
+	for i := range uploadPatternChunk {
+		state ^= state << 13
+		state ^= state >> 17
+		state ^= state << 5
+		uploadPatternChunk[i] = byte(state >> 24)
+	}
+}
+
+type uploadPayloadReader struct {
 	remaining int64
+	offset    int
 	counter   *atomic.Int64
 }
 
-func (r *zeroChunkReader) Read(p []byte) (int, error) {
+func (r *uploadPayloadReader) Read(p []byte) (int, error) {
 	if r.remaining <= 0 {
 		return 0, io.EOF
 	}
@@ -552,68 +625,60 @@ func (r *zeroChunkReader) Read(p []byte) (int, error) {
 	if int64(n) > r.remaining {
 		n = int(r.remaining)
 	}
-	clear(p[:n])
+	written := 0
+	for written < n {
+		chunk := copy(p[written:n], uploadPatternChunk[r.offset:])
+		r.offset = (r.offset + chunk) % len(uploadPatternChunk)
+		written += chunk
+	}
 	r.remaining -= int64(n)
 	r.counter.Add(int64(n))
 	return n, nil
 }
 
 func measureUpload(ctx context.Context, opts Options, onUpdate func(frac, mbps float64, samples []float64)) (float64, []float64, error) {
-	phaseCtx, cancel := context.WithTimeout(ctx, opts.UploadDuration)
-	defer cancel()
-
-	var totalBytes atomic.Int64
-	var activeWorkers atomic.Int32
-	var errorExits atomic.Int32
-	var abortedEarly atomic.Bool
-	var firstErr atomic.Value
 	url := fmt.Sprintf("%s/__up", opts.BaseURL)
-
-	var wg sync.WaitGroup
-	activeWorkers.Store(int32(opts.Streams))
-	for i := 0; i < opts.Streams; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			workerErrored := false
-			defer func() {
-				if workerErrored {
-					errorExits.Add(1)
-				}
-				if activeWorkers.Add(-1) == 0 {
-					if errorExits.Load() == int32(opts.Streams) && phaseCtx.Err() == nil {
-						abortedEarly.Store(true)
-					}
-					cancel()
-				}
-				wg.Done()
-			}()
-			if idx > 0 {
-				if err := waitPhaseGap(phaseCtx, time.Duration(idx)*40*time.Millisecond); err != nil {
-					return
+	return runMultiStreamPhase(
+		ctx,
+		opts.UploadDuration,
+		opts.Warmup,
+		opts.Streams,
+		"no upload bytes transmitted",
+		onUpdate,
+		func(phaseCtx context.Context, totalBytes *atomic.Int64, stagger time.Duration) error {
+			if stagger > 0 {
+				if err := waitPhaseGap(phaseCtx, stagger); err != nil {
+					return nil
 				}
 			}
 			rateRetries := 0
+			transientRetries := 0
+			hadSuccess := false
 			for phaseCtx.Err() == nil {
-				body := &zeroChunkReader{
+				body := &uploadPayloadReader{
 					remaining: opts.UploadChunkBytes,
-					counter:   &totalBytes,
+					counter:   totalBytes,
 				}
 				req, err := http.NewRequestWithContext(phaseCtx, http.MethodPost, url, body)
 				if err != nil {
-					firstErr.CompareAndSwap(nil, err)
-					workerErrored = true
-					return
+					return err
 				}
 				applyRequestHeaders(req, opts.BaseURL)
 				req.ContentLength = opts.UploadChunkBytes
 				req.Header.Set("Content-Type", "application/octet-stream")
 				resp, err := opts.Client.Do(req)
 				if err != nil {
-					if phaseCtx.Err() == nil {
-						firstErr.CompareAndSwap(nil, err)
-						workerErrored = true
+					if phaseCtx.Err() != nil {
+						return nil
 					}
-					return
+					if hadSuccess && transientRetries < 2 {
+						transientRetries++
+						if waitErr := waitPhaseGap(phaseCtx, 50*time.Millisecond); waitErr != nil {
+							return nil
+						}
+						continue
+					}
+					return err
 				}
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
@@ -621,37 +686,21 @@ func measureUpload(ctx context.Context, opts Options, onUpdate func(frac, mbps f
 					if rateRetries < 2 {
 						rateRetries++
 						if err := waitPhaseGap(phaseCtx, time.Duration(rateRetries)*400*time.Millisecond); err != nil {
-							return
+							return nil
 						}
 						continue
 					}
-					firstErr.CompareAndSwap(nil, fmt.Errorf("upload HTTP %d", resp.StatusCode))
-					workerErrored = true
-					return
+					return fmt.Errorf("upload HTTP %d", resp.StatusCode)
 				}
 				if resp.StatusCode >= 400 {
-					firstErr.CompareAndSwap(nil, fmt.Errorf("upload HTTP %d", resp.StatusCode))
-					workerErrored = true
-					return
+					return fmt.Errorf("upload HTTP %d", resp.StatusCode)
 				}
+				hadSuccess = true
 				rateRetries = 0
 			}
-		}(i)
-	}
-
-	finalMbps, samples := trackThroughput(phaseCtx, opts.UploadDuration, opts.Warmup, &totalBytes, onUpdate)
-	wg.Wait()
-
-	if ctx.Err() != nil {
-		return finalMbps, samples, ctx.Err()
-	}
-	if totalBytes.Load() == 0 || abortedEarly.Load() {
-		if v := firstErr.Load(); v != nil {
-			return 0, nil, v.(error)
-		}
-		return 0, nil, errors.New("no upload bytes transmitted")
-	}
-	return finalMbps, samples, nil
+			return nil
+		},
+	)
 }
 
 func trimmedSteadyMbps(slices []float64, fallbackAvg float64) float64 {
@@ -680,6 +729,17 @@ func trackThroughput(
 	warmup time.Duration,
 	totalBytes *atomic.Int64,
 	onUpdate func(frac, mbps float64, samples []float64),
+) (float64, []float64) {
+	return trackThroughputWithScale(phaseCtx, totalDur, warmup, totalBytes, onUpdate, nil)
+}
+
+func trackThroughputWithScale(
+	phaseCtx context.Context,
+	totalDur time.Duration,
+	warmup time.Duration,
+	totalBytes *atomic.Int64,
+	onUpdate func(frac, mbps float64, samples []float64),
+	onScale func(elapsed time.Duration, mbps float64),
 ) (float64, []float64) {
 	start := time.Now()
 	prevTickTime := start
@@ -776,6 +836,13 @@ func trackThroughput(
 				displayMbps = 0.20*emaMbps + 0.80*steadyAvg
 			}
 
+			if onScale != nil {
+				scaleMbps := steadyAvg
+				if emaMbps > scaleMbps {
+					scaleMbps = emaMbps
+				}
+				onScale(now.Sub(start), scaleMbps)
+			}
 			frac := now.Sub(start).Seconds() / totalDur.Seconds()
 			if frac > 1.0 {
 				frac = 1.0

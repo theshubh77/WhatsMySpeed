@@ -542,6 +542,74 @@ func TestGaugeCurveAndArcPath(t *testing.T) {
 	}
 }
 
+func TestFormatSpeedtestRateAndMultiGigGaugeScaling(t *testing.T) {
+	cases := []struct {
+		mbps     float64
+		wantVal  string
+		wantUnit string
+	}{
+		{-5, "0.0", "Mbps"},
+		{0, "0.0", "Mbps"},
+		{142.6, "142.6", "Mbps"},
+		{999.9, "999.9", "Mbps"},
+		{999.96, "1.00", "Gbps"},
+		{1000, "1.00", "Gbps"},
+		{1250, "1.25", "Gbps"},
+		{2500, "2.50", "Gbps"},
+		{10000, "10.0", "Gbps"},
+		{125000, "125", "Gbps"},
+	}
+	for _, tc := range cases {
+		gotVal, gotUnit := formatSpeedtestRate(tc.mbps)
+		if gotVal != tc.wantVal || gotUnit != tc.wantUnit {
+			t.Fatalf("formatSpeedtestRate(%v) = (%q, %q), want (%q, %q)", tc.mbps, gotVal, gotUnit, tc.wantVal, tc.wantUnit)
+		}
+	}
+
+	if got := formatSpeedtestMetric(2500); got != "2.50 Gbps" {
+		t.Fatalf("formatSpeedtestMetric(2500) = %q, want 2.50 Gbps", got)
+	}
+
+	if got := gaugeScaleCeilingMbps(900); got != 1000 {
+		t.Fatalf("gaugeScaleCeilingMbps(900) = %v, want 1000", got)
+	}
+	if got := gaugeScaleCeilingMbps(1500); got != 2500 {
+		t.Fatalf("gaugeScaleCeilingMbps(1500) = %v, want 2500", got)
+	}
+	if got := gaugeScaleCeilingMbps(3500); got != 5000 {
+		t.Fatalf("gaugeScaleCeilingMbps(3500) = %v, want 5000", got)
+	}
+	if got := gaugeScaleCeilingMbps(8000); got != 10000 {
+		t.Fatalf("gaugeScaleCeilingMbps(8000) = %v, want 10000", got)
+	}
+
+	for _, scaleMax := range []float64{2500, 5000, 10000} {
+		prev := -1.0
+		for _, v := range []float64{0, 10, 100, 500, 1000, 2500, 5000, 10000} {
+			f := speedToGaugeFractionForMax(v, scaleMax)
+			if f < 0 || f > 1 || f < prev {
+				t.Fatalf("speedToGaugeFractionForMax(%v, %v) = %v (prev=%v)", v, scaleMax, f, prev)
+			}
+			prev = f
+		}
+		if fEnd := speedToGaugeFractionForMax(scaleMax, scaleMax); fEnd != 1.0 {
+			t.Fatalf("expected scale ceiling %v to map to 1.0, got %v", scaleMax, fEnd)
+		}
+	}
+
+	sw := NewSettingsWindow(NewApp(config.Default(), "", network.NewMonitor(), false))
+	sw.stMu.Lock()
+	if s := sw.syncGaugeScaleLocked(speedtest.Progress{Phase: speedtest.PhaseDownload, DownloadMbps: 2200}); s != 2500 {
+		sw.stMu.Unlock()
+		t.Fatalf("expected scale to ratchet to 2500, got %v", s)
+	}
+	if s := sw.syncGaugeScaleLocked(speedtest.Progress{Phase: speedtest.PhaseUpload, UploadMbps: 300}); s != 2500 {
+		sw.stMu.Unlock()
+		t.Fatalf("expected scale to hold 2500 ceiling during slower upload phase, got %v", s)
+	}
+	sw.stMu.Unlock()
+}
+
 func TestIsShellOrFlyoutWindow(t *testing.T) {
 	shellCases := []struct {
 		className string
