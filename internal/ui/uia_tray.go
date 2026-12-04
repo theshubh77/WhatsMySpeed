@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	clsctxInprocServer = 0x1
+	clsctxInprocServer  = 0x1
 	coinitMultithreaded = 0x0
 
 	uiaTreeScopeDescendants = 4
@@ -180,10 +180,73 @@ func unionRect(a rect, aOK bool, b rect, bOK bool) (rect, bool) {
 	return a, true
 }
 
+func isAppTaskListUIAElement(className, automationID string) bool {
+	lowCls := strings.ToLower(className)
+	lowID := strings.ToLower(automationID)
+	if strings.Contains(lowCls, "tasklist") ||
+		strings.Contains(lowCls, "taskbarframe") ||
+		strings.Contains(lowCls, "desktopwindowcontentbridge") ||
+		strings.Contains(lowID, "appid:") {
+		return true
+	}
+	switch lowID {
+	case "startbutton", "searchbutton", "taskviewbutton", "widgetsbutton":
+		return true
+	}
+	return false
+}
+
+func isTrayAdjacentExtensionUIAElement(className, automationID string, r, tb, anchor rect, hasAnchor bool, dpi uint32, isRTL bool) bool {
+	if r.Empty() || tb.Empty() || isAppTaskListUIAElement(className, automationID) {
+		return false
+	}
+	if r.Right <= tb.Left || r.Left >= tb.Right || r.Bottom <= tb.Top || r.Top >= tb.Bottom {
+		return false
+	}
+
+	minSz := scaleDPIInt(10, dpi)
+	maxW := scaleDPIInt(280, dpi)
+	tol := scaleDPIInt(4, dpi)
+	adjGap := scaleDPIInt(96, dpi)
+	isVertical := tb.Height() > tb.Width()
+
+	if !isVertical {
+		if r.Width() < minSz || r.Width() > maxW || r.Height() < minSz || r.Top < tb.Top-tol || r.Bottom > tb.Bottom+tol {
+			return false
+		}
+		if isRTL {
+			if r.Right > tb.Left+tb.Width()/2 {
+				return false
+			}
+			if hasAnchor {
+				return r.Left <= anchor.Right+adjGap
+			}
+			return r.Right <= tb.Left+scaleDPIInt(420, dpi)
+		}
+		if r.Left < tb.Left+tb.Width()/2 {
+			return false
+		}
+		if hasAnchor {
+			return r.Right >= anchor.Left-adjGap
+		}
+		return r.Left >= tb.Right-scaleDPIInt(420, dpi)
+	}
+
+	if r.Height() < minSz || r.Height() > maxW || r.Width() < minSz || r.Top < tb.Top+tb.Height()/2 {
+		return false
+	}
+	if hasAnchor {
+		return r.Bottom >= anchor.Top-adjGap
+	}
+	return r.Top >= tb.Bottom-scaleDPIInt(420, dpi)
+}
+
 func computeTrayUnionFromCandidates(candidates []trayCandidate, tb rect, dpi uint32, isRTL bool) (rect, bool) {
 	var out rect
 	var ok bool
-	for _, c := range candidates {
+	used := make([]bool, len(candidates))
+
+	for i, c := range candidates {
 		if c.offscreen {
 			continue
 		}
@@ -191,6 +254,27 @@ func computeTrayUnionFromCandidates(candidates []trayCandidate, tb rect, dpi uin
 			continue
 		}
 		out, ok = unionRect(out, ok, c.bounds, true)
+		used[i] = true
+	}
+
+	// Iteratively absorb compact non-tasklist UIA extensions sitting adjacent to the system tray.
+	for changed := true; changed; {
+		changed = false
+		for i, c := range candidates {
+			if used[i] || c.offscreen {
+				continue
+			}
+			if !isTrayAdjacentExtensionUIAElement(c.className, c.automationID, c.bounds, tb, out, ok, dpi, isRTL) {
+				continue
+			}
+			prev := out
+			prevOK := ok
+			out, ok = unionRect(out, ok, c.bounds, true)
+			used[i] = true
+			if !prevOK || out != prev {
+				changed = true
+			}
+		}
 	}
 	return out, ok
 }

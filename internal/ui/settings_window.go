@@ -22,10 +22,17 @@ const (
 	linkedinURL       = "https://www.linkedin.com/in/theshubh77"
 
 	baseWindowW        = 626
-	baseWindowH        = 756
+	baseWindowH        = 804
 	timerAnimID        = 10
 	animIntervalMs     = 16
 	switchAnimDuration = 0.16
+)
+
+type settingsTab int
+
+const (
+	tabGeneral settingsTab = iota
+	tabCustomize
 )
 
 type controlAction int
@@ -33,6 +40,8 @@ type controlAction int
 const (
 	actNone controlAction = iota
 	actSpeedTestToggle
+	actTabGeneral
+	actTabCustomize
 	actThemeLight
 	actThemeDark
 	actThemeSystem
@@ -49,6 +58,26 @@ const (
 	actLayoutCompact
 	actUnitBytes
 	actUnitBits
+	actPosTray
+	actPosLeft
+	actOffsetMinus
+	actOffsetReset
+	actOffsetPlus
+	actFontPrev
+	actFontNext
+	actFontSizeMinus
+	actFontSizeReset
+	actFontSizePlus
+	actWeightRegular
+	actWeightMedium
+	actWeightBold
+	actPadTight
+	actPadNormal
+	actPadWide
+	actStyleSeamless
+	actStyleSoft
+	actStylePill
+	actResetCustom
 	actAutoStart
 	actGitHub
 	actSponsor
@@ -139,17 +168,19 @@ func getDashboardPalette(isLight bool) dashboardPalette {
 // SettingsWindow implements the minimal, brand-styled WhatsMySpeed window with
 // a speedometer gauge, theme switcher, GitHub link, and taskbar configuration pills.
 type SettingsWindow struct {
-	app        *App
-	hwnd       uintptr
-	classReg   bool
-	hIconSmall uintptr
-	hIconBig   uintptr
-	dpi        uint32
-	clientW    int32
-	clientH    int32
-	hoveredAct controlAction
-	tracking   bool
-	controls   []uiControl
+	app          *App
+	hwnd         uintptr
+	classReg     bool
+	hIconSmall   uintptr
+	hIconBig     uintptr
+	dpi          uint32
+	clientW      int32
+	clientH      int32
+	hoveredAct   controlAction
+	tracking     bool
+	activeTab    settingsTab
+	fontFamilies []string
+	controls     []uiControl
 
 	// Offscreen DIB for flicker-free WM_PAINT.
 	memDC     uintptr
@@ -265,6 +296,16 @@ func (w *SettingsWindow) isWindowLightTheme() bool {
 
 // Show displays and focuses the WhatsMySpeed window.
 func (w *SettingsWindow) Show(startSpeedTest bool) {
+	w.showWithTab(startSpeedTest, w.activeTab)
+}
+
+// ShowCustomize opens and focuses the WhatsMySpeed window directly on the Customize tab.
+func (w *SettingsWindow) ShowCustomize() {
+	w.showWithTab(false, tabCustomize)
+}
+
+func (w *SettingsWindow) showWithTab(startSpeedTest bool, tab settingsTab) {
+	w.activeTab = tab
 	if w.hwnd == 0 {
 		if err := w.create(); err != nil {
 			return
@@ -776,6 +817,18 @@ func (w *SettingsWindow) hitTest(x, y int32) controlAction {
 func (w *SettingsWindow) handleAction(act controlAction) {
 	cfg := w.app.cfg
 	switch act {
+	case actTabGeneral:
+		if w.activeTab != tabGeneral {
+			w.activeTab = tabGeneral
+			w.invalidate()
+		}
+		return
+	case actTabCustomize:
+		if w.activeTab != tabCustomize {
+			w.activeTab = tabCustomize
+			w.invalidate()
+		}
+		return
 	case actSpeedTestToggle:
 		w.stMu.Lock()
 		running := w.stRunning
@@ -818,6 +871,53 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		cfg.SpeedUnit = config.UnitBytes
 	case actUnitBits:
 		cfg.SpeedUnit = config.UnitBits
+	case actPosTray:
+		cfg.WidgetPosition = config.PositionNearTray
+	case actPosLeft:
+		cfg.WidgetPosition = config.PositionLeft
+	case actOffsetMinus:
+		cfg.PositionOffsetX = config.ClampPositionOffsetX(cfg.PositionOffsetX - 8)
+	case actOffsetPlus:
+		cfg.PositionOffsetX = config.ClampPositionOffsetX(cfg.PositionOffsetX + 8)
+	case actOffsetReset:
+		cfg.PositionOffsetX = 0
+	case actFontPrev:
+		cfg.FontFamily = cycleFontFamily(w.cachedFontFamilies(), cfg.FontFamily, -1)
+	case actFontNext:
+		cfg.FontFamily = cycleFontFamily(w.cachedFontFamilies(), cfg.FontFamily, 1)
+	case actFontSizeMinus:
+		cfg.FontSize = stepOverlayFontSize(cfg.FontSize, -1)
+	case actFontSizePlus:
+		cfg.FontSize = stepOverlayFontSize(cfg.FontSize, 1)
+	case actFontSizeReset:
+		cfg.FontSize = 0
+	case actWeightRegular:
+		cfg.FontWeight = config.WeightRegular
+	case actWeightMedium:
+		cfg.FontWeight = config.WeightMedium
+	case actWeightBold:
+		cfg.FontWeight = config.WeightBold
+	case actPadTight:
+		cfg.WidgetPadding = config.PaddingTight
+	case actPadNormal:
+		cfg.WidgetPadding = config.PaddingNormal
+	case actPadWide:
+		cfg.WidgetPadding = config.PaddingWide
+	case actStyleSeamless:
+		cfg.WidgetStyle = config.StyleSeamless
+	case actStyleSoft:
+		cfg.WidgetStyle = config.StyleSoft
+	case actStylePill:
+		cfg.WidgetStyle = config.StylePill
+	case actResetCustom:
+		def := config.Default()
+		cfg.WidgetPosition = def.WidgetPosition
+		cfg.PositionOffsetX = def.PositionOffsetX
+		cfg.FontFamily = def.FontFamily
+		cfg.FontWeight = def.FontWeight
+		cfg.FontSize = def.FontSize
+		cfg.WidgetPadding = def.WidgetPadding
+		cfg.WidgetStyle = def.WidgetStyle
 	case actAutoStart:
 		cfg.StartWithWindows = !cfg.StartWithWindows
 	case actGitHub:
@@ -833,6 +933,77 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		return
 	}
 	w.app.ApplyConfig(cfg)
+}
+
+func (w *SettingsWindow) cachedFontFamilies() []string {
+	if len(w.fontFamilies) == 0 {
+		w.fontFamilies = AvailableOverlayFontFamilies()
+	}
+	return w.fontFamilies
+}
+
+func cycleFontFamily(families []string, current string, delta int) string {
+	if len(families) == 0 {
+		return ""
+	}
+	normCur := config.NormalizeFontFamily(current)
+	curIdx := 0
+	if normCur != "" {
+		for i, f := range families {
+			if strings.EqualFold(f, normCur) {
+				curIdx = i
+				break
+			}
+		}
+	}
+	nextIdx := (curIdx + delta) % len(families)
+	if nextIdx < 0 {
+		nextIdx += len(families)
+	}
+	return config.NormalizeFontFamily(families[nextIdx])
+}
+
+func stepOverlayFontSize(cur int, delta int) int {
+	base := cur
+	if base <= 0 {
+		base = 14
+	}
+	next := base + delta
+	if next < config.MinFontSize {
+		return config.MinFontSize
+	}
+	if next > config.MaxFontSize {
+		return config.MaxFontSize
+	}
+	return next
+}
+
+func formatOffsetLabel(offset int) string {
+	if offset == 0 {
+		return "0 px"
+	}
+	if offset > 0 {
+		return fmt.Sprintf("+%d px", offset)
+	}
+	return fmt.Sprintf("%d px", offset)
+}
+
+func formatFontFamilyLabel(family string) string {
+	norm := config.NormalizeFontFamily(family)
+	if norm == "" {
+		return "Auto"
+	}
+	if norm == "Segoe UI Variable Text" {
+		return "Segoe UI Var"
+	}
+	return norm
+}
+
+func formatFontSizeLabel(sz int) string {
+	if sz <= 0 {
+		return "Auto"
+	}
+	return fmt.Sprintf("%d px", sz)
 }
 
 func openExternalURL(hwnd uintptr, rawURL string) {
@@ -2008,55 +2179,152 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	w.controls = append(w.controls, stBtn)
 	drawPill(stBtn)
 
-	// 3. Minimal Settings Card (4 horizontal label + capsule pill rows)
+	// 3. Minimal Settings Card ([General | Customize] segmented tabs)
 	appCardY := stCardY + stCardH + s(12)
-	appCardH := s(224)
+	appCardH := s(270)
 	drawCard(marginX, appCardY, cardW, appCardH, s(16))
 
 	cfg := w.app.cfg
+	tabY := appCardY + s(12)
+	tabH := s(30)
+	tabX := marginX + s(16)
+	tabGap := s(6)
+	tabW := s(106)
+	tabs := []uiControl{
+		{action: actTabGeneral, label: "General", selected: w.activeTab == tabGeneral},
+		{action: actTabCustomize, label: "Customize", selected: w.activeTab == tabCustomize},
+	}
+	for i := range tabs {
+		tx := tabX + int32(i)*(tabW+tabGap)
+		tabs[i].bounds = rect{Left: tx, Top: tabY, Right: tx + tabW, Bottom: tabY + tabH}
+		w.controls = append(w.controls, tabs[i])
+		drawPill(tabs[i])
+	}
+	if w.activeTab == tabCustomize {
+		resetW := s(84)
+		resetX := marginX + cardW - s(16) - resetW
+		resetCtrl := uiControl{
+			action: actResetCustom,
+			bounds: rect{Left: resetX, Top: tabY, Right: resetX + resetW, Bottom: tabY + tabH},
+			label:  "Reset",
+		}
+		w.controls = append(w.controls, resetCtrl)
+		drawPill(resetCtrl)
+	}
+
 	labelColW := s(68)
 	pillStartX := marginX + s(16) + labelColW
 	pillAreaW := cardW - s(32) - labelColW
 	pillH := s(38)
 
-	drawInlinePillRow := func(y int32, title string, items []uiControl) {
+	drawInlinePillRow := func(y, h int32, title string, items []uiControl) {
 		gpDrawString(gfx, w.fontSmall, fmtNear, bMuted, title, gpRectF{
-			X: float32(marginX + s(16)), Y: float32(y), Width: float32(labelColW - s(4)), Height: float32(pillH),
+			X: float32(marginX + s(16)), Y: float32(y), Width: float32(labelColW - s(4)), Height: float32(h),
 		})
 		gap := s(8)
 		n := int32(len(items))
 		pw := (pillAreaW - gap*(n-1)) / n
 		for i := range items {
 			px := pillStartX + int32(i)*(pw+gap)
-			items[i].bounds = rect{Left: px, Top: y, Right: px + pw, Bottom: y + pillH}
+			items[i].bounds = rect{Left: px, Top: y, Right: px + pw, Bottom: y + h}
 			w.controls = append(w.controls, items[i])
 			drawPill(items[i])
 		}
 	}
 
-	rowStep := s(50)
-	row0Y := appCardY + s(18)
-	drawInlinePillRow(row0Y, "Show", []uiControl{
-		{action: actModeBoth, label: "Both", selected: cfg.DisplayMode == config.ModeBoth},
-		{action: actModeDownload, label: "Download", selected: cfg.DisplayMode == config.ModeDownload},
-		{action: actModeUpload, label: "Upload", selected: cfg.DisplayMode == config.ModeUpload},
-		{action: actModeHide, label: "Hide", selected: cfg.DisplayMode == config.ModeHide},
-	})
-	drawInlinePillRow(row0Y+rowStep, "Label", []uiControl{
-		{action: actLabelArrows, label: "Arrows", selected: cfg.LabelStyle == config.LabelArrows},
-		{action: actLabelUD, label: "U / D", selected: cfg.LabelStyle == config.LabelUD},
-		{action: actLabelWords, label: "Up / Down", selected: cfg.LabelStyle == config.LabelWords},
-	})
-	drawInlinePillRow(row0Y+rowStep*2, "Layout", []uiControl{
-		{action: actLayoutStackU, label: "Up / Down", selected: cfg.Layout == config.LayoutStackedUp},
-		{action: actLayoutStackD, label: "Down / Up", selected: cfg.Layout == config.LayoutStackedDown},
-		{action: actLayoutInline, label: "Inline", selected: cfg.Layout == config.LayoutInline},
-		{action: actLayoutCompact, label: "Compact", selected: cfg.Layout == config.LayoutCompact},
-	})
-	drawInlinePillRow(row0Y+rowStep*3, "Unit", []uiControl{
-		{action: actUnitBytes, label: "Bytes/s (MB/s)", selected: cfg.SpeedUnit == config.UnitBytes},
-		{action: actUnitBits, label: "Bits/s (Mbps)", selected: cfg.SpeedUnit == config.UnitBits},
-	})
+	type weightedControl struct {
+		ctrl   uiControl
+		weight int32
+	}
+	drawWeightedRow := func(y, h int32, title string, items []weightedControl) {
+		gpDrawString(gfx, w.fontSmall, fmtNear, bMuted, title, gpRectF{
+			X: float32(marginX + s(16)), Y: float32(y), Width: float32(labelColW - s(4)), Height: float32(h),
+		})
+		gap := s(6)
+		var totalW int32
+		for _, it := range items {
+			totalW += it.weight
+		}
+		avail := pillAreaW - gap*int32(len(items)-1)
+		curX := pillStartX
+		usedWeight := int32(0)
+		for i := range items {
+			var cw int32
+			if i == len(items)-1 {
+				cw = pillStartX + pillAreaW - curX
+			} else {
+				usedWeight += items[i].weight
+				targetEnd := pillStartX + (avail*usedWeight)/totalW + int32(i)*gap
+				cw = targetEnd - curX
+			}
+			ctrl := items[i].ctrl
+			ctrl.bounds = rect{Left: curX, Top: y, Right: curX + cw, Bottom: y + h}
+			w.controls = append(w.controls, ctrl)
+			drawPill(ctrl)
+			curX += cw + gap
+		}
+	}
+
+	if w.activeTab == tabCustomize {
+		customStep := s(42)
+		customH := s(34)
+		customY0 := appCardY + s(50)
+
+		drawWeightedRow(customY0, customH, "Place", []weightedControl{
+			{ctrl: uiControl{action: actPosTray, label: "Near Tray", selected: cfg.WidgetPosition == config.PositionNearTray}, weight: 28},
+			{ctrl: uiControl{action: actPosLeft, label: "Left", selected: cfg.WidgetPosition == config.PositionLeft}, weight: 20},
+			{ctrl: uiControl{action: actOffsetMinus, label: "<"}, weight: 10},
+			{ctrl: uiControl{action: actOffsetReset, label: formatOffsetLabel(cfg.PositionOffsetX)}, weight: 26},
+			{ctrl: uiControl{action: actOffsetPlus, label: ">"}, weight: 10},
+		})
+		drawWeightedRow(customY0+customStep, customH, "Font", []weightedControl{
+			{ctrl: uiControl{action: actFontPrev, label: "<"}, weight: 10},
+			{ctrl: uiControl{action: actFontNext, label: formatFontFamilyLabel(cfg.FontFamily)}, weight: 40},
+			{ctrl: uiControl{action: actFontNext, label: ">"}, weight: 10},
+			{ctrl: uiControl{action: actFontSizeMinus, label: "-"}, weight: 10},
+			{ctrl: uiControl{action: actFontSizeReset, label: formatFontSizeLabel(cfg.FontSize)}, weight: 20},
+			{ctrl: uiControl{action: actFontSizePlus, label: "+"}, weight: 10},
+		})
+		drawInlinePillRow(customY0+customStep*2, customH, "Weight", []uiControl{
+			{action: actWeightRegular, label: "Regular", selected: cfg.FontWeight == config.WeightRegular},
+			{action: actWeightMedium, label: "Medium", selected: cfg.FontWeight == config.WeightMedium},
+			{action: actWeightBold, label: "Bold", selected: cfg.FontWeight == config.WeightBold},
+		})
+		drawInlinePillRow(customY0+customStep*3, customH, "Space", []uiControl{
+			{action: actPadTight, label: "Tight", selected: cfg.WidgetPadding == config.PaddingTight},
+			{action: actPadNormal, label: "Normal", selected: cfg.WidgetPadding == config.PaddingNormal},
+			{action: actPadWide, label: "Wide", selected: cfg.WidgetPadding == config.PaddingWide},
+		})
+		drawInlinePillRow(customY0+customStep*4, customH, "Blend", []uiControl{
+			{action: actStyleSeamless, label: "Seamless", selected: cfg.WidgetStyle == config.StyleSeamless},
+			{action: actStyleSoft, label: "Soft", selected: cfg.WidgetStyle == config.StyleSoft},
+			{action: actStylePill, label: "Pill BG", selected: cfg.WidgetStyle == config.StylePill},
+		})
+	} else {
+		rowStep := s(52)
+		row0Y := appCardY + s(54)
+		drawInlinePillRow(row0Y, pillH, "Show", []uiControl{
+			{action: actModeBoth, label: "Both", selected: cfg.DisplayMode == config.ModeBoth},
+			{action: actModeDownload, label: "Download", selected: cfg.DisplayMode == config.ModeDownload},
+			{action: actModeUpload, label: "Upload", selected: cfg.DisplayMode == config.ModeUpload},
+			{action: actModeHide, label: "Hide", selected: cfg.DisplayMode == config.ModeHide},
+		})
+		drawInlinePillRow(row0Y+rowStep, pillH, "Label", []uiControl{
+			{action: actLabelArrows, label: "Arrows", selected: cfg.LabelStyle == config.LabelArrows},
+			{action: actLabelUD, label: "U / D", selected: cfg.LabelStyle == config.LabelUD},
+			{action: actLabelWords, label: "Up / Down", selected: cfg.LabelStyle == config.LabelWords},
+		})
+		drawInlinePillRow(row0Y+rowStep*2, pillH, "Layout", []uiControl{
+			{action: actLayoutStackU, label: "Up / Down", selected: cfg.Layout == config.LayoutStackedUp},
+			{action: actLayoutStackD, label: "Down / Up", selected: cfg.Layout == config.LayoutStackedDown},
+			{action: actLayoutInline, label: "Inline", selected: cfg.Layout == config.LayoutInline},
+			{action: actLayoutCompact, label: "Compact", selected: cfg.Layout == config.LayoutCompact},
+		})
+		drawInlinePillRow(row0Y+rowStep*3, pillH, "Unit", []uiControl{
+			{action: actUnitBytes, label: "Bytes/s (MB/s)", selected: cfg.SpeedUnit == config.UnitBytes},
+			{action: actUnitBits, label: "Bits/s (Mbps)", selected: cfg.SpeedUnit == config.UnitBits},
+		})
+	}
 
 	// 4. Clean Footer Row (Start with Windows + GitHub + Sponsor, faint divider, and Made with <heart> by Shubham Bhamare)
 	footY := appCardY + appCardH + s(12)

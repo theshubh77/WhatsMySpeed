@@ -135,7 +135,7 @@ func DetectAppsLightTheme() bool {
 	return false
 }
 
-// ColorsForTheme returns native Windows 11 taskbar colors for light or dark mode.
+// ColorsForTheme returns native Windows taskbar colors for light or dark mode.
 func ColorsForTheme(isLight bool) ThemeColors {
 	if isLight {
 		return ThemeColors{
@@ -155,6 +155,26 @@ func ColorsForTheme(isLight bool) ThemeColors {
 		HoverFillARGB:   0x1AFFFFFF,
 		HoverBorderARGB: 0x24FFFFFF,
 	}
+}
+
+func scaleARGBAlpha(argb uint32, scale float64) uint32 {
+	a := (argb >> 24) & 0xFF
+	scaled := uint32(float64(a)*scale + 0.5)
+	if scaled > 255 {
+		scaled = 255
+	}
+	return (scaled << 24) | (argb & 0x00FFFFFF)
+}
+
+// ApplyWidgetStyleColors adapts foreground and pill tones for the configured WidgetStyle.
+func ApplyWidgetStyleColors(base ThemeColors, style config.WidgetStyle, highContrast bool) ThemeColors {
+	if highContrast || style != config.StyleSoft {
+		return base
+	}
+	// Blend foreground alpha to match secondary taskbar clock/system glyphs cleanly.
+	base.TextARGB = scaleARGBAlpha(base.TextARGB, 0.80)
+	base.IconARGB = scaleARGBAlpha(base.IconARGB, 0.80)
+	return base
 }
 
 func resolveThemeIsLight(mode config.ThemeMode) bool {

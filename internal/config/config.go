@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -62,14 +63,64 @@ const (
 	ThemeLight  ThemeMode = "light"
 )
 
+// WidgetPosition controls where the speed overlay docks along the taskbar.
+type WidgetPosition string
+
+const (
+	PositionNearTray WidgetPosition = "tray" // Auto-dock next to the system tray (avoiding third-party widgets)
+	PositionLeft     WidgetPosition = "left" // Dock on the left edge of the taskbar
+)
+
+// FontWeight controls the taskbar overlay font weight.
+type FontWeight string
+
+const (
+	WeightRegular FontWeight = "regular" // Matches Windows taskbar clock lighter weight (400)
+	WeightMedium  FontWeight = "medium"  // Semibold / Medium weight
+	WeightBold    FontWeight = "bold"    // Default high-visibility bold weight (700)
+)
+
+// WidgetPadding controls horizontal/vertical breathing room inside the taskbar widget.
+type WidgetPadding string
+
+const (
+	PaddingTight  WidgetPadding = "tight"
+	PaddingNormal WidgetPadding = "normal"
+	PaddingWide   WidgetPadding = "wide"
+)
+
+// WidgetStyle controls background blending and contrast of the taskbar widget.
+type WidgetStyle string
+
+const (
+	StyleSeamless WidgetStyle = "seamless" // Transparent background with full foreground contrast
+	StyleSoft     WidgetStyle = "soft"     // Softened contrast blending gently with taskbar glyphs
+	StylePill     WidgetStyle = "pill"     // Subtle frosted pill backdrop at rest
+)
+
+const (
+	MinPositionOffsetX = -600
+	MaxPositionOffsetX = 600
+	MinFontSize        = 9
+	MaxFontSize        = 22
+	MaxFontFamilyLen   = 31
+)
+
 // Config holds persisted user preferences.
 type Config struct {
-	DisplayMode      DisplayMode   `json:"display_mode"`
-	SpeedUnit        SpeedUnit     `json:"speed_unit"`
-	LabelStyle       LabelStyle    `json:"label_style"`
-	Layout           OverlayLayout `json:"layout"`
-	Theme            ThemeMode     `json:"theme"`
-	StartWithWindows bool          `json:"start_with_windows"`
+	DisplayMode      DisplayMode    `json:"display_mode"`
+	SpeedUnit        SpeedUnit      `json:"speed_unit"`
+	LabelStyle       LabelStyle     `json:"label_style"`
+	Layout           OverlayLayout  `json:"layout"`
+	Theme            ThemeMode      `json:"theme"`
+	StartWithWindows bool           `json:"start_with_windows"`
+	WidgetPosition   WidgetPosition `json:"widget_position"`
+	PositionOffsetX  int            `json:"position_offset_x"`
+	FontFamily       string         `json:"font_family"`
+	FontWeight       FontWeight     `json:"font_weight"`
+	FontSize         int            `json:"font_size"`
+	WidgetPadding    WidgetPadding  `json:"widget_padding"`
+	WidgetStyle      WidgetStyle    `json:"widget_style"`
 }
 
 // Default returns the default configuration.
@@ -81,6 +132,13 @@ func Default() Config {
 		Layout:           LayoutStackedUp,
 		Theme:            ThemeSystem,
 		StartWithWindows: true,
+		WidgetPosition:   PositionNearTray,
+		PositionOffsetX:  0,
+		FontFamily:       "",
+		FontWeight:       WeightBold,
+		FontSize:         0,
+		WidgetPadding:    PaddingNormal,
+		WidgetStyle:      StyleSeamless,
 	}
 }
 
@@ -134,7 +192,86 @@ func ValidThemeMode(theme ThemeMode) bool {
 	}
 }
 
-func normalizeConfig(cfg Config) Config {
+// ValidWidgetPosition reports whether pos is one of the supported taskbar placement anchors.
+func ValidWidgetPosition(pos WidgetPosition) bool {
+	switch pos {
+	case PositionNearTray, PositionLeft:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidFontWeight reports whether w is one of the supported taskbar font weights.
+func ValidFontWeight(w FontWeight) bool {
+	switch w {
+	case WeightRegular, WeightMedium, WeightBold:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidWidgetPadding reports whether p is one of the supported padding presets.
+func ValidWidgetPadding(p WidgetPadding) bool {
+	switch p {
+	case PaddingTight, PaddingNormal, PaddingWide:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidWidgetStyle reports whether s is one of the supported appearance styles.
+func ValidWidgetStyle(s WidgetStyle) bool {
+	switch s {
+	case StyleSeamless, StyleSoft, StylePill:
+		return true
+	default:
+		return false
+	}
+}
+
+// ClampPositionOffsetX bounds a logical horizontal taskbar offset to [-600, 600].
+func ClampPositionOffsetX(offset int) int {
+	if offset < MinPositionOffsetX {
+		return MinPositionOffsetX
+	}
+	if offset > MaxPositionOffsetX {
+		return MaxPositionOffsetX
+	}
+	return offset
+}
+
+// NormalizeFontSize returns 0 (Auto) for non-positive values or clamps custom font sizes to [9, 22].
+func NormalizeFontSize(sz int) int {
+	if sz <= 0 {
+		return 0
+	}
+	if sz < MinFontSize {
+		return MinFontSize
+	}
+	if sz > MaxFontSize {
+		return MaxFontSize
+	}
+	return sz
+}
+
+// NormalizeFontFamily trims and normalizes an overlay font family name (empty means Auto).
+func NormalizeFontFamily(family string) string {
+	trimmed := strings.TrimSpace(family)
+	if trimmed == "" || strings.EqualFold(trimmed, "auto") {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) > MaxFontFamilyLen {
+		return strings.TrimSpace(string(runes[:MaxFontFamilyLen]))
+	}
+	return trimmed
+}
+
+// Normalize applies defaults and safe bounds to all configuration fields.
+func Normalize(cfg Config) Config {
 	if !ValidDisplayMode(cfg.DisplayMode) {
 		cfg.DisplayMode = ModeBoth
 	}
@@ -150,7 +287,26 @@ func normalizeConfig(cfg Config) Config {
 	if !ValidThemeMode(cfg.Theme) {
 		cfg.Theme = ThemeSystem
 	}
+	if !ValidWidgetPosition(cfg.WidgetPosition) {
+		cfg.WidgetPosition = PositionNearTray
+	}
+	cfg.PositionOffsetX = ClampPositionOffsetX(cfg.PositionOffsetX)
+	cfg.FontFamily = NormalizeFontFamily(cfg.FontFamily)
+	if !ValidFontWeight(cfg.FontWeight) {
+		cfg.FontWeight = WeightBold
+	}
+	cfg.FontSize = NormalizeFontSize(cfg.FontSize)
+	if !ValidWidgetPadding(cfg.WidgetPadding) {
+		cfg.WidgetPadding = PaddingNormal
+	}
+	if !ValidWidgetStyle(cfg.WidgetStyle) {
+		cfg.WidgetStyle = StyleSeamless
+	}
 	return cfg
+}
+
+func normalizeConfig(cfg Config) Config {
+	return Normalize(cfg)
 }
 
 // ConfigPath returns the JSON config file path inside %APPDATA%\WhatsMySpeed\config.json.

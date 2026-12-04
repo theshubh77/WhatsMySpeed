@@ -3,15 +3,17 @@ package ui
 import (
 	"unsafe"
 
+	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
 	"golang.org/x/sys/windows"
 )
 
-// TaskbarInfo describes the current Windows 11 taskbar and system tray geometry.
+// TaskbarInfo describes the current Windows taskbar, system tray, and third-party widget geometry.
 type TaskbarInfo struct {
 	Valid              bool
 	TaskbarHWND        uintptr
 	TaskbarRect        rect
 	TrayRect           rect
+	ThirdPartyWidgets  []rect
 	MonitorRect        rect
 	DPI                uint32
 	RTL                bool
@@ -237,9 +239,60 @@ func isWin32TrayDescendant(cls string, r, tb rect, dpi uint32, isRTL bool) bool 
 	}
 }
 
-func collectWin32TrayRect(shellTray, ignoreHWND uintptr, tb rect, dpi uint32, isRTL bool) (rect, bool) {
+func isContainerOrChromeChildClass(cls string) bool {
+	switch cls {
+	case "ReBarWindow32",
+		"MSTaskSwWClass",
+		"MSTaskListWClass",
+		"Start",
+		"WorkerW",
+		"Address Band Root",
+		"tooltips_class32",
+		"SysShadow",
+		"IME",
+		"MSCTFIME UI":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCompactTaskbarWidgetRect(r, tb rect, dpi uint32) bool {
+	if r.Empty() || tb.Empty() {
+		return false
+	}
+	tol := scaleDPIInt(6, dpi)
+	minDim := scaleDPIInt(12, dpi)
+	maxSpan := scaleDPIInt(380, dpi)
+
+	if tb.Width() >= tb.Height() {
+		limitW := tb.Width() / 3
+		if maxSpan < limitW && maxSpan > 0 {
+			limitW = maxSpan
+		}
+		return r.Width() >= minDim && r.Width() <= limitW &&
+			r.Height() >= minDim && r.Height() <= tb.Height()+tol*2 &&
+			r.Top >= tb.Top-tol && r.Bottom <= tb.Bottom+tol &&
+			r.Right > tb.Left && r.Left < tb.Right
+	}
+
+	limitH := tb.Height() / 3
+	if maxSpan < limitH && maxSpan > 0 {
+		limitH = maxSpan
+	}
+	return r.Height() >= minDim && r.Height() <= limitH &&
+		r.Width() >= minDim && r.Width() <= tb.Width()+tol*2 &&
+		r.Left >= tb.Left-tol && r.Right <= tb.Right+tol &&
+		r.Bottom > tb.Top && r.Top < tb.Bottom
+}
+
+func collectWin32TrayRect(shellTray, ignoreHWND uintptr, tb rect, dpi uint32, isRTL bool) (rect, bool, []rect) {
 	var out rect
 	var ok bool
+	var widgets []rect
+	selfPID := windows.GetCurrentProcessId()
+	tbPID := getWindowProcessID(shellTray)
+
 	var walk func(parent uintptr, depth int)
 	walk = func(parent uintptr, depth int) {
 		if depth > 4 || parent == 0 {
@@ -254,11 +307,27 @@ func collectWin32TrayRect(shellTray, ignoreHWND uintptr, tb rect, dpi uint32, is
 			if child == ignoreHWND || !isWindowActuallyVisible(child) {
 				continue
 			}
+			childPID := getWindowProcessID(child)
+			if selfPID != 0 && childPID == selfPID {
+				continue
+			}
 			r, rOK := getWindowRect(child)
 			if rOK {
 				cls := getWindowClassName(child)
 				if isWin32TrayDescendant(cls, r, tb, dpi, isRTL) {
 					out, ok = unionRect(out, ok, r, true)
+				} else if !isContainerOrChromeChildClass(cls) && isCompactTaskbarWidgetRect(r, tb, dpi) {
+					if childPID != 0 && childPID != tbPID {
+						widgets = append(widgets, r)
+					} else if tb.Width() >= tb.Height() {
+						if isRTL && r.Right <= tb.Left+tb.Width()/2 {
+							widgets = append(widgets, r)
+						} else if !isRTL && r.Left >= tb.Left+tb.Width()/2 {
+							widgets = append(widgets, r)
+						}
+					} else if r.Top >= tb.Top+tb.Height()/2 {
+						widgets = append(widgets, r)
+					}
 				}
 			}
 			walk(child, depth+1)
@@ -269,10 +338,63 @@ func collectWin32TrayRect(shellTray, ignoreHWND uintptr, tb rect, dpi uint32, is
 	if !ok {
 		trayNotify := findWindowEx(shellTray, 0, "TrayNotifyWnd")
 		if r, rOK := getWindowRect(trayNotify); rOK && !r.Empty() {
-			return r, true
+			return r, true, widgets
 		}
 	}
-	return out, ok
+	return out, ok, widgets
+}
+
+// collectTopLevelTaskbarWidgets scans visible top-level third-party windows docked directly inside
+// the taskbar band (e.g., Bluetooth battery monitors, CPU/GPU pills, Rainmeter widgets).
+func collectTopLevelTaskbarWidgets(taskbarHWND, ignoreHWND uintptr, tb rect, dpi uint32) []rect {
+	if tb.Empty() || procGetTopWindow.Find() != nil || procGetWindow.Find() != nil {
+		return nil
+	}
+	selfPID := windows.GetCurrentProcessId()
+	var widgets []rect
+
+	cur, _, _ := procGetTopWindow.Call(0)
+	for visited := 0; cur != 0 && visited < 512; visited++ {
+		next, _, _ := procGetWindow.Call(cur, gwHwndNext)
+		hwnd := cur
+		cur = next
+
+		if hwnd == taskbarHWND || hwnd == ignoreHWND {
+			continue
+		}
+		if vis, _, _ := procIsWindowVisible.Call(hwnd); vis == 0 {
+			continue
+		}
+		if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+			continue
+		}
+		// Rect fast-path filters out ~99% of windows before querying DWM or OpenProcess.
+		rawRect, rOK := getWindowRect(hwnd)
+		if !rOK || !isCompactTaskbarWidgetRect(rawRect, tb, dpi) {
+			continue
+		}
+		if isWindowCloaked(hwnd) {
+			continue
+		}
+		pid := getWindowProcessID(hwnd)
+		if selfPID != 0 && pid == selfPID {
+			continue
+		}
+		cls := getWindowClassName(hwnd)
+		exe := getProcessExeName(pid)
+		if isTaskbarWidgetExcludedWindow(cls, exe) {
+			continue
+		}
+		visRect, vOK := getWindowVisibleBounds(hwnd)
+		if vOK {
+			rawRect = visRect
+		}
+		if !isCompactTaskbarWidgetRect(rawRect, tb, dpi) {
+			continue
+		}
+		widgets = append(widgets, rawRect)
+	}
+	return widgets
 }
 
 // QueryTaskbarInfo reads live Shell_TrayWnd and system tray bounds from Win32 + cached UIA.
@@ -305,7 +427,10 @@ func QueryTaskbarInfoWithExclusion(ignoreHWND uintptr) TaskbarInfo {
 	}
 
 	isRTL := (getWindowExStyle(shellTray) & wsExLayoutRTL) != 0
-	win32TrayRect, win32OK := collectWin32TrayRect(shellTray, ignoreHWND, tbRect, dpi, isRTL)
+	win32TrayRect, win32OK, childWidgets := collectWin32TrayRect(shellTray, ignoreHWND, tbRect, dpi, isRTL)
+	topWidgets := collectTopLevelTaskbarWidgets(shellTray, ignoreHWND, tbRect, dpi)
+	thirdPartyWidgets := append(childWidgets, topWidgets...)
+
 	uiaTrayRect, uiaOK := globalTrayProbe.Snapshot(shellTray, tbRect)
 	trayRect, _ := unionRect(win32TrayRect, win32OK, uiaTrayRect, uiaOK)
 
@@ -331,6 +456,7 @@ func QueryTaskbarInfoWithExclusion(ignoreHWND uintptr) TaskbarInfo {
 		TaskbarHWND:        shellTray,
 		TaskbarRect:        tbRect,
 		TrayRect:           trayRect,
+		ThirdPartyWidgets:  thirdPartyWidgets,
 		MonitorRect:        monRect,
 		DPI:                dpi,
 		RTL:                isRTL,
@@ -340,23 +466,123 @@ func QueryTaskbarInfoWithExclusion(ignoreHWND uintptr) TaskbarInfo {
 	}
 }
 
-// ComputeOverlayBounds calculates the docked screen position immediately to the left
-// of the Windows 11 system tray chevron (TrayNotifyWnd / UIA tray icons, or right of it on RTL),
-// or centered above it for vertical taskbars.
+type axisSpan struct {
+	start int32
+	end   int32
+}
+
+func avoidAxisObstacles(pos, span, gap, minPos, maxPos int32, pushForward bool, spans []axisSpan) int32 {
+	if len(spans) == 0 {
+		return pos
+	}
+	for pass := 0; pass < len(spans); pass++ {
+		moved := false
+		for _, ob := range spans {
+			if ob.end <= ob.start {
+				continue
+			}
+			if pos < ob.end+gap && pos+span > ob.start-gap {
+				if pushForward {
+					if next := ob.end + gap; next <= maxPos && next > pos {
+						pos = next
+						moved = true
+					}
+				} else {
+					if next := ob.start - span - gap; next >= minPos && next < pos {
+						pos = next
+						moved = true
+					}
+				}
+			}
+		}
+		if !moved {
+			break
+		}
+	}
+	return pos
+}
+
+func avoidHorizontalObstacles(x, overlayW, gap, minX, maxX int32, pushRight bool, obstacles []rect) int32 {
+	if len(obstacles) == 0 {
+		return x
+	}
+	spans := make([]axisSpan, 0, len(obstacles))
+	for _, ob := range obstacles {
+		if !ob.Empty() {
+			spans = append(spans, axisSpan{start: ob.Left, end: ob.Right})
+		}
+	}
+	return avoidAxisObstacles(x, overlayW, gap, minX, maxX, pushRight, spans)
+}
+
+func avoidVerticalObstacles(y, overlayH, gap, minY, maxY int32, pushDown bool, obstacles []rect) int32 {
+	if len(obstacles) == 0 {
+		return y
+	}
+	spans := make([]axisSpan, 0, len(obstacles))
+	for _, ob := range obstacles {
+		if !ob.Empty() {
+			spans = append(spans, axisSpan{start: ob.Top, end: ob.Bottom})
+		}
+	}
+	return avoidAxisObstacles(y, overlayH, gap, minY, maxY, pushDown, spans)
+}
+
+// ComputeOverlayBounds calculates the default docked screen position next to the system tray.
 func ComputeOverlayBounds(info TaskbarInfo, overlayW, overlayH int32) (x, y int32, visible bool) {
+	return ComputeOverlayBoundsWithConfig(info, overlayW, overlayH, config.Default())
+}
+
+// ComputeOverlayBoundsWithConfig computes the docked taskbar position honoring anchor placement,
+// custom horizontal offset, and automatic avoidance of third-party taskbar widgets.
+func ComputeOverlayBoundsWithConfig(info TaskbarInfo, overlayW, overlayH int32, cfg config.Config) (x, y int32, visible bool) {
 	if !info.Valid || info.TaskbarHidden || info.FullscreenBlocking || info.TaskbarRect.Empty() {
 		return 0, 0, false
 	}
 
 	tb := info.TaskbarRect
 	gap := scaleDPIInt(4, info.DPI)
+	offsetPx := scaleDPIInt(int32(config.ClampPositionOffsetX(cfg.PositionOffsetX)), info.DPI)
+	posLeft := cfg.WidgetPosition == config.PositionLeft
 
 	if tb.Width() >= tb.Height() {
 		// Standard horizontal taskbar (bottom or top).
 		y = tb.Top + (tb.Height()-overlayH)/2
+		minX := tb.Left + gap
+		maxX := tb.Right - overlayW - gap
+
+		if posLeft {
+			if info.RTL {
+				rightAnchor := tb.Right - overlayW - gap
+				if !info.TrayRect.Empty() && info.TrayRect.Right < tb.Right {
+					minX = info.TrayRect.Right + gap
+				}
+				x = rightAnchor
+				x = avoidHorizontalObstacles(x, overlayW, gap, minX, rightAnchor, false, info.ThirdPartyWidgets)
+			} else {
+				if !info.TrayRect.Empty() && info.TrayRect.Left > tb.Left {
+					maxX = info.TrayRect.Left - overlayW - gap
+				}
+				x = minX
+				x = avoidHorizontalObstacles(x, overlayW, gap, minX, maxX, true, info.ThirdPartyWidgets)
+			}
+			x += offsetPx
+			if x > tb.Right-overlayW-gap {
+				x = tb.Right - overlayW - gap
+			}
+			if x < tb.Left+gap {
+				x = tb.Left + gap
+			}
+			if x+overlayW > tb.Right {
+				x = tb.Right - overlayW
+				if x < tb.Left {
+					x = tb.Left
+				}
+			}
+			return x, y, true
+		}
 
 		if info.RTL {
-			minX := tb.Left + gap
 			if !info.TrayRect.Empty() && info.TrayRect.Right < tb.Right {
 				minX = info.TrayRect.Right + gap
 				x = minX
@@ -364,19 +590,17 @@ func ComputeOverlayBounds(info TaskbarInfo, overlayW, overlayH int32) (x, y int3
 				fallbackTrayWidth := scaleDPIInt(240, info.DPI)
 				x = tb.Left + fallbackTrayWidth + gap
 			}
-			if x < minX {
-				x = minX
-			}
-			if x+overlayW > tb.Right-gap {
+			x = avoidHorizontalObstacles(x, overlayW, gap, minX, maxX, true, info.ThirdPartyWidgets)
+			x += offsetPx
+			if x > tb.Right-overlayW-gap {
 				x = tb.Right - overlayW - gap
 			}
-			if x < tb.Left {
-				x = tb.Left
+			if x < tb.Left+gap {
+				x = tb.Left + gap
 			}
 			return x, y, true
 		}
 
-		maxX := tb.Right - overlayW - gap
 		if !info.TrayRect.Empty() && info.TrayRect.Left > tb.Left {
 			maxX = info.TrayRect.Left - overlayW - gap
 			x = maxX
@@ -385,11 +609,14 @@ func ComputeOverlayBounds(info TaskbarInfo, overlayW, overlayH int32) (x, y int3
 			x = tb.Right - fallbackTrayWidth - overlayW - gap
 		}
 
-		if x > maxX {
-			x = maxX
-		}
+		x = avoidHorizontalObstacles(x, overlayW, gap, minX, maxX, false, info.ThirdPartyWidgets)
+		x += offsetPx
+
 		if x < tb.Left+gap {
 			x = tb.Left + gap
+		}
+		if x+overlayW > tb.Right-gap {
+			x = tb.Right - overlayW - gap
 		}
 		if x+overlayW > tb.Right {
 			x = tb.Right - overlayW
@@ -408,11 +635,24 @@ func ComputeOverlayBounds(info TaskbarInfo, overlayW, overlayH int32) (x, y int3
 	if x < tb.Left {
 		x = tb.Left
 	}
-	if !info.TrayRect.Empty() && info.TrayRect.Top > tb.Top {
-		y = info.TrayRect.Top - overlayH - gap
+	minY := tb.Top + gap
+	maxY := tb.Bottom - overlayH - gap
+	if posLeft {
+		if !info.TrayRect.Empty() && info.TrayRect.Top > tb.Top {
+			maxY = info.TrayRect.Top - overlayH - gap
+		}
+		y = minY
+		y = avoidVerticalObstacles(y, overlayH, gap, minY, maxY, true, info.ThirdPartyWidgets)
 	} else {
-		y = tb.Bottom - overlayH - scaleDPIInt(200, info.DPI)
+		if !info.TrayRect.Empty() && info.TrayRect.Top > tb.Top {
+			maxY = info.TrayRect.Top - overlayH - gap
+			y = maxY
+		} else {
+			y = tb.Bottom - overlayH - scaleDPIInt(200, info.DPI)
+		}
+		y = avoidVerticalObstacles(y, overlayH, gap, minY, maxY, false, info.ThirdPartyWidgets)
 	}
+	y += offsetPx
 	if y+overlayH > tb.Bottom-gap {
 		y = tb.Bottom - overlayH - gap
 	}

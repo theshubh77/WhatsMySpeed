@@ -33,14 +33,13 @@ func TestSaveToAndLoadFromRoundTrip(t *testing.T) {
 				for _, layout := range layouts {
 					for _, theme := range themes {
 						for _, autoStart := range autoStarts {
-							want := Config{
-								DisplayMode:      mode,
-								SpeedUnit:        unit,
-								LabelStyle:       label,
-								Layout:           layout,
-								Theme:            theme,
-								StartWithWindows: autoStart,
-							}
+							want := Default()
+							want.DisplayMode = mode
+							want.SpeedUnit = unit
+							want.LabelStyle = label
+							want.Layout = layout
+							want.Theme = theme
+							want.StartWithWindows = autoStart
 							if err := SaveTo(path, want); err != nil {
 								t.Fatalf("SaveTo(%+v) failed: %v", want, err)
 							}
@@ -69,8 +68,61 @@ func TestLoadFromLegacyConfigDefaultsNewFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.DisplayMode != ModeDownload || cfg.SpeedUnit != UnitBytes || cfg.LabelStyle != LabelArrows || cfg.Layout != LayoutStackedUp || cfg.Theme != ThemeSystem || !cfg.StartWithWindows {
+	if cfg.DisplayMode != ModeDownload || cfg.SpeedUnit != UnitBytes || cfg.LabelStyle != LabelArrows || cfg.Layout != LayoutStackedUp || cfg.Theme != ThemeSystem || !cfg.StartWithWindows ||
+		cfg.WidgetPosition != PositionNearTray || cfg.PositionOffsetX != 0 || cfg.FontFamily != "" || cfg.FontWeight != WeightBold || cfg.FontSize != 0 || cfg.WidgetPadding != PaddingNormal || cfg.WidgetStyle != StyleSeamless {
 		t.Fatalf("unexpected config %+v", cfg)
+	}
+}
+
+func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "custom.json")
+	want := Config{
+		DisplayMode:      ModeBoth,
+		SpeedUnit:        UnitBits,
+		LabelStyle:       LabelUD,
+		Layout:           LayoutInline,
+		Theme:            ThemeDark,
+		StartWithWindows: false,
+		WidgetPosition:   PositionLeft,
+		PositionOffsetX:  -120,
+		FontFamily:       "Consolas",
+		FontWeight:       WeightRegular,
+		FontSize:         13,
+		WidgetPadding:    PaddingTight,
+		WidgetStyle:      StyleSoft,
+	}
+	if err := SaveTo(path, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("custom config round-trip mismatch: got %+v, want %+v", got, want)
+	}
+
+	// Out-of-range offsets, invalid enum strings, and Auto font family normalize safely.
+	unbounded := Config{
+		WidgetPosition:  WidgetPosition("top_center"),
+		PositionOffsetX: 2500,
+		FontFamily:      "  Auto  ",
+		FontWeight:      FontWeight("heavy"),
+		FontSize:        99,
+		WidgetPadding:   WidgetPadding("huge"),
+		WidgetStyle:     WidgetStyle("neon"),
+	}
+	norm := Normalize(unbounded)
+	if norm.WidgetPosition != PositionNearTray || norm.PositionOffsetX != MaxPositionOffsetX ||
+		norm.FontFamily != "" || norm.FontWeight != WeightBold || norm.FontSize != MaxFontSize ||
+		norm.WidgetPadding != PaddingNormal || norm.WidgetStyle != StyleSeamless {
+		t.Fatalf("unexpected normalized config: %+v", norm)
+	}
+	if NormalizeFontSize(4) != MinFontSize || NormalizeFontSize(-3) != 0 {
+		t.Fatalf("NormalizeFontSize failed bounds")
+	}
+	if ClampPositionOffsetX(-9999) != MinPositionOffsetX {
+		t.Fatalf("ClampPositionOffsetX min bound failed")
 	}
 }
 
@@ -189,14 +241,13 @@ func TestLoadAndSyncStartupInitializesAndUpgradesConfig(t *testing.T) {
 	// 3. Explicit start_with_windows=false in config applies false to registry.
 	regState = true
 	explicitPath := filepath.Join(dir, "explicit.json")
-	wantExplicit := Config{
-		DisplayMode:      ModeUpload,
-		SpeedUnit:        UnitBits,
-		LabelStyle:       LabelWords,
-		Layout:           LayoutInline,
-		Theme:            ThemeLight,
-		StartWithWindows: false,
-	}
+	wantExplicit := Default()
+	wantExplicit.DisplayMode = ModeUpload
+	wantExplicit.SpeedUnit = UnitBits
+	wantExplicit.LabelStyle = LabelWords
+	wantExplicit.Layout = LayoutInline
+	wantExplicit.Theme = ThemeLight
+	wantExplicit.StartWithWindows = false
 	if err := SaveTo(explicitPath, wantExplicit); err != nil {
 		t.Fatal(err)
 	}

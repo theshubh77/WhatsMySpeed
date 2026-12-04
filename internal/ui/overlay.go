@@ -16,15 +16,14 @@ import (
 )
 
 const (
-	hostClassName     = "WhatsMySpeedHostWindow"
-	overlayClassName  = "WhatsMySpeedOverlayWindow"
-	timerSampleID     = 1
-	timerZOrderID     = 2
-	timerReassertID   = 3
-	sampleIntervalMs  = 1000
-	zOrderIntervalMs  = 200
-	reassertDelayMs   = 50
-	overlayFontWeight = 700
+	hostClassName    = "WhatsMySpeedHostWindow"
+	overlayClassName = "WhatsMySpeedOverlayWindow"
+	timerSampleID    = 1
+	timerZOrderID    = 2
+	timerReassertID  = 3
+	sampleIntervalMs = 1000
+	zOrderIntervalMs = 200
+	reassertDelayMs  = 50
 )
 
 type layoutMetrics struct {
@@ -104,24 +103,26 @@ type App struct {
 	metrics layoutMetrics
 
 	// Cached GDI / GDI+ drawing resources (rebuilt only on DPI/theme/mode/layout change).
-	memDC      uintptr
-	hBitmap    uintptr
-	oldBitmap  uintptr
-	pBits      unsafe.Pointer
-	gpBitmap   uintptr
-	dibW       int32
-	dibH       int32
-	gpFont     uintptr
-	gpSubFont  uintptr
-	fmtFar     uintptr
-	fmtNear    uintptr
-	fmtCenter  uintptr
-	textBrush  uintptr
-	hoverBrush uintptr
-	upBitmap   uintptr
-	upBuf      []byte
-	downBitmap uintptr
-	downBuf    []byte
+	memDC           uintptr
+	hBitmap         uintptr
+	oldBitmap       uintptr
+	pBits           unsafe.Pointer
+	gpBitmap        uintptr
+	dibW            int32
+	dibH            int32
+	gpFont          uintptr
+	gpSubFont       uintptr
+	fmtFar          uintptr
+	fmtNear         uintptr
+	fmtCenter       uintptr
+	textBrush       uintptr
+	hoverBrush      uintptr
+	pillBrush       uintptr
+	pillBorderBrush uintptr
+	upBitmap        uintptr
+	upBuf           []byte
+	downBitmap      uintptr
+	downBuf         []byte
 }
 
 var (
@@ -132,7 +133,7 @@ var (
 // NewApp constructs the UI application with the provided configuration and network monitor.
 func NewApp(cfg config.Config, cfgPath string, monitor *network.Monitor, openOnStart bool) *App {
 	return &App{
-		cfg:         cfg,
+		cfg:         config.Normalize(cfg),
 		cfgPath:     cfgPath,
 		monitor:     monitor,
 		openOnStart: openOnStart,
@@ -596,6 +597,16 @@ func (a *App) updateTrayTooltip() {
 	a.tray.UpdateTooltip(tip)
 }
 
+func (a *App) resolvedFontSpec() (string, int32) {
+	return ResolveOverlayFontSpec(a.cfg.FontFamily, a.cfg.FontWeight)
+}
+
+func (a *App) resolvedOverlayColors() ThemeColors {
+	base := DetectTaskbarColors()
+	hc, _, _ := DetectHighContrast()
+	return ApplyWidgetStyleColors(base, a.cfg.WidgetStyle, hc)
+}
+
 func (a *App) refreshEnvironment(forceTrayReadd bool) {
 	info := QueryTaskbarInfoWithExclusion(a.hwnd)
 	dpi := info.DPI
@@ -603,7 +614,7 @@ func (a *App) refreshEnvironment(forceTrayReadd bool) {
 		dpi = getSystemDPI()
 	}
 
-	colors := DetectTaskbarColors()
+	colors := a.resolvedOverlayColors()
 	isLight := colors.IsLight
 	appLight := DetectAppsLightTheme()
 	var tbWidth, tbHeight int32
@@ -641,7 +652,9 @@ func (a *App) refreshEnvironment(forceTrayReadd bool) {
 }
 
 func (a *App) rebuildDrawingResources(dpi uint32, isLight bool, taskbarWidth, taskbarHeight int32) {
-	a.rebuildDrawingResourcesWithColors(dpi, ColorsForTheme(isLight), taskbarWidth, taskbarHeight)
+	hc, _, _ := DetectHighContrast()
+	colors := ApplyWidgetStyleColors(ColorsForTheme(isLight), a.cfg.WidgetStyle, hc)
+	a.rebuildDrawingResourcesWithColors(dpi, colors, taskbarWidth, taskbarHeight)
 }
 
 func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, taskbarWidth, taskbarHeight int32) {
@@ -655,15 +668,16 @@ func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, 
 		defer procReleaseDC.Call(0, screenDC)
 	}
 
-	if font, err := gpCreateFontPx(screenDC, a.fontFamily, a.metrics.fontPx, overlayFontWeight); err == nil {
+	fontFace, fontWeight := a.resolvedFontSpec()
+	if font, err := gpCreateFontPx(screenDC, fontFace, a.metrics.fontPx, fontWeight); err == nil {
 		a.gpFont = font
-	} else if font, err := gpCreateFontPx(screenDC, "Segoe UI", a.metrics.fontPx, overlayFontWeight); err == nil {
+	} else if font, err := gpCreateFontPx(screenDC, "Segoe UI", a.metrics.fontPx, fontWeight); err == nil {
 		a.gpFont = font
 	}
 	if a.metrics.splitUnit && a.metrics.subFontPx > 0 {
-		if subFont, err := gpCreateFontPx(screenDC, a.fontFamily, a.metrics.subFontPx, overlayFontWeight); err == nil {
+		if subFont, err := gpCreateFontPx(screenDC, fontFace, a.metrics.subFontPx, fontWeight); err == nil {
 			a.gpSubFont = subFont
-		} else if subFont, err := gpCreateFontPx(screenDC, "Segoe UI", a.metrics.subFontPx, overlayFontWeight); err == nil {
+		} else if subFont, err := gpCreateFontPx(screenDC, "Segoe UI", a.metrics.subFontPx, fontWeight); err == nil {
 			a.gpSubFont = subFont
 		}
 	}
@@ -673,6 +687,10 @@ func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, 
 	a.fmtCenter, _ = gpCreateStringFormat(gpStringAlignmentCenter, gpStringAlignmentCenter)
 	a.textBrush, _ = gpCreateSolidBrush(colors.TextARGB)
 	a.hoverBrush, _ = gpCreateSolidBrush(colors.HoverFillARGB)
+	if a.cfg.WidgetStyle == config.StylePill {
+		a.pillBrush, _ = gpCreateSolidBrush(scaleARGBAlpha(colors.HoverFillARGB, 0.72))
+		a.pillBorderBrush, _ = gpCreateSolidBrush(colors.HoverBorderARGB)
+	}
 
 	a.upBitmap, a.upBuf, _ = RasterizeSVGToBitmap(
 		assets.IconArrowUpBold,
@@ -742,10 +760,63 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 		m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
 	}
 
+	if customSz := config.NormalizeFontSize(a.cfg.FontSize); customSz > 0 {
+		pt := customSz
+		switch {
+		case a.cfg.DisplayMode != config.ModeBoth || isInline:
+			if isCompact {
+				m.fontPx = scaleDPIInt(int32(pt+1), dpi)
+			} else {
+				m.fontPx = scaleDPIInt(int32(pt+3), dpi)
+			}
+			m.iconSize = m.fontPx + scaleDPIInt(1, dpi)
+			m.rowHeight = m.fontPx + scaleDPIInt(9, dpi)
+			m.height = m.rowHeight + scaleDPIInt(10, dpi)
+		case isCompact:
+			adj := pt - 2
+			if adj < 9 {
+				adj = 9
+			}
+			m.fontPx = scaleDPIInt(int32(adj), dpi)
+			m.iconSize = m.fontPx + scaleDPIInt(2, dpi)
+			m.rowHeight = m.fontPx + scaleDPIInt(3, dpi)
+			m.height = m.rowHeight*2 + scaleDPIInt(6, dpi)
+		default:
+			m.fontPx = scaleDPIInt(int32(pt), dpi)
+			m.iconSize = m.fontPx + scaleDPIInt(1, dpi)
+			m.rowHeight = m.fontPx + scaleDPIInt(3, dpi)
+			m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
+		}
+	}
+
+	switch a.cfg.WidgetPadding {
+	case config.PaddingTight:
+		m.padX = scaleDPIInt(4, dpi)
+		m.iconGap = scaleDPIInt(3, dpi)
+		m.unitGap = scaleDPIInt(2, dpi)
+		m.rowGap = 0
+		m.inlineGap = scaleDPIInt(6, dpi)
+	case config.PaddingWide:
+		m.padX = scaleDPIInt(12, dpi)
+		m.iconGap = scaleDPIInt(6, dpi)
+		m.unitGap = scaleDPIInt(5, dpi)
+		m.inlineGap = scaleDPIInt(16, dpi)
+		if !isVertical && a.cfg.DisplayMode == config.ModeBoth && !isInline {
+			m.rowGap = scaleDPIInt(2, dpi)
+			m.height += scaleDPIInt(4, dpi)
+		}
+	}
+
 	if !isVertical && taskbarHeight > 0 {
 		maxH := taskbarHeight - scaleDPIInt(6, dpi)
 		if maxH > 16 && m.height > maxH {
 			m.height = maxH
+			if !m.effectiveInline && a.cfg.DisplayMode == config.ModeBoth {
+				availRows := m.height - scaleDPIInt(4, dpi) - m.rowGap
+				if availRows >= 16 {
+					m.rowHeight = availRows / 2
+				}
+			}
 		}
 	}
 
@@ -895,7 +966,8 @@ func (a *App) measureColumns(dpi uint32, fontPx, unitFontPx, iconSize int32) (in
 	if screenDC != 0 {
 		defer procReleaseDC.Call(0, screenDC)
 	}
-	font, err := gpCreateFontPx(screenDC, a.fontFamily, fontPx, overlayFontWeight)
+	fontFace, fontWeight := a.resolvedFontSpec()
+	font, err := gpCreateFontPx(screenDC, fontFace, fontPx, fontWeight)
 	if err != nil {
 		return fallbackInd, fallbackVal, fallbackUnit
 	}
@@ -944,7 +1016,7 @@ func (a *App) measureColumns(dpi uint32, fontPx, unitFontPx, iconSize int32) (in
 
 	unitFont := font
 	if unitFontPx > 0 && unitFontPx != fontPx {
-		if sf, sErr := gpCreateFontPx(screenDC, a.fontFamily, unitFontPx, overlayFontWeight); sErr == nil {
+		if sf, sErr := gpCreateFontPx(screenDC, fontFace, unitFontPx, fontWeight); sErr == nil {
 			unitFont = sf
 			defer procGdipDeleteFont.Call(sf)
 		}
@@ -1233,7 +1305,7 @@ func (a *App) positionOverlay(repaint bool) {
 		}
 	}
 
-	x, y, shouldShow := ComputeOverlayBounds(info, a.metrics.width, a.metrics.height)
+	x, y, shouldShow := ComputeOverlayBoundsWithConfig(info, a.metrics.width, a.metrics.height, a.cfg)
 	if !shouldShow {
 		a.hideOverlayWindow()
 		return
@@ -1448,6 +1520,11 @@ func (a *App) paintLayeredAt(x, y int32) {
 
 	if a.isHovered && a.hoverBrush != 0 {
 		gpFillRoundedRect(gfx, a.hoverBrush, 0, 0, a.metrics.width, a.metrics.height, a.metrics.cornerRad)
+	} else if a.cfg.WidgetStyle == config.StylePill && a.pillBrush != 0 {
+		if a.pillBorderBrush != 0 {
+			gpFillRoundedRect(gfx, a.pillBorderBrush, 0, 0, a.metrics.width, a.metrics.height, a.metrics.cornerRad)
+		}
+		gpFillRoundedRect(gfx, a.pillBrush, 1, 1, a.metrics.width-2, a.metrics.height-2, a.metrics.cornerRad-1)
 	}
 
 	down := a.formatRate(a.currentSample.DownloadBytesPerSec)
@@ -1654,6 +1731,17 @@ func (a *App) openContextMenu() {
 	case cmdRunSpeedTest:
 		a.OpenSettingsWindow(true)
 		return
+	case cmdCustomizeWidget:
+		if a.settings != nil {
+			a.settings.ShowCustomize()
+		}
+		return
+	case cmdPosTray:
+		next.WidgetPosition = config.PositionNearTray
+	case cmdPosLeft:
+		next.WidgetPosition = config.PositionLeft
+	case cmdPosResetOffset:
+		next.PositionOffsetX = 0
 	case cmdShowBoth:
 		next.DisplayMode = config.ModeBoth
 	case cmdDownloadOnly:
@@ -1719,6 +1807,22 @@ func (a *App) ApplyConfig(next config.Config) {
 	if !config.ValidThemeMode(next.Theme) {
 		next.Theme = a.cfg.Theme
 	}
+	if !config.ValidWidgetPosition(next.WidgetPosition) {
+		next.WidgetPosition = a.cfg.WidgetPosition
+	}
+	if !config.ValidFontWeight(next.FontWeight) {
+		next.FontWeight = a.cfg.FontWeight
+	}
+	if !config.ValidWidgetPadding(next.WidgetPadding) {
+		next.WidgetPadding = a.cfg.WidgetPadding
+	}
+	if !config.ValidWidgetStyle(next.WidgetStyle) {
+		next.WidgetStyle = a.cfg.WidgetStyle
+	}
+	next.PositionOffsetX = config.ClampPositionOffsetX(next.PositionOffsetX)
+	next.FontSize = config.NormalizeFontSize(next.FontSize)
+	next.FontFamily = config.NormalizeFontFamily(next.FontFamily)
+	next = config.Normalize(next)
 	if next == a.cfg {
 		return
 	}
@@ -1760,9 +1864,10 @@ func (a *App) ApplyConfig(next config.Config) {
 		return
 	}
 
-	colors := a.currentColors
+	colors := a.resolvedOverlayColors()
 	if colors.TextARGB == 0 {
-		colors = ColorsForTheme(a.isLightTheme)
+		hc, _, _ := DetectHighContrast()
+		colors = ApplyWidgetStyleColors(ColorsForTheme(a.isLightTheme), a.cfg.WidgetStyle, hc)
 	}
 	a.rebuildDrawingResourcesWithColors(a.currentDPI, colors, a.lastTaskbarWidth, a.lastTaskbarHeight)
 	a.hasPos = false
@@ -1850,6 +1955,14 @@ func (a *App) releaseRenderResources() {
 	if a.hoverBrush != 0 {
 		_, _, _ = procGdipDeleteBrush.Call(a.hoverBrush)
 		a.hoverBrush = 0
+	}
+	if a.pillBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.pillBrush)
+		a.pillBrush = 0
+	}
+	if a.pillBorderBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.pillBorderBrush)
+		a.pillBorderBrush = 0
 	}
 	if a.upBitmap != 0 {
 		_, _, _ = procGdipDisposeImage.Call(a.upBitmap)

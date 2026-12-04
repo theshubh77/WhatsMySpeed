@@ -2,8 +2,10 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"unsafe"
 
+	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
 	"golang.org/x/sys/windows"
 )
 
@@ -24,46 +26,46 @@ const (
 var (
 	modGdiplus = windows.NewLazySystemDLL("gdiplus.dll")
 
-	procGdiplusStartup                = modGdiplus.NewProc("GdiplusStartup")
-	procGdiplusShutdown               = modGdiplus.NewProc("GdiplusShutdown")
-	procGdipCreateBitmapFromScan0     = modGdiplus.NewProc("GdipCreateBitmapFromScan0")
-	procGdipDisposeImage              = modGdiplus.NewProc("GdipDisposeImage")
-	procGdipCreateHICONFromBitmap     = modGdiplus.NewProc("GdipCreateHICONFromBitmap")
-	procGdipGetImageGraphicsContext   = modGdiplus.NewProc("GdipGetImageGraphicsContext")
-	procGdipCreateFromHDC             = modGdiplus.NewProc("GdipCreateFromHDC")
-	procGdipDeleteGraphics            = modGdiplus.NewProc("GdipDeleteGraphics")
-	procGdipGraphicsClear             = modGdiplus.NewProc("GdipGraphicsClear")
-	procGdipSetSmoothingMode          = modGdiplus.NewProc("GdipSetSmoothingMode")
-	procGdipSetInterpolationMode      = modGdiplus.NewProc("GdipSetInterpolationMode")
-	procGdipSetTextRenderingHint      = modGdiplus.NewProc("GdipSetTextRenderingHint")
-	procGdipCreateSolidFill           = modGdiplus.NewProc("GdipCreateSolidFill")
-	procGdipCreateLineBrushI          = modGdiplus.NewProc("GdipCreateLineBrushI")
-	procGdipDeleteBrush               = modGdiplus.NewProc("GdipDeleteBrush")
-	procGdipCreateFontFamilyFromName  = modGdiplus.NewProc("GdipCreateFontFamilyFromName")
-	procGdipDeleteFontFamily          = modGdiplus.NewProc("GdipDeleteFontFamily")
-	procGdipCreateFontFromLogfontW    = modGdiplus.NewProc("GdipCreateFontFromLogfontW")
-	procGdipDeleteFont                = modGdiplus.NewProc("GdipDeleteFont")
-	procGdipCreateStringFormat        = modGdiplus.NewProc("GdipCreateStringFormat")
+	procGdiplusStartup                        = modGdiplus.NewProc("GdiplusStartup")
+	procGdiplusShutdown                       = modGdiplus.NewProc("GdiplusShutdown")
+	procGdipCreateBitmapFromScan0             = modGdiplus.NewProc("GdipCreateBitmapFromScan0")
+	procGdipDisposeImage                      = modGdiplus.NewProc("GdipDisposeImage")
+	procGdipCreateHICONFromBitmap             = modGdiplus.NewProc("GdipCreateHICONFromBitmap")
+	procGdipGetImageGraphicsContext           = modGdiplus.NewProc("GdipGetImageGraphicsContext")
+	procGdipCreateFromHDC                     = modGdiplus.NewProc("GdipCreateFromHDC")
+	procGdipDeleteGraphics                    = modGdiplus.NewProc("GdipDeleteGraphics")
+	procGdipGraphicsClear                     = modGdiplus.NewProc("GdipGraphicsClear")
+	procGdipSetSmoothingMode                  = modGdiplus.NewProc("GdipSetSmoothingMode")
+	procGdipSetInterpolationMode              = modGdiplus.NewProc("GdipSetInterpolationMode")
+	procGdipSetTextRenderingHint              = modGdiplus.NewProc("GdipSetTextRenderingHint")
+	procGdipCreateSolidFill                   = modGdiplus.NewProc("GdipCreateSolidFill")
+	procGdipCreateLineBrushI                  = modGdiplus.NewProc("GdipCreateLineBrushI")
+	procGdipDeleteBrush                       = modGdiplus.NewProc("GdipDeleteBrush")
+	procGdipCreateFontFamilyFromName          = modGdiplus.NewProc("GdipCreateFontFamilyFromName")
+	procGdipDeleteFontFamily                  = modGdiplus.NewProc("GdipDeleteFontFamily")
+	procGdipCreateFontFromLogfontW            = modGdiplus.NewProc("GdipCreateFontFromLogfontW")
+	procGdipDeleteFont                        = modGdiplus.NewProc("GdipDeleteFont")
+	procGdipCreateStringFormat                = modGdiplus.NewProc("GdipCreateStringFormat")
 	procGdipStringFormatGetGenericTypographic = modGdiplus.NewProc("GdipStringFormatGetGenericTypographic")
-	procGdipCloneStringFormat         = modGdiplus.NewProc("GdipCloneStringFormat")
-	procGdipDeleteStringFormat        = modGdiplus.NewProc("GdipDeleteStringFormat")
-	procGdipSetStringFormatAlign      = modGdiplus.NewProc("GdipSetStringFormatAlign")
-	procGdipSetStringFormatLineAlign  = modGdiplus.NewProc("GdipSetStringFormatLineAlign")
-	procGdipSetStringFormatFlags      = modGdiplus.NewProc("GdipSetStringFormatFlags")
-	procGdipDrawString                = modGdiplus.NewProc("GdipDrawString")
-	procGdipMeasureString             = modGdiplus.NewProc("GdipMeasureString")
-	procGdipDrawImageRectI            = modGdiplus.NewProc("GdipDrawImageRectI")
-	procGdipCreatePath                = modGdiplus.NewProc("GdipCreatePath")
-	procGdipDeletePath                = modGdiplus.NewProc("GdipDeletePath")
-	procGdipStartPathFigure           = modGdiplus.NewProc("GdipStartPathFigure")
-	procGdipClosePathFigure           = modGdiplus.NewProc("GdipClosePathFigure")
-	procGdipAddPathLineI              = modGdiplus.NewProc("GdipAddPathLineI")
-	procGdipAddPathBeziersI           = modGdiplus.NewProc("GdipAddPathBeziersI")
-	procGdipFillPath                  = modGdiplus.NewProc("GdipFillPath")
-	procGdipFillEllipseI              = modGdiplus.NewProc("GdipFillEllipseI")
-	procGdipCreateMatrix3I            = modGdiplus.NewProc("GdipCreateMatrix3I")
-	procGdipDeleteMatrix              = modGdiplus.NewProc("GdipDeleteMatrix")
-	procGdipTransformPath             = modGdiplus.NewProc("GdipTransformPath")
+	procGdipCloneStringFormat                 = modGdiplus.NewProc("GdipCloneStringFormat")
+	procGdipDeleteStringFormat                = modGdiplus.NewProc("GdipDeleteStringFormat")
+	procGdipSetStringFormatAlign              = modGdiplus.NewProc("GdipSetStringFormatAlign")
+	procGdipSetStringFormatLineAlign          = modGdiplus.NewProc("GdipSetStringFormatLineAlign")
+	procGdipSetStringFormatFlags              = modGdiplus.NewProc("GdipSetStringFormatFlags")
+	procGdipDrawString                        = modGdiplus.NewProc("GdipDrawString")
+	procGdipMeasureString                     = modGdiplus.NewProc("GdipMeasureString")
+	procGdipDrawImageRectI                    = modGdiplus.NewProc("GdipDrawImageRectI")
+	procGdipCreatePath                        = modGdiplus.NewProc("GdipCreatePath")
+	procGdipDeletePath                        = modGdiplus.NewProc("GdipDeletePath")
+	procGdipStartPathFigure                   = modGdiplus.NewProc("GdipStartPathFigure")
+	procGdipClosePathFigure                   = modGdiplus.NewProc("GdipClosePathFigure")
+	procGdipAddPathLineI                      = modGdiplus.NewProc("GdipAddPathLineI")
+	procGdipAddPathBeziersI                   = modGdiplus.NewProc("GdipAddPathBeziersI")
+	procGdipFillPath                          = modGdiplus.NewProc("GdipFillPath")
+	procGdipFillEllipseI                      = modGdiplus.NewProc("GdipFillEllipseI")
+	procGdipCreateMatrix3I                    = modGdiplus.NewProc("GdipCreateMatrix3I")
+	procGdipDeleteMatrix                      = modGdiplus.NewProc("GdipDeleteMatrix")
+	procGdipTransformPath                     = modGdiplus.NewProc("GdipTransformPath")
 )
 
 type gdiplusStartupInput struct {
@@ -147,6 +149,64 @@ func ResolveTaskbarFontName() string {
 		}
 	}
 	return "Segoe UI"
+}
+
+// AvailableOverlayFontFamilies returns installed font family choices for the taskbar widget,
+// prefixed with "Auto" for automatic OS-matched taskbar font selection.
+func AvailableOverlayFontFamilies() []string {
+	out := []string{"Auto"}
+	candidates := []string{
+		"Segoe UI Variable Text",
+		"Segoe UI",
+		"Consolas",
+		"Cascadia Mono",
+		"Cascadia Code",
+		"Roboto",
+		"Calibri",
+		"Tahoma",
+		"Verdana",
+		"Arial",
+	}
+	for _, c := range candidates {
+		if gpIsFontFamilyAvailable(c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// ResolveOverlayFontSpec maps configured font family and Regular/Medium/Bold weight
+// into an exact GDI+ family name and LOGFONT weight (using dedicated Semibold/Medium
+// Windows sub-families where available so GDI+ renders Medium distinctly from Regular and Bold).
+func ResolveOverlayFontSpec(customFamily string, weight config.FontWeight) (faceName string, logWeight int32) {
+	base := config.NormalizeFontFamily(customFamily)
+	if base == "" || !gpIsFontFamilyAvailable(base) {
+		base = ResolveTaskbarFontName()
+	}
+
+	switch weight {
+	case config.WeightRegular:
+		return base, 400
+	case config.WeightMedium:
+		variants := []string{
+			base + " Semibold",
+			base + " SemiBold",
+			base + " Medium",
+		}
+		if strings.HasPrefix(base, "Segoe UI Variable") {
+			variants = append(variants, "Segoe UI Variable Text Semibold", "Segoe UI Semibold")
+		} else if strings.HasPrefix(base, "Segoe UI") {
+			variants = append(variants, "Segoe UI Semibold")
+		}
+		for _, v := range variants {
+			if len([]rune(v)) <= config.MaxFontFamilyLen && gpIsFontFamilyAvailable(v) {
+				return v, 400
+			}
+		}
+		return base, 600
+	default:
+		return base, 700
+	}
 }
 
 func gpCreateFontPx(hdc uintptr, family string, pixelHeight int32, weight int32) (uintptr, error) {

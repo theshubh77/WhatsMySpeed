@@ -1970,3 +1970,291 @@ func TestThemeSwitcherAnimationCurvesAndFrames(t *testing.T) {
 		t.Fatalf("mid-flight theme capsule pixel at (%d,%d) = 0x%08X, want 0x%08X", midX, midY, gotCyan, wantCyan)
 	}
 }
+
+func TestThirdPartyTaskbarWidgetDetectionAndAvoidance(t *testing.T) {
+	tb := rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080}
+	tray := rect{Left: 1660, Top: 1032, Right: 1920, Bottom: 1080}
+	dpi := uint32(96)
+
+	// 1. Third-party widget classifiers accept compact battery/sensor widgets while filtering chrome/skinners.
+	if isTaskbarWidgetExcludedWindow("BatteryMonitorWindow", "WirelessBattery.exe") {
+		t.Fatal("third-party BatteryMonitor window should not be excluded")
+	}
+	if !isTaskbarWidgetExcludedWindow("TranslucentTB", "TranslucentTB.exe") {
+		t.Fatal("TranslucentTB taskbar skinner should be excluded")
+	}
+	if !isTaskbarWidgetExcludedWindow("Shell_TrayWnd", "explorer.exe") {
+		t.Fatal("Shell_TrayWnd explorer window should be excluded")
+	}
+
+	widgetPill := rect{Left: 1550, Top: 1036, Right: 1650, Bottom: 1076}
+	if !isCompactTaskbarWidgetRect(widgetPill, tb, dpi) {
+		t.Fatalf("expected compact widget pill %+v to pass rect check", widgetPill)
+	}
+	if isCompactTaskbarWidgetRect(tb, tb, dpi) {
+		t.Fatal("full-width taskbar overlay must not pass compact widget rect check")
+	}
+	tallApp := rect{Left: 1500, Top: 200, Right: 1650, Bottom: 1080}
+	if isCompactTaskbarWidgetRect(tallApp, tb, dpi) {
+		t.Fatal("tall non-taskbar window must not pass compact widget rect check")
+	}
+
+	// 2. UIA probe absorbs non-SystemTray compact widget sitting next to Chevron while ignoring centered app buttons.
+	candidates := []trayCandidate{
+		{className: "Taskbar.TaskListButtonAutomationPeer", automationID: "Appid: Chrome", bounds: rect{Left: 860, Top: 1032, Right: 908, Bottom: 1080}},
+		{className: "SystemTray.ChevronIconView", automationID: "ShowHiddenIcons", bounds: rect{Left: 1660, Top: 1036, Right: 1692, Bottom: 1076}},
+		{className: "Windows.UI.Xaml.Controls.Button", automationID: "WirelessBatteryBadge", bounds: rect{Left: 1580, Top: 1036, Right: 1654, Bottom: 1076}},
+	}
+	uxTray, uOK := computeTrayUnionFromCandidates(candidates, tb, dpi, false)
+	if !uOK || uxTray.Left != 1580 {
+		t.Fatalf("expected tray-adjacent UIA extension to expand tray union to 1580, got %+v (ok=%v)", uxTray, uOK)
+	}
+
+	// 3. Collision-free placement avoids chained third-party widgets without pushing offscreen.
+	batteryWidget := rect{Left: 1550, Top: 1036, Right: 1650, Bottom: 1076}
+	gpuWidget := rect{Left: 1450, Top: 1036, Right: 1540, Bottom: 1076}
+	leftAppWidget := rect{Left: 8, Top: 1036, Right: 96, Bottom: 1076}
+	info := TaskbarInfo{
+		Valid:             true,
+		TaskbarRect:       tb,
+		TrayRect:          tray,
+		ThirdPartyWidgets: []rect{gpuWidget, batteryWidget, leftAppWidget},
+		MonitorRect:       rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+		DPI:               dpi,
+	}
+
+	x, _, vis := ComputeOverlayBoundsWithConfig(info, 120, 38, config.Default())
+	if !vis || x+120 > gpuWidget.Left {
+		t.Fatalf("expected default placement to clear both widgets (< %d), got x=%d (right=%d)", gpuWidget.Left, x, x+120)
+	}
+
+	// 4. Custom left placement avoids leftAppWidget, and PositionOffsetX shifts precisely.
+	leftCfg := config.Default()
+	leftCfg.WidgetPosition = config.PositionLeft
+	lx, _, lvis := ComputeOverlayBoundsWithConfig(info, 120, 38, leftCfg)
+	if !lvis || lx < leftAppWidget.Right {
+		t.Fatalf("expected PositionLeft to clear left widget (>= %d), got lx=%d", leftAppWidget.Right, lx)
+	}
+
+	leftCfg.PositionOffsetX = 24
+	lxShifted, _, _ := ComputeOverlayBoundsWithConfig(info, 120, 38, leftCfg)
+	if lxShifted != lx+24 {
+		t.Fatalf("expected +24 offset to yield x=%d, got %d", lx+24, lxShifted)
+	}
+
+	// 5. RTL placement avoids RTL widgets to the right of the tray.
+	rtlInfo := TaskbarInfo{
+		Valid:             true,
+		TaskbarRect:       tb,
+		TrayRect:          rect{Left: 0, Top: 1032, Right: 260, Bottom: 1080},
+		ThirdPartyWidgets: []rect{{Left: 268, Top: 1036, Right: 360, Bottom: 1076}},
+		MonitorRect:       rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+		DPI:               dpi,
+		RTL:               true,
+	}
+	rx, _, rvis := ComputeOverlayBoundsWithConfig(rtlInfo, 120, 38, config.Default())
+	if !rvis || rx < 360 {
+		t.Fatalf("expected RTL placement to clear widget (>= 360), got rx=%d", rx)
+	}
+
+	// 6. Live Win32 taskbar query smoke test.
+	_ = QueryTaskbarInfo()
+}
+
+func TestOverlayFontWeightFamilySizePaddingAndStyle(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	families := AvailableOverlayFontFamilies()
+	if len(families) < 2 || families[0] != "Auto" {
+		t.Fatalf("expected Auto + installed font families, got %v", families)
+	}
+
+	_, regW := ResolveOverlayFontSpec("", config.WeightRegular)
+	_, medW := ResolveOverlayFontSpec("", config.WeightMedium)
+	_, boldW := ResolveOverlayFontSpec("", config.WeightBold)
+	if regW != 400 || boldW != 700 {
+		t.Fatalf("unexpected resolved Regular/Bold weights: reg=%d bold=%d", regW, boldW)
+	}
+	if medW != 400 && medW != 600 {
+		t.Fatalf("unexpected Medium weight: %d", medW)
+	}
+
+	renderAlphaSum := func(cfg config.Config) (int32, int64) {
+		app := NewApp(cfg, "", network.NewMonitor(), false)
+		app.fontFamily = ResolveTaskbarFontName()
+		app.currentSample = network.SpeedSample{DownloadBytesPerSec: 12_400_000, UploadBytesPerSec: 3_200_000}
+		app.rebuildDrawingResources(96, false, 1920, 48)
+		defer app.releaseRenderResources()
+		if app.gpFont == 0 || app.gpBitmap == 0 {
+			t.Fatalf("failed to create GDI+ overlay resources for cfg=%+v", cfg)
+		}
+		var gfx uintptr
+		st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+		}
+		_, _, _ = procGdipSetTextRenderingHint.Call(gfx, gpTextRenderingHintAntiAliasGridFit)
+		_, _, _ = procGdipGraphicsClear.Call(gfx, 0x00000000)
+		app.drawOverlayContent(gfx, app.formatRate(3_200_000), app.formatRate(12_400_000))
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+
+		pix := unsafe.Slice((*byte)(app.pBits), int(app.dibW)*int(app.dibH)*4)
+		var sum int64
+		for i := 3; i < len(pix); i += 4 {
+			sum += int64(pix[i])
+		}
+		return app.metrics.width, sum
+	}
+
+	cfgReg := config.Default()
+	cfgReg.FontWeight = config.WeightRegular
+	_, sumReg := renderAlphaSum(cfgReg)
+
+	cfgMed := config.Default()
+	cfgMed.FontWeight = config.WeightMedium
+	_, sumMed := renderAlphaSum(cfgMed)
+
+	cfgBold := config.Default()
+	cfgBold.FontWeight = config.WeightBold
+	_, sumBold := renderAlphaSum(cfgBold)
+
+	if !(sumReg > 0 && sumReg < sumMed && sumMed < sumBold) {
+		t.Fatalf("expected strictly increasing visual weight alpha sums (Regular < Medium < Bold), got reg=%d med=%d bold=%d", sumReg, sumMed, sumBold)
+	}
+
+	// Custom padding widths strictly order Tight < Normal < Wide.
+	cfgTight := config.Default()
+	cfgTight.WidgetPadding = config.PaddingTight
+	wTight, _ := renderAlphaSum(cfgTight)
+
+	wNorm, _ := renderAlphaSum(config.Default())
+
+	cfgWide := config.Default()
+	cfgWide.WidgetPadding = config.PaddingWide
+	wWide, _ := renderAlphaSum(cfgWide)
+	if !(wTight < wNorm && wNorm < wWide) {
+		t.Fatalf("expected width ordering Tight < Normal < Wide, got %d < %d < %d", wTight, wNorm, wWide)
+	}
+
+	// Custom FontSize increases rendered pixels, and StyleSoft softens foreground alpha.
+	cfgSmall := config.Default()
+	cfgSmall.FontSize = 10
+	wSmall, _ := renderAlphaSum(cfgSmall)
+	cfgLarge := config.Default()
+	cfgLarge.FontSize = 16
+	wLarge, _ := renderAlphaSum(cfgLarge)
+	if wLarge <= wSmall {
+		t.Fatalf("expected FontSize=16 width (%d) > FontSize=10 width (%d)", wLarge, wSmall)
+	}
+
+	cfgSoft := config.Default()
+	cfgSoft.WidgetStyle = config.StyleSoft
+	_, sumSoft := renderAlphaSum(cfgSoft)
+	if sumSoft <= 0 || sumSoft >= sumBold {
+		t.Fatalf("expected StyleSoft alpha sum (%d) strictly less than StyleSeamless (%d)", sumSoft, sumBold)
+	}
+
+	// StylePill initializes background pill brushes cleanly.
+	cfgPill := config.Default()
+	cfgPill.WidgetStyle = config.StylePill
+	pillApp := NewApp(cfgPill, "", network.NewMonitor(), false)
+	pillApp.rebuildDrawingResources(96, false, 1920, 48)
+	if pillApp.pillBrush == 0 || pillApp.pillBorderBrush == 0 {
+		pillApp.releaseRenderResources()
+		t.Fatal("expected StylePill to create pillBrush and pillBorderBrush")
+	}
+	pillApp.releaseRenderResources()
+}
+
+func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	cfgPath := filepath.Join(t.TempDir(), "custom_ui.json")
+	app := NewApp(config.Default(), cfgPath, network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	sw := NewSettingsWindow(app)
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	sw.ensureDrawResources(96, false)
+	defer sw.releaseDrawResources()
+
+	renderCustomize := func() {
+		var gfx uintptr
+		st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+		}
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, false)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	}
+
+	// Switch to Customize tab via action handler and verify all controls hit-test inside bounds.
+	sw.handleAction(actTabCustomize)
+	if sw.activeTab != tabCustomize {
+		t.Fatalf("expected activeTab=tabCustomize, got %d", sw.activeTab)
+	}
+	renderCustomize()
+
+	wantCustomActions := []controlAction{
+		actTabGeneral, actTabCustomize, actResetCustom,
+		actPosTray, actPosLeft, actOffsetMinus, actOffsetReset, actOffsetPlus,
+		actFontPrev, actFontNext, actFontSizeMinus, actFontSizeReset, actFontSizePlus,
+		actWeightRegular, actWeightMedium, actWeightBold,
+		actPadTight, actPadNormal, actPadWide,
+		actStyleSeamless, actStyleSoft, actStylePill,
+	}
+	found := make(map[controlAction]bool, len(wantCustomActions))
+	for _, c := range sw.controls {
+		found[c.action] = true
+		if c.bounds.Left < 0 || c.bounds.Top < 0 || c.bounds.Right > sw.clientW || c.bounds.Bottom > sw.clientH {
+			t.Fatalf("customize control %d out of bounds: %+v", c.action, c.bounds)
+		}
+		cx := (c.bounds.Left + c.bounds.Right) / 2
+		cy := (c.bounds.Top + c.bounds.Bottom) / 2
+		if got := sw.hitTest(cx, cy); got != c.action {
+			t.Fatalf("customize hitTest(%d,%d) = %d, want %d", cx, cy, got, c.action)
+		}
+	}
+	for _, a := range wantCustomActions {
+		if !found[a] {
+			t.Fatalf("missing customize control action %d", a)
+		}
+	}
+
+	// Exercise customization actions and verify persistence to config.json.
+	for _, a := range []controlAction{
+		actPosLeft,
+		actOffsetPlus,
+		actOffsetPlus,
+		actFontNext,
+		actFontSizeMinus,
+		actWeightRegular,
+		actPadTight,
+		actStylePill,
+	} {
+		sw.handleAction(a)
+	}
+	loaded, err := config.LoadFrom(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFrom failed: %v", err)
+	}
+	if loaded != app.cfg || loaded.WidgetPosition != config.PositionLeft || loaded.PositionOffsetX != 16 ||
+		loaded.FontWeight != config.WeightRegular || loaded.FontSize != 13 ||
+		loaded.WidgetPadding != config.PaddingTight || loaded.WidgetStyle != config.StylePill {
+		t.Fatalf("unexpected persisted customize config: %+v", loaded)
+	}
+
+	sw.handleAction(actResetCustom)
+	if app.cfg != config.Default() {
+		t.Fatalf("expected actResetCustom to restore defaults, got %+v", app.cfg)
+	}
+}

@@ -916,10 +916,9 @@ func queryUserNotificationState() (uint32, bool) {
 	return state, true
 }
 
-// isShellOrFlyoutWindow reports whether a window belongs to the Windows desktop,
-// taskbar, Alt+Tab switcher, Start/Search, tray overflow, or shell flyouts that
-// should never hide the taskbar speed meter.
-func isShellOrFlyoutWindow(className, exeName string) bool {
+// isTaskbarChromeClass reports whether className is a Windows shell/IME/tooltip window class
+// that is never an application window or standalone third-party widget.
+func isTaskbarChromeClass(className string) bool {
 	switch className {
 	case "Progman",
 		"WorkerW",
@@ -938,10 +937,23 @@ func isShellOrFlyoutWindow(className, exeName string) bool {
 		"TaskListThumbnailWnd",
 		"WinUIDesktopWin32WindowClass",
 		"Windows.UI.Composition.DesktopWindowContentBridge",
-		"Windows.UI.Input.InputSite.WindowClass":
+		"Windows.UI.Input.InputSite.WindowClass",
+		"tooltips_class32",
+		"SysShadow",
+		"IME",
+		"MSCTFIME UI":
+		return true
+	default:
+		return false
+	}
+}
+
+// isTaskbarWidgetExcludedWindow reports whether a top-level window is Windows taskbar/shell chrome
+// or a taskbar-wide styling overlay (such as TranslucentTB/RoundedTB) rather than a third-party widget.
+func isTaskbarWidgetExcludedWindow(className, exeName string) bool {
+	if isTaskbarChromeClass(className) {
 		return true
 	}
-
 	switch strings.ToLower(exeName) {
 	case "explorer.exe",
 		"startmenuexperiencehost.exe",
@@ -951,16 +963,31 @@ func isShellOrFlyoutWindow(className, exeName string) bool {
 		"shellhost.exe",
 		"textinputhost.exe",
 		"lockapp.exe",
-		"widgets.exe",
+		"translucenttb.exe",
+		"roundedtb.exe",
+		"f.lux.exe":
+		return true
+	default:
+		return false
+	}
+}
+
+// isShellOrFlyoutWindow reports whether a window belongs to the Windows desktop,
+// taskbar, Alt+Tab switcher, Start/Search, tray overflow, or shell flyouts that
+// should never hide the taskbar speed meter.
+func isShellOrFlyoutWindow(className, exeName string) bool {
+	if isTaskbarWidgetExcludedWindow(className, exeName) {
+		return true
+	}
+
+	switch strings.ToLower(exeName) {
+	case "widgets.exe",
 		"widgetboard.exe",
 		"wallpaper32.exe",
 		"wallpaper64.exe",
 		"webwallpaper32.exe",
 		"lively.exe",
 		"rainmeter.exe",
-		"translucenttb.exe",
-		"roundedtb.exe",
-		"f.lux.exe",
 		"twinkle tray.exe",
 		"monitorian.exe":
 		return true
