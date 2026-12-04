@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"unsafe"
 
@@ -240,6 +241,9 @@ const (
 	idcHand    = 32649
 
 	lfFaceSize = 32
+
+	ccRgbInit  = 0x00000001
+	ccFullOpen = 0x00000002
 )
 
 var (
@@ -251,6 +255,7 @@ var (
 	modOle32    = windows.NewLazySystemDLL("ole32.dll")
 	modOleAut32 = windows.NewLazySystemDLL("oleaut32.dll")
 	modComctl32 = windows.NewLazySystemDLL("comctl32.dll")
+	modComdlg32 = windows.NewLazySystemDLL("comdlg32.dll")
 	modUxtheme  = windows.NewLazySystemDLL("uxtheme.dll")
 
 	procGetModuleHandleW              = modKernel32.NewProc("GetModuleHandleW")
@@ -351,6 +356,7 @@ var (
 	procSysFreeString        = modOleAut32.NewProc("SysFreeString")
 	procSysStringLen         = modOleAut32.NewProc("SysStringLen")
 	procInitCommonControlsEx = modComctl32.NewProc("InitCommonControlsEx")
+	procChooseColorW         = modComdlg32.NewProc("ChooseColorW")
 	procSetWindowTheme       = modUxtheme.NewProc("SetWindowTheme")
 	procOpenThemeData        = modUxtheme.NewProc("OpenThemeData")
 	procCloseThemeData       = modUxtheme.NewProc("CloseThemeData")
@@ -577,6 +583,50 @@ type enumLogFontExW struct {
 	ElfFullName [64]uint16
 	ElfStyle    [32]uint16
 	ElfScript   [32]uint16
+}
+
+type chooseColorW struct {
+	LStructSize    uint32
+	HwndOwner      uintptr
+	HInstance      uintptr
+	RgbResult      uint32
+	LpCustColors   *[16]uint32
+	Flags          uint32
+	LCustData      uintptr
+	LpfnHook       uintptr
+	LpTemplateName *uint16
+}
+
+var chooseColorCustom [16]uint32 = [16]uint32{
+	0x00EEEE22, 0x0035E6A3, 0x00F6823B, 0x008571FB,
+	0x0024BFBB, 0x00FC84C0, 0x00D4ED5E, 0x00FFFFFF,
+	0x0090740E, 0x000F7C4D, 0x00D84E1D, 0x003C12BE,
+	0x000953B4, 0x00A8216B, 0x00A9B4C0, 0x001A1A1A,
+}
+
+func pickCustomColorDialog(hwnd uintptr, initialARGB uint32) (string, bool) {
+	if procChooseColorW.Find() != nil {
+		return "", false
+	}
+	r := (initialARGB >> 16) & 0xFF
+	g := (initialARGB >> 8) & 0xFF
+	b := initialARGB & 0xFF
+	cc := chooseColorW{
+		LStructSize:  uint32(unsafe.Sizeof(chooseColorW{})),
+		HwndOwner:    hwnd,
+		RgbResult:    r | (g << 8) | (b << 16),
+		LpCustColors: &chooseColorCustom,
+		Flags:        ccRgbInit | ccFullOpen,
+	}
+	ok, _, _ := procChooseColorW.Call(uintptr(unsafe.Pointer(&cc)))
+	if ok == 0 {
+		return "", false
+	}
+	cr := cc.RgbResult
+	rr := cr & 0xFF
+	gg := (cr >> 8) & 0xFF
+	bb := (cr >> 16) & 0xFF
+	return fmt.Sprintf("#%02X%02X%02X", rr, gg, bb), true
 }
 
 // EnableDPIAwareness configures Per-Monitor V2 DPI scaling for crisp rendering across monitors.

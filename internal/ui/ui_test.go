@@ -53,6 +53,9 @@ func TestWin32StructSizes(t *testing.T) {
 	if got := unsafe.Sizeof(windowPos{}); got != 40 {
 		t.Fatalf("sizeof(windowPos) = %d, want 40", got)
 	}
+	if got := unsafe.Sizeof(chooseColorW{}); got != 72 {
+		t.Fatalf("sizeof(chooseColorW) = %d, want 72", got)
+	}
 	if got := unsafe.Offsetof(windowPos{}.Cx); got != 24 {
 		t.Fatalf("offsetof(windowPos.Cx) = %d, want 24", got)
 	}
@@ -74,6 +77,18 @@ func TestEmbeddedPhosphorIconsParseAndRasterize(t *testing.T) {
 	iconPaths := []string{
 		assets.IconArrowUpBold,
 		assets.IconArrowDownBold,
+		assets.IconCaretUpBold,
+		assets.IconCaretDownBold,
+		assets.IconCaretUpFill,
+		assets.IconCaretDownFill,
+		assets.IconArrowFatUpBold,
+		assets.IconArrowFatDownBold,
+		assets.IconArrowFatUpFill,
+		assets.IconArrowFatDownFill,
+		assets.IconCaretDoubleUpBold,
+		assets.IconCaretDoubleDownBold,
+		assets.IconArrowCircleUpFill,
+		assets.IconArrowCircleDownFill,
 		assets.IconGaugeBold,
 		assets.IconSunBold,
 		assets.IconMoonBold,
@@ -493,8 +508,14 @@ func TestSettingsWindowSceneAndHitTest(t *testing.T) {
 			saveSettingsPreviewPNG(sw, filepath.Join(outDir, name))
 		}
 
-		if len(sw.controls) < 19 {
-			t.Fatalf("expected >=19 interactive controls, got %d", len(sw.controls))
+		if len(sw.controls) < 10 {
+			t.Fatalf("expected >=10 interactive controls on General tab, got %d", len(sw.controls))
+		}
+		// Verify Show/Label/Layout/Unit were moved off the Main/General screen.
+		for _, c := range sw.controls {
+			if c.action == actModeBoth || c.action == actLabelDropdown || c.action == actLayoutStackU || c.action == actUnitBytes {
+				t.Fatalf("widget control %d should not appear on Main/General screen", c.action)
+			}
 		}
 		// Verify every control hit-tests cleanly at its center.
 		for _, c := range sw.controls {
@@ -786,32 +807,87 @@ func TestDashboardControlsAndConfigPersistence(t *testing.T) {
 		_, _, _ = procGdipDeleteGraphics.Call(gfx)
 	}
 
-	// Verify every interactive control exists in win.controls and hit-testing finds it.
-	expectedActions := []controlAction{
-		actThemeLight, actThemeDark, actThemeSystem,
-		actSpeedTestToggle,
-		actModeBoth, actModeDownload, actModeUpload, actModeHide,
-		actLabelArrows, actLabelUD, actLabelWords,
-		actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
-		actUnitBytes, actUnitBits,
-		actAutoStart, actGitHub, actSponsor, actLinkedIn,
+	checkControlsHitTest := func(expectedActions []controlAction, forbidden []controlAction, tabName string) {
+		seen := make(map[controlAction]bool, len(win.controls))
+		for _, c := range win.controls {
+			for _, f := range forbidden {
+				if c.action == f {
+					t.Fatalf("%s tab unexpectedly contains moved action %d", tabName, f)
+				}
+			}
+			if c.bounds.Width() <= 0 || c.bounds.Height() <= 0 {
+				t.Fatalf("%s control action %d has empty bounds %+v", tabName, c.action, c.bounds)
+			}
+			cx := c.bounds.Left + c.bounds.Width()/2
+			cy := c.bounds.Top + c.bounds.Height()/2
+			if got := win.hitTest(cx, cy); got != c.action {
+				t.Fatalf("%s hitTest(%d,%d) = %d, want %d", tabName, cx, cy, got, c.action)
+			}
+			seen[c.action] = true
+		}
+		for _, act := range expectedActions {
+			if !seen[act] {
+				t.Fatalf("expected interactive control action %d missing from %s tab", act, tabName)
+			}
+		}
 	}
-	seen := make(map[controlAction]bool, len(win.controls))
-	for _, c := range win.controls {
-		if c.bounds.Width() <= 0 || c.bounds.Height() <= 0 {
-			t.Fatalf("control action %d has empty bounds %+v", c.action, c.bounds)
-		}
-		cx := c.bounds.Left + c.bounds.Width()/2
-		cy := c.bounds.Top + c.bounds.Height()/2
-		if got := win.hitTest(cx, cy); got != c.action {
-			t.Fatalf("hitTest(%d,%d) = %d, want %d", cx, cy, got, c.action)
-		}
-		seen[c.action] = true
+
+	// Verify General (Main) screen contains only Gauge + Header + Nav + Footer (no Show/Label/Layout/Unit).
+	checkControlsHitTest(
+		[]controlAction{
+			actThemeLight, actThemeDark, actThemeSystem,
+			actTabGeneral, actTabCustomize, actTabPosition,
+			actSpeedTestToggle,
+			actAutoStart, actGitHub, actSponsor, actLinkedIn,
+		},
+		[]controlAction{actModeBoth, actLabelDropdown, actLayoutStackU, actUnitBytes, actPosTray},
+		"General",
+	)
+
+	// Verify Customize tab top controls exist and hit-test cleanly.
+	win.handleAction(actTabCustomize)
+	win.ensureDrawResources(96, false)
+	var cGfx uintptr
+	st, _, _ := procGdipGetImageGraphicsContext.Call(win.gpBitmap, uintptr(unsafe.Pointer(&cGfx)))
+	if st != 0 || cGfx == 0 {
+		t.Fatalf("GdipGetImageGraphicsContext(Customize) failed: %d", st)
 	}
-	for _, act := range expectedActions {
-		if !seen[act] {
-			t.Fatalf("expected interactive control action %d missing from dashboard", act)
-		}
+	win.renderScene(cGfx, win.clientW, win.clientH, 96, false)
+	_, _, _ = procGdipDeleteGraphics.Call(cGfx)
+	checkControlsHitTest(
+		[]controlAction{
+			actPreviewBgToggle,
+			actModeBoth, actModeDownload, actModeUpload, actModeHide,
+			actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
+			actLabelDropdown,
+			actUnitBytes, actUnitBits,
+		},
+		nil,
+		"Customize",
+	)
+
+	// Verify Position tab controls exist and hit-test cleanly.
+	win.handleAction(actTabPosition)
+	st, _, _ = procGdipGetImageGraphicsContext.Call(win.gpBitmap, uintptr(unsafe.Pointer(&cGfx)))
+	if st != 0 || cGfx == 0 {
+		t.Fatalf("GdipGetImageGraphicsContext(Position) failed: %d", st)
+	}
+	win.renderScene(cGfx, win.clientW, win.clientH, 96, false)
+	_, _, _ = procGdipDeleteGraphics.Call(cGfx)
+	checkControlsHitTest(
+		[]controlAction{
+			actPosTray, actPosLeft, actPosCustom,
+			actOffsetMinus, actOffsetReset, actOffsetPlus,
+			actLockPosition, actResetPosition,
+		},
+		nil,
+		"Position",
+	)
+	win.handleAction(actTabGeneral)
+	st, _, _ = procGdipGetImageGraphicsContext.Call(win.gpBitmap, uintptr(unsafe.Pointer(&cGfx)))
+	if st == 0 && cGfx != 0 {
+		win.renderScene(cGfx, win.clientW, win.clientH, 96, false)
+		_, _, _ = procGdipDeleteGraphics.Call(cGfx)
 	}
 
 	// Verify hover tooltips render cleanly for Light, Dark, and System theme buttons.
@@ -2246,6 +2322,48 @@ func TestOverlayFontWeightFamilySizePaddingAndStyle(t *testing.T) {
 		t.Fatal("expected StylePill to create pillBrush and pillBorderBrush")
 	}
 	pillApp.releaseRenderResources()
+
+	// FontItalic renders cleanly.
+	cfgItal := config.Default()
+	cfgItal.FontItalic = true
+	_, sumItal := renderAlphaSum(cfgItal)
+	if sumItal <= 0 {
+		t.Fatalf("expected FontItalic to render non-empty text, got alpha=%d", sumItal)
+	}
+
+	// Custom ItemSpacing and LabelGap adjust rendered overlay geometry cleanly.
+	measureOverlay := func(cfg config.Config) (int32, int32) {
+		a := NewApp(cfg, "", network.NewMonitor(), false)
+		a.fontFamily = ResolveTaskbarFontName()
+		a.currentSample = network.SpeedSample{DownloadBytesPerSec: 12_400_000, UploadBytesPerSec: 3_200_000}
+		a.rebuildDrawingResources(96, false, 1920, 48)
+		defer a.releaseRenderResources()
+		return a.metrics.width, a.metrics.height
+	}
+	cfgZeroGap := config.Default()
+	cfgZeroGap.ItemSpacing = 0
+	cfgZeroGap.LabelGap = 0
+	w0, h0 := measureOverlay(cfgZeroGap)
+
+	cfgWideGap := config.Default()
+	cfgWideGap.ItemSpacing = 12
+	cfgWideGap.LabelGap = 10
+	wWideGap, hWideGap := measureOverlay(cfgWideGap)
+	if wWideGap <= w0 || hWideGap <= h0 {
+		t.Fatalf("expected ItemSpacing=12/LabelGap=10 (%dx%d) > 0/0 (%dx%d)", wWideGap, hWideGap, w0, h0)
+	}
+
+	// All 7 Phosphor arrow SVG pairs rasterize cleanly.
+	for _, spec := range AllArrowStyleSpecs() {
+		upSVG, downSVG := PhosphorArrowAssetPaths(spec.Style)
+		uBmp, _, uErr := RasterizeSVGToBitmap(upSVG, 16, 16, 0xFFA3E635)
+		dBmp, _, dErr := RasterizeSVGToBitmap(downSVG, 16, 16, 0xFF22D3EE)
+		if uErr != nil || dErr != nil || uBmp == 0 || dBmp == 0 {
+			t.Fatalf("Phosphor arrow style %q rasterize failed: uErr=%v dErr=%v", spec.Style, uErr, dErr)
+		}
+		_, _, _ = procGdipDisposeImage.Call(uBmp)
+		_, _, _ = procGdipDisposeImage.Call(dBmp)
+	}
 }
 
 func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
@@ -2265,7 +2383,7 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	sw.ensureDrawResources(96, false)
 	defer sw.releaseDrawResources()
 
-	renderCustomize := func(isLight bool) {
+	renderPage := func(isLight bool) {
 		sw.ensureDrawResources(96, isLight)
 		var gfx uintptr
 		st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
@@ -2276,51 +2394,91 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 		_, _, _ = procGdipDeleteGraphics.Call(gfx)
 	}
 
-	// Switch to Customize tab via action handler and verify all controls hit-test inside bounds.
+	assertControlsHitTest := func(want []controlAction, ctxName string) {
+		found := make(map[controlAction]bool, len(sw.controls))
+		for _, c := range sw.controls {
+			found[c.action] = true
+			if c.bounds.Left < 0 || c.bounds.Top < 0 || c.bounds.Right > sw.clientW || c.bounds.Bottom > sw.clientH {
+				t.Fatalf("%s control %d out of bounds: %+v", ctxName, c.action, c.bounds)
+			}
+			cx := (c.bounds.Left + c.bounds.Right) / 2
+			cy := (c.bounds.Top + c.bounds.Bottom) / 2
+			if got := sw.hitTest(cx, cy); got != c.action {
+				t.Fatalf("%s hitTest(%d,%d) = %d, want %d", ctxName, cx, cy, got, c.action)
+			}
+		}
+		for _, a := range want {
+			if !found[a] {
+				t.Fatalf("missing %s control action %d", ctxName, a)
+			}
+		}
+	}
+
+	// Switch to Customize tab via action handler and verify top controls hit-test cleanly.
 	sw.handleAction(actTabCustomize)
 	if sw.activeTab != tabCustomize {
 		t.Fatalf("expected activeTab=tabCustomize, got %d", sw.activeTab)
 	}
-	renderCustomize(false)
+	renderPage(false)
 	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
 		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_dark.png"))
 	}
+	assertControlsHitTest([]controlAction{
+		actTabGeneral, actTabCustomize, actTabPosition, actResetCustom,
+		actPreviewBgToggle,
+		actModeBoth, actModeDownload, actModeUpload, actModeHide,
+		actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
+		actLabelDropdown,
+		actUnitBytes, actUnitBits,
+		actFontDropdown, actWeightRegular, actWeightMedium, actWeightBold, actFontItalic,
+		actPageScrollbar,
+	}, "customize_top")
 
-	wantCustomActions := []controlAction{
-		actTabGeneral, actTabCustomize, actLockPosition, actResetCustom,
-		actFontDropdown, actWeightRegular, actWeightMedium, actWeightBold,
-		actSliderFontSize, actFontSizeReset, actSliderOpacity,
-		actStyleSeamless, actStyleSoft, actStylePill,
-		actPadTight, actPadNormal, actPadWide,
-		actColorAuto, actColorBrand, actColorCyan, actColorLime, actColorAmber, actColorRose,
-		actPosTray, actPosLeft, actPosCustom, actOffsetMinus, actOffsetReset, actOffsetPlus,
+	// Verify Label dropdown opens with all 7 Phosphor arrow styles + U/D + Up/Down and commits selection.
+	sw.handleAction(actLabelDropdown)
+	if !sw.labelPickerOpen {
+		t.Fatal("expected actLabelDropdown to open label style picker")
 	}
-	found := make(map[controlAction]bool, len(wantCustomActions))
-	for _, c := range sw.controls {
-		found[c.action] = true
-		if c.bounds.Left < 0 || c.bounds.Top < 0 || c.bounds.Right > sw.clientW || c.bounds.Bottom > sw.clientH {
-			t.Fatalf("customize control %d out of bounds: %+v", c.action, c.bounds)
-		}
-		cx := (c.bounds.Left + c.bounds.Right) / 2
-		cy := (c.bounds.Top + c.bounds.Bottom) / 2
-		if got := sw.hitTest(cx, cy); got != c.action {
-			t.Fatalf("customize hitTest(%d,%d) = %d, want %d", cx, cy, got, c.action)
+	renderPage(false)
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_labels_open.png"))
+	}
+	var circleOpt *uiControl
+	var hasLabelBackdrop bool
+	labelOptCount := 0
+	for i := range sw.controls {
+		c := &sw.controls[i]
+		if c.action == actLabelOption {
+			labelOptCount++
+			if c.dataStr == "arrows:circle" {
+				circleOpt = c
+			}
+		} else if c.action == actLabelDropdownDismiss {
+			hasLabelBackdrop = true
 		}
 	}
-	for _, a := range wantCustomActions {
-		if !found[a] {
-			t.Fatalf("missing customize control action %d", a)
-		}
+	if !hasLabelBackdrop || labelOptCount != len(allLabelPickerItems()) || circleOpt == nil {
+		t.Fatalf("unexpected label dropdown state (backdrop=%v count=%d want=%d circle=%v)",
+			hasLabelBackdrop, labelOptCount, len(allLabelPickerItems()), circleOpt != nil)
+	}
+	sw.handleControlAction(circleOpt)
+	if sw.labelPickerOpen || app.cfg.LabelStyle != config.LabelArrows || app.cfg.ArrowStyle != config.ArrowCircle {
+		t.Fatalf("expected arrows:circle selection, got open=%v style=%s arrow=%s",
+			sw.labelPickerOpen, app.cfg.LabelStyle, app.cfg.ArrowStyle)
 	}
 
-	// Verify slider interaction maps X coordinates smoothly for Size and Opacity.
-	var sizeBounds, opBounds rect
+	// Scroll down into Typography & Surface to verify Size slider + Font dropdown.
+	sw.stepPageScroll(160)
+	renderPage(false)
+	var sizeBounds rect
 	for _, c := range sw.controls {
 		if c.action == actSliderFontSize {
 			sizeBounds = c.bounds
-		} else if c.action == actSliderOpacity {
-			opBounds = c.bounds
+			break
 		}
+	}
+	if sizeBounds.Empty() {
+		t.Fatal("expected actSliderFontSize visible after mid scroll")
 	}
 	sw.applySliderAtX(actSliderFontSize, sizeBounds, sizeBounds.Right-10, false)
 	if app.cfg.FontSize < 18 {
@@ -2330,22 +2488,18 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	if app.cfg.FontSize != config.MinFontSize {
 		t.Fatalf("expected left edge of size slider to set MinFontSize=%d, got %d", config.MinFontSize, app.cfg.FontSize)
 	}
-	sw.applySliderAtX(actSliderOpacity, opBounds, (opBounds.Left+opBounds.Right)/2, true)
-	if app.cfg.WidgetOpacity < 55 || app.cfg.WidgetOpacity > 65 {
-		t.Fatalf("expected midpoint of opacity slider [20..100] near 60%%, got %d%%", app.cfg.WidgetOpacity)
-	}
 
-	// Verify installed font dropdown popover opens, filters, hit-tests rows, and commits selected font.
+	// Open installed Font dropdown, filter, hit-test rows, and commit selected font.
 	sw.handleAction(actFontDropdown)
 	if !sw.fontPickerOpen {
 		t.Fatal("expected actFontDropdown to open installed font picker")
 	}
 	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
-		renderCustomize(false)
+		renderPage(false)
 		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_fonts_open.png"))
 	}
 	sw.fontSearch = "consolas"
-	renderCustomize(false)
+	renderPage(false)
 	var pickedOption *uiControl
 	var hasBackdrop bool
 	for i := range sw.controls {
@@ -2364,43 +2518,148 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 		t.Fatalf("expected selecting font option to close picker and apply %q, got open=%v font=%q", pickedOption.dataStr, sw.fontPickerOpen, app.cfg.FontFamily)
 	}
 
-	// Verify backdrop dismiss closes an open picker safely.
 	sw.handleAction(actFontDropdown)
 	sw.handleAction(actFontDropdownDismiss)
 	if sw.fontPickerOpen {
 		t.Fatal("expected actFontDropdownDismiss to close font picker")
 	}
 
-	// Exercise remaining customization actions and verify persistence to config.json.
+	// Scroll down Customize page to reveal Opacity, Pill BG, Spacing, Color, and Footer controls.
+	if sw.pageMaxScroll[tabCustomize] <= 0 {
+		t.Fatalf("expected scrollable Customize content (maxScroll=%d)", sw.pageMaxScroll[tabCustomize])
+	}
+	sw.stepPageScroll(sw.pageMaxScroll[tabCustomize])
+	renderPage(false)
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_scrolled_dark.png"))
+	}
+	assertControlsHitTest([]controlAction{
+		actSliderItemSpacing, actItemSpacingReset,
+		actSliderLabelGap, actLabelGapReset,
+		actColorTargetBoth, actColorTargetIcon,
+		actDownloadColorOption, actDownloadColorPicker,
+		actUploadColorOption, actUploadColorPicker,
+		actAutoStart, actGitHub, actSponsor, actLinkedIn,
+	}, "customize_bottom")
+
+	// Also verify Opacity + PillBG when scrolled mid-way.
+	sw.stepPageScroll(-sw.pageScroll[tabCustomize] + 240)
+	renderPage(false)
+	var opBounds rect
+	for _, c := range sw.controls {
+		if c.action == actSliderOpacity {
+			opBounds = c.bounds
+			break
+		}
+	}
+	if opBounds.Empty() {
+		t.Fatal("expected actSliderOpacity visible when scrolled to Typography & Surface")
+	}
+	sw.applySliderAtX(actSliderOpacity, opBounds, (opBounds.Left+opBounds.Right)/2, true)
+	if app.cfg.WidgetOpacity < 55 || app.cfg.WidgetOpacity > 65 {
+		t.Fatalf("expected midpoint of opacity slider [20..100] near 60%%, got %d%%", app.cfg.WidgetOpacity)
+	}
+
+	// Scroll to bottom again for Spacing and Colors interactions.
+	sw.stepPageScroll(sw.pageMaxScroll[tabCustomize])
+	renderPage(false)
+	var itemGapBounds, labelGapBounds rect
+	var dlCyanCtrl, ulRoseCtrl *uiControl
+	for i := range sw.controls {
+		c := &sw.controls[i]
+		switch c.action {
+		case actSliderItemSpacing:
+			itemGapBounds = c.bounds
+		case actSliderLabelGap:
+			labelGapBounds = c.bounds
+		case actDownloadColorOption:
+			if strings.EqualFold(c.dataStr, "#22D3EE") {
+				dlCyanCtrl = c
+			}
+		case actUploadColorOption:
+			if strings.EqualFold(c.dataStr, "#FB7185") {
+				ulRoseCtrl = c
+			}
+		}
+	}
+	sw.applySliderAtX(actSliderItemSpacing, itemGapBounds, itemGapBounds.Right-8, true)
+	if app.cfg.ItemSpacing < 18 {
+		t.Fatalf("expected right-side item spacing slider >= 18, got %d", app.cfg.ItemSpacing)
+	}
+	sw.applySliderAtX(actSliderLabelGap, labelGapBounds, labelGapBounds.Right-8, true)
+	if app.cfg.LabelGap < 12 {
+		t.Fatalf("expected right-side label gap slider >= 12, got %d", app.cfg.LabelGap)
+	}
+	if dlCyanCtrl == nil || ulRoseCtrl == nil {
+		t.Fatalf("expected Download Cyan & Upload Rose swatches (dl=%v ul=%v)", dlCyanCtrl != nil, ulRoseCtrl != nil)
+	}
+	sw.handleControlAction(dlCyanCtrl)
+	sw.handleControlAction(ulRoseCtrl)
+
 	for _, a := range []controlAction{
-		actPosLeft,
-		actOffsetPlus,
-		actOffsetPlus,
-		actLockPosition,
 		actFontSizeReset,
 		actWeightRegular,
-		actPadTight,
-		actStylePill,
-		actColorBrand,
+		actFontItalic,
+		actPillToggle,
+		actColorTargetIcon,
 	} {
 		sw.handleAction(a)
 	}
 	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
-		renderCustomize(true)
+		sw.stepPageScroll(-sw.pageScroll[tabCustomize])
+		renderPage(true)
 		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_light.png"))
 	}
 	loaded, err := config.LoadFrom(cfgPath)
 	if err != nil {
 		t.Fatalf("LoadFrom failed: %v", err)
 	}
-	if loaded != app.cfg || loaded.WidgetPosition != config.PositionLeft || loaded.PositionOffsetX != 16 ||
-		!loaded.LockPosition || loaded.FontWeight != config.WeightRegular || loaded.FontSize != 0 ||
-		loaded.WidgetPadding != config.PaddingTight || loaded.WidgetStyle != config.StylePill ||
-		loaded.WidgetColor != config.ColorBrand {
+	if loaded != app.cfg || loaded.FontWeight != config.WeightRegular || !loaded.FontItalic ||
+		loaded.WidgetStyle != config.StylePill || loaded.ColorTarget != config.ColorTargetIcon ||
+		loaded.DownloadColor != "#22D3EE" || loaded.UploadColor != "#FB7185" ||
+		loaded.ArrowStyle != config.ArrowCircle {
 		t.Fatalf("unexpected persisted customize config: %+v", loaded)
 	}
 
-	// Verify actPosCustom pins current overlay position and switching back to Near Tray clears custom offset.
+	// Selecting Download-only disables the Upload/Download gap slider and Upload color row cleanly.
+	sw.handleAction(actModeDownload)
+	sw.stepPageScroll(sw.pageMaxScroll[tabCustomize])
+	renderPage(false)
+	for _, c := range sw.controls {
+		if c.action == actSliderItemSpacing {
+			t.Fatal("expected actSliderItemSpacing to be disabled when DisplayMode == ModeDownload")
+		}
+		if c.action == actUploadColorPicker {
+			t.Fatal("expected actUploadColorPicker to be disabled when DisplayMode == ModeDownload")
+		}
+	}
+
+	// Switch to Position tab and verify all position controls hit-test and persist cleanly.
+	sw.handleAction(actTabPosition)
+	if sw.activeTab != tabPosition {
+		t.Fatalf("expected activeTab=tabPosition, got %d", sw.activeTab)
+	}
+	renderPage(false)
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "position_dark.png"))
+		renderPage(true)
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "position_light.png"))
+		renderPage(false)
+	}
+	assertControlsHitTest([]controlAction{
+		actPosTray, actPosLeft, actPosCustom,
+		actOffsetMinus, actOffsetReset, actOffsetPlus,
+		actLockPosition, actResetPosition,
+		actAutoStart, actGitHub, actSponsor, actLinkedIn,
+	}, "position")
+
+	for _, a := range []controlAction{actPosLeft, actOffsetPlus, actOffsetPlus, actLockPosition} {
+		sw.handleAction(a)
+	}
+	if app.cfg.WidgetPosition != config.PositionLeft || app.cfg.PositionOffsetX != 16 || !app.cfg.LockPosition {
+		t.Fatalf("unexpected position config: %+v", app.cfg)
+	}
+
 	app.hasPos = true
 	app.currentDPI = 96
 	app.lastTaskbarRect = rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080}
@@ -2414,10 +2673,12 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	if app.cfg.WidgetPosition != config.PositionNearTray || app.cfg.PositionOffsetX != 0 {
 		t.Fatalf("expected leaving PositionCustom to reset offset to 0, got %+v", app.cfg)
 	}
+	sw.handleAction(actResetPosition)
 
+	sw.handleAction(actTabCustomize)
 	sw.handleAction(actResetCustom)
 	if app.cfg != config.Default() {
-		t.Fatalf("expected actResetCustom to restore defaults, got %+v", app.cfg)
+		t.Fatalf("expected reset actions to restore defaults, got %+v", app.cfg)
 	}
 }
 
@@ -2502,5 +2763,17 @@ func TestWidgetOpacityAndColorAppearance(t *testing.T) {
 	hcColors := ApplyWidgetAppearanceColors(darkBase, config.StyleSoft, config.ColorRose, 60, true)
 	if (hcColors.TextARGB & 0x00FFFFFF) != (darkBase.TextARGB & 0x00FFFFFF) {
 		t.Fatalf("expected High Contrast mode to override ColorRose tint: got 0x%08X", hcColors.TextARGB)
+	}
+
+	sepBoth := ApplyWidgetAppearanceColorsEx(darkBase, config.StyleSeamless, config.ColorAuto, "#60A5FA", "#FB7185", config.ColorTargetBoth, 100, false)
+	if sepBoth.DownARGB != 0xFF60A5FA || sepBoth.DownValueARGB != 0xFF60A5FA ||
+		sepBoth.UpARGB != 0xFFFB7185 || sepBoth.UpValueARGB != 0xFFFB7185 {
+		t.Fatalf("expected ColorTargetBoth to colorize both icon and value: %+v", sepBoth)
+	}
+
+	sepIcon := ApplyWidgetAppearanceColorsEx(darkBase, config.StyleSeamless, config.ColorAuto, "#60A5FA", "#FB7185", config.ColorTargetIcon, 100, false)
+	if sepIcon.DownARGB != 0xFF60A5FA || sepIcon.UpARGB != 0xFFFB7185 ||
+		sepIcon.DownValueARGB != darkBase.TextARGB || sepIcon.UpValueARGB != darkBase.TextARGB {
+		t.Fatalf("expected ColorTargetIcon to keep value default and colorize icons only: %+v", sepIcon)
 	}
 }

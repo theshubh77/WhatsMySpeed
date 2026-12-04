@@ -68,9 +68,12 @@ func TestLoadFromLegacyConfigDefaultsNewFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.DisplayMode != ModeDownload || cfg.SpeedUnit != UnitBytes || cfg.LabelStyle != LabelArrows || cfg.Layout != LayoutStackedUp || cfg.Theme != ThemeSystem || !cfg.StartWithWindows ||
-		cfg.WidgetPosition != PositionNearTray || cfg.PositionOffsetX != 0 || cfg.FontFamily != "" || cfg.FontWeight != WeightBold || cfg.FontSize != 0 || cfg.WidgetPadding != PaddingNormal || cfg.WidgetStyle != StyleSeamless ||
-		cfg.WidgetOpacity != DefaultWidgetOpacity || cfg.WidgetColor != ColorAuto {
+	if cfg.DisplayMode != ModeDownload || cfg.SpeedUnit != UnitBytes || cfg.LabelStyle != LabelArrows || cfg.ArrowStyle != ArrowClassic ||
+		cfg.Layout != LayoutStackedUp || cfg.Theme != ThemeSystem || !cfg.StartWithWindows ||
+		cfg.WidgetPosition != PositionNearTray || cfg.PositionOffsetX != 0 || cfg.FontFamily != "" || cfg.FontWeight != WeightBold || cfg.FontItalic ||
+		cfg.FontSize != 0 || cfg.WidgetPadding != PaddingNormal || cfg.ItemSpacing != AutoSpacing || cfg.LabelGap != AutoSpacing ||
+		cfg.WidgetStyle != StyleSeamless || cfg.WidgetOpacity != DefaultWidgetOpacity || cfg.WidgetColor != ColorAuto ||
+		cfg.DownloadColor != "auto" || cfg.UploadColor != "auto" || cfg.ColorTarget != ColorTargetBoth {
 		t.Fatalf("unexpected config %+v", cfg)
 	}
 }
@@ -80,7 +83,8 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 	want := Config{
 		DisplayMode:      ModeBoth,
 		SpeedUnit:        UnitBits,
-		LabelStyle:       LabelUD,
+		LabelStyle:       LabelArrows,
+		ArrowStyle:       ArrowFatFill,
 		Layout:           LayoutInline,
 		Theme:            ThemeDark,
 		StartWithWindows: false,
@@ -89,11 +93,17 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 		LockPosition:     true,
 		FontFamily:       "Consolas",
 		FontWeight:       WeightRegular,
+		FontItalic:       true,
 		FontSize:         13,
 		WidgetPadding:    PaddingTight,
-		WidgetStyle:      StyleSoft,
+		ItemSpacing:      12,
+		LabelGap:         6,
+		WidgetStyle:      StylePill,
 		WidgetOpacity:    75,
-		WidgetColor:      ColorBrand,
+		WidgetColor:      ColorAuto,
+		DownloadColor:    "#22D3EE",
+		UploadColor:      "#A3E635",
+		ColorTarget:      ColorTargetIcon,
 	}
 	if err := SaveTo(path, want); err != nil {
 		t.Fatal(err)
@@ -106,23 +116,30 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 		t.Fatalf("custom config round-trip mismatch: got %+v, want %+v", got, want)
 	}
 
-	// Out-of-range offsets, invalid enum strings, and Auto font family normalize safely.
+	// Out-of-range offsets, invalid enum strings, spacing, colors, and Auto font family normalize safely.
 	unbounded := Config{
 		WidgetPosition:  WidgetPosition("top_center"),
+		ArrowStyle:      ArrowStyle("bad_arrow"),
 		PositionOffsetX: 25000,
 		FontFamily:      "  Auto  ",
 		FontWeight:      FontWeight("heavy"),
 		FontSize:        99,
 		WidgetPadding:   WidgetPadding("huge"),
+		ItemSpacing:     100,
+		LabelGap:        -5,
 		WidgetStyle:     WidgetStyle("neon"),
 		WidgetOpacity:   5,
 		WidgetColor:     WidgetColor("rainbow"),
+		DownloadColor:   "22d3ee",
+		UploadColor:     "#zzzzzz",
+		ColorTarget:     ColorTarget("none"),
 	}
 	norm := Normalize(unbounded)
-	if norm.WidgetPosition != PositionNearTray || norm.PositionOffsetX != MaxPositionOffsetX ||
+	if norm.WidgetPosition != PositionNearTray || norm.ArrowStyle != ArrowClassic || norm.PositionOffsetX != MaxPositionOffsetX ||
 		norm.FontFamily != "" || norm.FontWeight != WeightBold || norm.FontSize != MaxFontSize ||
-		norm.WidgetPadding != PaddingNormal || norm.WidgetStyle != StyleSeamless ||
-		norm.WidgetOpacity != MinWidgetOpacity || norm.WidgetColor != ColorAuto {
+		norm.WidgetPadding != PaddingNormal || norm.ItemSpacing != MaxItemSpacing || norm.LabelGap != AutoSpacing ||
+		norm.WidgetStyle != StyleSeamless || norm.WidgetOpacity != MinWidgetOpacity || norm.WidgetColor != ColorAuto ||
+		norm.DownloadColor != "#22D3EE" || norm.UploadColor != "auto" || norm.ColorTarget != ColorTargetBoth {
 		t.Fatalf("unexpected normalized config: %+v", norm)
 	}
 	if NormalizeWidgetOpacity(0) != DefaultWidgetOpacity || NormalizeWidgetOpacity(180) != MaxWidgetOpacity {

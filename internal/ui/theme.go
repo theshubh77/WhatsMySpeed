@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strconv"
+	"strings"
 	"unsafe"
 
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
@@ -16,6 +18,8 @@ const (
 type ThemeColors struct {
 	IsLight         bool
 	TextARGB        uint32
+	DownValueARGB   uint32
+	UpValueARGB     uint32
 	IconARGB        uint32
 	DownARGB        uint32
 	UpARGB          uint32
@@ -75,6 +79,8 @@ func DetectTaskbarColors() ThemeColors {
 		isLight := perceivedLuminance(bgARGB) >= 145
 		base := ColorsForTheme(isLight)
 		base.TextARGB = txtARGB
+		base.DownValueARGB = txtARGB
+		base.UpValueARGB = txtARGB
 		base.IconARGB = txtARGB
 		base.DownARGB = txtARGB
 		base.UpARGB = txtARGB
@@ -145,6 +151,8 @@ func ColorsForTheme(isLight bool) ThemeColors {
 		return ThemeColors{
 			IsLight:         true,
 			TextARGB:        0xFF1A1A1A,
+			DownValueARGB:   0xFF1A1A1A,
+			UpValueARGB:     0xFF1A1A1A,
 			IconARGB:        0xFF1A1A1A,
 			DownARGB:        0xFF1A1A1A,
 			UpARGB:          0xFF1A1A1A,
@@ -156,6 +164,8 @@ func ColorsForTheme(isLight bool) ThemeColors {
 	return ThemeColors{
 		IsLight:         false,
 		TextARGB:        0xFFFFFFFF,
+		DownValueARGB:   0xFFFFFFFF,
+		UpValueARGB:     0xFFFFFFFF,
 		IconARGB:        0xFFFFFFFF,
 		DownARGB:        0xFFFFFFFF,
 		UpARGB:          0xFFFFFFFF,
@@ -172,6 +182,19 @@ func scaleARGBAlpha(argb uint32, scale float64) uint32 {
 		scaled = 255
 	}
 	return (scaled << 24) | (argb & 0x00FFFFFF)
+}
+
+// ParseHexColorARGB converts a config color string ("#RRGGBB" or "auto") into 0xFFRRGGBB.
+func ParseHexColorARGB(raw string) (uint32, bool) {
+	norm := config.NormalizeColorValue(raw)
+	if norm == "auto" {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(strings.TrimPrefix(norm, "#"), 16, 32)
+	if err != nil {
+		return 0, false
+	}
+	return 0xFF000000 | uint32(v), true
 }
 
 // WidgetColorSwatchARGB returns accessible Light/Dark swatch colors for color selection pills.
@@ -215,28 +238,70 @@ func ApplyWidgetStyleColors(base ThemeColors, style config.WidgetStyle, highCont
 	return ApplyWidgetAppearanceColors(base, style, config.ColorAuto, config.DefaultWidgetOpacity, highContrast)
 }
 
-// ApplyWidgetAppearanceColors applies surface style, tint preset, and opacity while respecting High Contrast.
+// ApplyWidgetAppearanceColors applies surface style, legacy tint preset, and opacity while respecting High Contrast.
 func ApplyWidgetAppearanceColors(base ThemeColors, style config.WidgetStyle, color config.WidgetColor, opacity int, highContrast bool) ThemeColors {
+	return ApplyWidgetAppearanceColorsEx(base, style, color, "auto", "auto", config.ColorTargetBoth, opacity, highContrast)
+}
+
+// ApplyWidgetAppearanceColorsEx applies separate Download/Upload colors (icon + optional value),
+// surface style, and master opacity while respecting High Contrast accessibility.
+func ApplyWidgetAppearanceColorsEx(
+	base ThemeColors,
+	style config.WidgetStyle,
+	legacyColor config.WidgetColor,
+	downloadColor, uploadColor string,
+	target config.ColorTarget,
+	opacity int,
+	highContrast bool,
+) ThemeColors {
 	if base.DownARGB == 0 {
 		base.DownARGB = base.IconARGB
 	}
 	if base.UpARGB == 0 {
 		base.UpARGB = base.IconARGB
 	}
+	if base.DownValueARGB == 0 {
+		base.DownValueARGB = base.TextARGB
+	}
+	if base.UpValueARGB == 0 {
+		base.UpValueARGB = base.TextARGB
+	}
 	if !highContrast {
-		primary, secondary := WidgetColorSwatchARGB(color, base.IsLight)
-		switch color {
-		case config.ColorBrand:
-			base.DownARGB = primary
-			base.UpARGB = secondary
-		case config.ColorCyan, config.ColorLime, config.ColorAmber, config.ColorRose:
-			base.TextARGB = primary
-			base.IconARGB = primary
-			base.DownARGB = primary
-			base.UpARGB = primary
+		dlARGB, hasDL := ParseHexColorARGB(downloadColor)
+		ulARGB, hasUL := ParseHexColorARGB(uploadColor)
+		if !hasDL && !hasUL && legacyColor != config.ColorAuto && legacyColor != "" {
+			primary, secondary := WidgetColorSwatchARGB(legacyColor, base.IsLight)
+			switch legacyColor {
+			case config.ColorBrand:
+				base.DownARGB = primary
+				base.UpARGB = secondary
+			case config.ColorCyan, config.ColorLime, config.ColorAmber, config.ColorRose:
+				base.TextARGB = primary
+				base.DownValueARGB = primary
+				base.UpValueARGB = primary
+				base.IconARGB = primary
+				base.DownARGB = primary
+				base.UpARGB = primary
+			}
+		} else {
+			if hasDL {
+				base.DownARGB = dlARGB
+				if target != config.ColorTargetIcon {
+					base.DownValueARGB = dlARGB
+				}
+			}
+			if hasUL {
+				base.UpARGB = ulARGB
+				if target != config.ColorTargetIcon {
+					base.UpValueARGB = ulARGB
+				}
+			}
 		}
+
 		if style == config.StyleSoft {
 			base.TextARGB = scaleARGBAlpha(base.TextARGB, 0.80)
+			base.DownValueARGB = scaleARGBAlpha(base.DownValueARGB, 0.80)
+			base.UpValueARGB = scaleARGBAlpha(base.UpValueARGB, 0.80)
 			base.IconARGB = scaleARGBAlpha(base.IconARGB, 0.80)
 			base.DownARGB = scaleARGBAlpha(base.DownARGB, 0.80)
 			base.UpARGB = scaleARGBAlpha(base.UpARGB, 0.80)
@@ -247,6 +312,8 @@ func ApplyWidgetAppearanceColors(base ThemeColors, style config.WidgetStyle, col
 	if op < config.MaxWidgetOpacity {
 		scale := float64(op) / 100.0
 		base.TextARGB = scaleARGBAlpha(base.TextARGB, scale)
+		base.DownValueARGB = scaleARGBAlpha(base.DownValueARGB, scale)
+		base.UpValueARGB = scaleARGBAlpha(base.UpValueARGB, scale)
 		base.IconARGB = scaleARGBAlpha(base.IconARGB, scale)
 		base.DownARGB = scaleARGBAlpha(base.DownARGB, scale)
 		base.UpARGB = scaleARGBAlpha(base.UpARGB, scale)

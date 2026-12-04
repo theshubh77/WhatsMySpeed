@@ -31,6 +31,7 @@ const (
 	cmdThemeLight      uint32 = 1018
 	cmdExit            uint32 = 1019
 	cmdCustomizeWidget uint32 = 1020
+	cmdOpenPosition    uint32 = 1026
 	cmdPosTray         uint32 = 1021
 	cmdPosLeft         uint32 = 1022
 	cmdPosResetOffset  uint32 = 1023
@@ -190,6 +191,8 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 				{isSep: true},
 				{id: cmdLockPosition, text: "Lock Position (Disable Drag)", checked: cfg.LockPosition},
 				{id: cmdPosResetOffset, text: "Reset Position"},
+				{isSep: true},
+				{id: cmdOpenPosition, text: "Position Settings..."},
 			},
 		},
 		{

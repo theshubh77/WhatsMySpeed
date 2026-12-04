@@ -9,7 +9,6 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/WhatsMySpeed/WhatsMySpeed/assets"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/network"
 	"golang.org/x/sys/windows"
@@ -125,6 +124,8 @@ type App struct {
 	fmtNear         uintptr
 	fmtCenter       uintptr
 	textBrush       uintptr
+	downValBrush    uintptr
+	upValBrush      uintptr
 	downBrush       uintptr
 	upBrush         uintptr
 	hoverBrush      uintptr
@@ -685,7 +686,16 @@ func (a *App) resolvedFontSpec() (string, int32) {
 func (a *App) resolvedOverlayColors() ThemeColors {
 	base := DetectTaskbarColors()
 	hc, _, _ := DetectHighContrast()
-	return ApplyWidgetAppearanceColors(base, a.cfg.WidgetStyle, a.cfg.WidgetColor, a.cfg.WidgetOpacity, hc)
+	return ApplyWidgetAppearanceColorsEx(
+		base,
+		a.cfg.WidgetStyle,
+		a.cfg.WidgetColor,
+		a.cfg.DownloadColor,
+		a.cfg.UploadColor,
+		a.cfg.ColorTarget,
+		a.cfg.WidgetOpacity,
+		hc,
+	)
 }
 
 func (a *App) refreshEnvironment(forceTrayReadd bool) {
@@ -734,7 +744,16 @@ func (a *App) refreshEnvironment(forceTrayReadd bool) {
 
 func (a *App) rebuildDrawingResources(dpi uint32, isLight bool, taskbarWidth, taskbarHeight int32) {
 	hc, _, _ := DetectHighContrast()
-	colors := ApplyWidgetAppearanceColors(ColorsForTheme(isLight), a.cfg.WidgetStyle, a.cfg.WidgetColor, a.cfg.WidgetOpacity, hc)
+	colors := ApplyWidgetAppearanceColorsEx(
+		ColorsForTheme(isLight),
+		a.cfg.WidgetStyle,
+		a.cfg.WidgetColor,
+		a.cfg.DownloadColor,
+		a.cfg.UploadColor,
+		a.cfg.ColorTarget,
+		a.cfg.WidgetOpacity,
+		hc,
+	)
 	a.rebuildDrawingResourcesWithColors(dpi, colors, taskbarWidth, taskbarHeight)
 }
 
@@ -750,15 +769,15 @@ func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, 
 	}
 
 	fontFace, fontWeight := a.resolvedFontSpec()
-	if font, err := gpCreateFontPx(screenDC, fontFace, a.metrics.fontPx, fontWeight); err == nil {
+	if font, err := gpCreateFontPxStyled(screenDC, fontFace, a.metrics.fontPx, fontWeight, a.cfg.FontItalic); err == nil {
 		a.gpFont = font
-	} else if font, err := gpCreateFontPx(screenDC, "Segoe UI", a.metrics.fontPx, fontWeight); err == nil {
+	} else if font, err := gpCreateFontPxStyled(screenDC, "Segoe UI", a.metrics.fontPx, fontWeight, a.cfg.FontItalic); err == nil {
 		a.gpFont = font
 	}
 	if a.metrics.splitUnit && a.metrics.subFontPx > 0 {
-		if subFont, err := gpCreateFontPx(screenDC, fontFace, a.metrics.subFontPx, fontWeight); err == nil {
+		if subFont, err := gpCreateFontPxStyled(screenDC, fontFace, a.metrics.subFontPx, fontWeight, a.cfg.FontItalic); err == nil {
 			a.gpSubFont = subFont
-		} else if subFont, err := gpCreateFontPx(screenDC, "Segoe UI", a.metrics.subFontPx, fontWeight); err == nil {
+		} else if subFont, err := gpCreateFontPxStyled(screenDC, "Segoe UI", a.metrics.subFontPx, fontWeight, a.cfg.FontItalic); err == nil {
 			a.gpSubFont = subFont
 		}
 	}
@@ -767,6 +786,8 @@ func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, 
 	a.fmtNear, _ = gpCreateStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
 	a.fmtCenter, _ = gpCreateStringFormat(gpStringAlignmentCenter, gpStringAlignmentCenter)
 	a.textBrush, _ = gpCreateSolidBrush(colors.TextARGB)
+	a.downValBrush, _ = gpCreateSolidBrush(colors.DownValueARGB)
+	a.upValBrush, _ = gpCreateSolidBrush(colors.UpValueARGB)
 	a.downBrush, _ = gpCreateSolidBrush(colors.DownARGB)
 	a.upBrush, _ = gpCreateSolidBrush(colors.UpARGB)
 	a.hoverBrush, _ = gpCreateSolidBrush(colors.HoverFillARGB)
@@ -775,14 +796,15 @@ func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, 
 		a.pillBorderBrush, _ = gpCreateSolidBrush(colors.HoverBorderARGB)
 	}
 
+	upAsset, downAsset := PhosphorArrowAssetPaths(a.cfg.ArrowStyle)
 	a.upBitmap, a.upBuf, _ = RasterizeSVGToBitmap(
-		assets.IconArrowUpBold,
+		upAsset,
 		a.metrics.iconSize,
 		a.metrics.iconSize,
 		colors.UpARGB,
 	)
 	a.downBitmap, a.downBuf, _ = RasterizeSVGToBitmap(
-		assets.IconArrowDownBold,
+		downAsset,
 		a.metrics.iconSize,
 		a.metrics.iconSize,
 		colors.DownARGB,
@@ -890,6 +912,19 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 		}
 	}
 
+	if a.cfg.LabelGap >= 0 {
+		m.iconGap = scaleDPIInt(int32(a.cfg.LabelGap), dpi)
+	}
+	if a.cfg.ItemSpacing >= 0 && a.cfg.DisplayMode == config.ModeBoth {
+		customGap := scaleDPIInt(int32(a.cfg.ItemSpacing), dpi)
+		if isInline {
+			m.inlineGap = customGap
+		} else {
+			m.rowGap = customGap
+			m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
+		}
+	}
+
 	if !isVertical && taskbarHeight > 0 {
 		maxH := taskbarHeight - scaleDPIInt(6, dpi)
 		if maxH > 16 && m.height > maxH {
@@ -932,6 +967,13 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 				m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
 			}
 			m.iconGap = scaleDPIInt(5, dpi)
+			if a.cfg.LabelGap >= 0 {
+				m.iconGap = scaleDPIInt(int32(a.cfg.LabelGap), dpi)
+			}
+			if a.cfg.ItemSpacing >= 0 {
+				m.rowGap = scaleDPIInt(int32(a.cfg.ItemSpacing), dpi)
+				m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
+			}
 			m.unitGap = scaleDPIInt(3, dpi)
 			m.indicatorW, m.valueWidth, m.unitWidth = a.measureColumns(dpi, m.fontPx, m.fontPx, m.iconSize)
 			m.itemWidth = m.indicatorW + m.iconGap + m.valueWidth + m.unitGap + m.unitWidth
@@ -974,6 +1016,12 @@ func (a *App) computeVerticalSplitMetrics(dpi uint32, maxW int32, isCompact bool
 		if isCompact {
 			m.itemGap = scaleDPIInt(4, dpi)
 		}
+		if a.cfg.ItemSpacing >= 0 {
+			m.itemGap = scaleDPIInt(int32(a.cfg.ItemSpacing), dpi)
+		}
+	}
+	if a.cfg.LabelGap >= 0 {
+		m.iconGap = scaleDPIInt(int32(a.cfg.LabelGap), dpi)
 	}
 
 	maxInnerW := maxW - m.padX*2
@@ -1050,7 +1098,7 @@ func (a *App) measureColumns(dpi uint32, fontPx, unitFontPx, iconSize int32) (in
 		defer procReleaseDC.Call(0, screenDC)
 	}
 	fontFace, fontWeight := a.resolvedFontSpec()
-	font, err := gpCreateFontPx(screenDC, fontFace, fontPx, fontWeight)
+	font, err := gpCreateFontPxStyled(screenDC, fontFace, fontPx, fontWeight, a.cfg.FontItalic)
 	if err != nil {
 		return fallbackInd, fallbackVal, fallbackUnit
 	}
@@ -1933,9 +1981,16 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 	rowF := float32(rowY)
 	rowHF := float32(a.metrics.rowHeight)
 
-	if a.textBrush != 0 {
+	valBrush := a.downValBrush
+	if isUpload {
+		valBrush = a.upValBrush
+	}
+	if valBrush == 0 {
+		valBrush = a.textBrush
+	}
+	if valBrush != 0 {
 		if a.fmtFar != 0 {
-			gpDrawString(gfx, a.gpFont, a.fmtFar, a.textBrush, speed.Value, gpRectF{
+			gpDrawString(gfx, a.gpFont, a.fmtFar, valBrush, speed.Value, gpRectF{
 				X: valX, Y: rowF, Width: valW, Height: rowHF,
 			})
 		}
@@ -1945,7 +2000,7 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 				unitFont = a.gpFont
 			}
 			if a.fmtCenter != 0 {
-				gpDrawString(gfx, unitFont, a.fmtCenter, a.textBrush, speed.Unit, gpRectF{
+				gpDrawString(gfx, unitFont, a.fmtCenter, valBrush, speed.Unit, gpRectF{
 					X:      float32(startX),
 					Y:      float32(rowY + a.metrics.rowHeight),
 					Width:  float32(a.metrics.itemWidth),
@@ -1955,7 +2010,7 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 		} else if a.fmtNear != 0 {
 			unitX := valX + valW + float32(a.metrics.unitGap)
 			unitW := float32(a.metrics.unitWidth)
-			gpDrawString(gfx, a.gpFont, a.fmtNear, a.textBrush, speed.Unit, gpRectF{
+			gpDrawString(gfx, a.gpFont, a.fmtNear, valBrush, speed.Unit, gpRectF{
 				X: unitX, Y: rowF, Width: unitW, Height: rowHF,
 			})
 		}
@@ -1991,6 +2046,11 @@ func (a *App) openContextMenu() {
 	case cmdCustomizeWidget:
 		if a.settings != nil {
 			a.settings.ShowCustomize()
+		}
+		return
+	case cmdOpenPosition:
+		if a.settings != nil {
+			a.settings.ShowPosition()
 		}
 		return
 	case cmdPosTray:
@@ -2083,6 +2143,9 @@ func (a *App) applyConfig(next config.Config, save bool) {
 	if !config.ValidLabelStyle(next.LabelStyle) {
 		next.LabelStyle = a.cfg.LabelStyle
 	}
+	if !config.ValidArrowStyle(next.ArrowStyle) {
+		next.ArrowStyle = a.cfg.ArrowStyle
+	}
 	if !config.ValidLayout(next.Layout) {
 		next.Layout = a.cfg.Layout
 	}
@@ -2104,10 +2167,17 @@ func (a *App) applyConfig(next config.Config, save bool) {
 	if !config.ValidWidgetColor(next.WidgetColor) {
 		next.WidgetColor = a.cfg.WidgetColor
 	}
+	if !config.ValidColorTarget(next.ColorTarget) {
+		next.ColorTarget = a.cfg.ColorTarget
+	}
 	next.PositionOffsetX = config.ClampPositionOffsetX(next.PositionOffsetX)
 	next.FontSize = config.NormalizeFontSize(next.FontSize)
 	next.FontFamily = config.NormalizeFontFamily(next.FontFamily)
+	next.ItemSpacing = config.NormalizeSpacing(next.ItemSpacing, config.MaxItemSpacing)
+	next.LabelGap = config.NormalizeSpacing(next.LabelGap, config.MaxLabelGap)
 	next.WidgetOpacity = config.NormalizeWidgetOpacity(next.WidgetOpacity)
+	next.DownloadColor = config.NormalizeColorValue(next.DownloadColor)
+	next.UploadColor = config.NormalizeColorValue(next.UploadColor)
 	next = config.Normalize(next)
 	if next == a.cfg {
 		if save && a.dirtyConfig {
@@ -2166,7 +2236,16 @@ func (a *App) applyConfig(next config.Config, save bool) {
 	colors := a.resolvedOverlayColors()
 	if colors.TextARGB == 0 {
 		hc, _, _ := DetectHighContrast()
-		colors = ApplyWidgetAppearanceColors(ColorsForTheme(a.isLightTheme), a.cfg.WidgetStyle, a.cfg.WidgetColor, a.cfg.WidgetOpacity, hc)
+		colors = ApplyWidgetAppearanceColorsEx(
+			ColorsForTheme(a.isLightTheme),
+			a.cfg.WidgetStyle,
+			a.cfg.WidgetColor,
+			a.cfg.DownloadColor,
+			a.cfg.UploadColor,
+			a.cfg.ColorTarget,
+			a.cfg.WidgetOpacity,
+			hc,
+		)
 	}
 	a.rebuildDrawingResourcesWithColors(a.currentDPI, colors, a.lastTaskbarWidth, a.lastTaskbarHeight)
 	a.hasPos = false
@@ -2250,6 +2329,14 @@ func (a *App) releaseRenderResources() {
 	if a.textBrush != 0 {
 		_, _, _ = procGdipDeleteBrush.Call(a.textBrush)
 		a.textBrush = 0
+	}
+	if a.downValBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.downValBrush)
+		a.downValBrush = 0
+	}
+	if a.upValBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.upValBrush)
+		a.upValBrush = 0
 	}
 	if a.downBrush != 0 {
 		_, _, _ = procGdipDeleteBrush.Call(a.downBrush)

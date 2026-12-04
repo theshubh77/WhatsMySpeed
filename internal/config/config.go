@@ -99,7 +99,7 @@ const (
 	StylePill     WidgetStyle = "pill"     // Subtle frosted pill backdrop at rest
 )
 
-// WidgetColor controls the foreground tint/accent palette of the taskbar widget.
+// WidgetColor controls legacy preset tint modes (migrated cleanly into DownloadColor/UploadColor).
 type WidgetColor string
 
 const (
@@ -111,6 +111,27 @@ const (
 	ColorRose  WidgetColor = "rose"  // Coral Rose tint
 )
 
+// ArrowStyle controls which Phosphor directional icon pair renders when LabelStyle == LabelArrows.
+type ArrowStyle string
+
+const (
+	ArrowClassic     ArrowStyle = "classic"      // Phosphor bold line arrows
+	ArrowCaret       ArrowStyle = "caret"        // Phosphor bold chevrons
+	ArrowTriangle    ArrowStyle = "triangle"     // Phosphor filled solid carets
+	ArrowFat         ArrowStyle = "fat"          // Phosphor outline block arrows
+	ArrowFatFill     ArrowStyle = "fat_fill"     // Phosphor solid block arrows
+	ArrowDoubleCaret ArrowStyle = "double_caret" // Phosphor double chevrons
+	ArrowCircle      ArrowStyle = "circle"       // Phosphor filled circular arrows
+)
+
+// ColorTarget controls whether custom Download/Upload colors apply to both icon+value or icons only.
+type ColorTarget string
+
+const (
+	ColorTargetBoth ColorTarget = "both" // Colorize both direction indicator and speed text
+	ColorTargetIcon ColorTarget = "icon" // Colorize direction icon/label only
+)
+
 const (
 	MinPositionOffsetX   = -4000
 	MaxPositionOffsetX   = 8000
@@ -120,6 +141,9 @@ const (
 	MinWidgetOpacity     = 20
 	MaxWidgetOpacity     = 100
 	DefaultWidgetOpacity = 100
+	AutoSpacing          = -1
+	MaxItemSpacing       = 24
+	MaxLabelGap          = 16
 )
 
 // Config holds persisted user preferences.
@@ -127,6 +151,7 @@ type Config struct {
 	DisplayMode      DisplayMode    `json:"display_mode"`
 	SpeedUnit        SpeedUnit      `json:"speed_unit"`
 	LabelStyle       LabelStyle     `json:"label_style"`
+	ArrowStyle       ArrowStyle     `json:"arrow_style"`
 	Layout           OverlayLayout  `json:"layout"`
 	Theme            ThemeMode      `json:"theme"`
 	StartWithWindows bool           `json:"start_with_windows"`
@@ -135,11 +160,17 @@ type Config struct {
 	LockPosition     bool           `json:"lock_position"`
 	FontFamily       string         `json:"font_family"`
 	FontWeight       FontWeight     `json:"font_weight"`
+	FontItalic       bool           `json:"font_italic"`
 	FontSize         int            `json:"font_size"`
 	WidgetPadding    WidgetPadding  `json:"widget_padding"`
+	ItemSpacing      int            `json:"item_spacing"`
+	LabelGap         int            `json:"label_gap"`
 	WidgetStyle      WidgetStyle    `json:"widget_style"`
 	WidgetOpacity    int            `json:"widget_opacity"`
 	WidgetColor      WidgetColor    `json:"widget_color"`
+	DownloadColor    string         `json:"download_color"`
+	UploadColor      string         `json:"upload_color"`
+	ColorTarget      ColorTarget    `json:"color_target"`
 }
 
 // Default returns the default configuration.
@@ -148,6 +179,7 @@ func Default() Config {
 		DisplayMode:      ModeBoth,
 		SpeedUnit:        UnitBytes,
 		LabelStyle:       LabelArrows,
+		ArrowStyle:       ArrowClassic,
 		Layout:           LayoutStackedUp,
 		Theme:            ThemeSystem,
 		StartWithWindows: true,
@@ -155,11 +187,17 @@ func Default() Config {
 		PositionOffsetX:  0,
 		FontFamily:       "",
 		FontWeight:       WeightBold,
+		FontItalic:       false,
 		FontSize:         0,
 		WidgetPadding:    PaddingNormal,
+		ItemSpacing:      AutoSpacing,
+		LabelGap:         AutoSpacing,
 		WidgetStyle:      StyleSeamless,
 		WidgetOpacity:    DefaultWidgetOpacity,
 		WidgetColor:      ColorAuto,
+		DownloadColor:    "auto",
+		UploadColor:      "auto",
+		ColorTarget:      ColorTargetBoth,
 	}
 }
 
@@ -263,6 +301,57 @@ func ValidWidgetColor(c WidgetColor) bool {
 	}
 }
 
+// ValidArrowStyle reports whether s is one of the supported Phosphor arrow icon styles.
+func ValidArrowStyle(s ArrowStyle) bool {
+	switch s {
+	case ArrowClassic, ArrowCaret, ArrowTriangle, ArrowFat, ArrowFatFill, ArrowDoubleCaret, ArrowCircle:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidColorTarget reports whether t is a valid custom color application scope.
+func ValidColorTarget(t ColorTarget) bool {
+	switch t {
+	case ColorTargetBoth, ColorTargetIcon:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeSpacing bounds logical spacing values, treating negative numbers as Auto (-1).
+func NormalizeSpacing(val, maxVal int) int {
+	if val < 0 {
+		return AutoSpacing
+	}
+	if val > maxVal {
+		return maxVal
+	}
+	return val
+}
+
+// NormalizeColorValue normalizes a color string into "auto" or an uppercase "#RRGGBB" hex string.
+func NormalizeColorValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "auto") {
+		return "auto"
+	}
+	s = strings.TrimPrefix(s, "#")
+	if len(s) != 6 {
+		return "auto"
+	}
+	for i := 0; i < 6; i++ {
+		c := s[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return "auto"
+		}
+	}
+	return "#" + strings.ToUpper(s)
+}
+
 // NormalizeWidgetOpacity bounds widget opacity percentage to [20, 100], defaulting non-positive values to 100.
 func NormalizeWidgetOpacity(opacity int) int {
 	if opacity <= 0 {
@@ -326,6 +415,9 @@ func Normalize(cfg Config) Config {
 	if !ValidLabelStyle(cfg.LabelStyle) {
 		cfg.LabelStyle = LabelArrows
 	}
+	if !ValidArrowStyle(cfg.ArrowStyle) {
+		cfg.ArrowStyle = ArrowClassic
+	}
 	if !ValidLayout(cfg.Layout) {
 		cfg.Layout = LayoutStackedUp
 	}
@@ -344,12 +436,19 @@ func Normalize(cfg Config) Config {
 	if !ValidWidgetPadding(cfg.WidgetPadding) {
 		cfg.WidgetPadding = PaddingNormal
 	}
+	cfg.ItemSpacing = NormalizeSpacing(cfg.ItemSpacing, MaxItemSpacing)
+	cfg.LabelGap = NormalizeSpacing(cfg.LabelGap, MaxLabelGap)
 	if !ValidWidgetStyle(cfg.WidgetStyle) {
 		cfg.WidgetStyle = StyleSeamless
 	}
 	cfg.WidgetOpacity = NormalizeWidgetOpacity(cfg.WidgetOpacity)
 	if !ValidWidgetColor(cfg.WidgetColor) {
 		cfg.WidgetColor = ColorAuto
+	}
+	cfg.DownloadColor = NormalizeColorValue(cfg.DownloadColor)
+	cfg.UploadColor = NormalizeColorValue(cfg.UploadColor)
+	if !ValidColorTarget(cfg.ColorTarget) {
+		cfg.ColorTarget = ColorTargetBoth
 	}
 	return cfg
 }

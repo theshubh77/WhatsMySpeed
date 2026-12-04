@@ -69,6 +69,8 @@ var (
 	procGdipCreateMatrix3I                    = modGdiplus.NewProc("GdipCreateMatrix3I")
 	procGdipDeleteMatrix                      = modGdiplus.NewProc("GdipDeleteMatrix")
 	procGdipTransformPath                     = modGdiplus.NewProc("GdipTransformPath")
+	procGdipSetClipRectI                      = modGdiplus.NewProc("GdipSetClipRectI")
+	procGdipResetClip                         = modGdiplus.NewProc("GdipResetClip")
 )
 
 type gdiplusStartupInput struct {
@@ -398,9 +400,16 @@ func ResolveOverlayFontSpec(customFamily string, weight config.FontWeight) (face
 }
 
 func gpCreateFontPx(hdc uintptr, family string, pixelHeight int32, weight int32) (uintptr, error) {
+	return gpCreateFontPxStyled(hdc, family, pixelHeight, weight, false)
+}
+
+func gpCreateFontPxStyled(hdc uintptr, family string, pixelHeight int32, weight int32, italic bool) (uintptr, error) {
 	var lf logFontW
 	lf.LfHeight = -pixelHeight
 	lf.LfWeight = weight
+	if italic {
+		lf.LfItalic = 1
+	}
 	lf.LfCharSet = 1 // DEFAULT_CHARSET
 	lf.LfQuality = 4 // ANTIALIASED_QUALITY
 	copyUTF16Fixed(lf.LfFaceName[:], family)
@@ -415,6 +424,26 @@ func gpCreateFontPx(hdc uintptr, family string, pixelHeight int32, weight int32)
 		return 0, fmt.Errorf("GdipCreateFontFromLogfontW(%q) failed with status %d", family, status)
 	}
 	return gpFont, nil
+}
+
+func gpSetClipRect(graphics uintptr, r rect) {
+	if graphics == 0 || r.Empty() {
+		return
+	}
+	_, _, _ = procGdipSetClipRectI.Call(
+		graphics,
+		uintptr(r.Left),
+		uintptr(r.Top),
+		uintptr(r.Width()),
+		uintptr(r.Height()),
+		0, // CombineModeReplace
+	)
+}
+
+func gpResetClip(graphics uintptr) {
+	if graphics != 0 {
+		_, _, _ = procGdipResetClip.Call(graphics)
+	}
 }
 
 func gpCreateSolidBrush(argb uint32) (uintptr, error) {
