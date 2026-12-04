@@ -22,15 +22,27 @@ const (
 	ifTypeWWANPP           uint32 = 243
 	ifTypeWWANPP2          uint32 = 244
 
-	// Windows TUNNEL_TYPE / NET_IF_ACCESS_TYPE / NET_IF_MEDIA_CONNECT_STATE constants from ifdef.h.
+	// Windows TUNNEL_TYPE / NET_IF_ACCESS_TYPE / ADMIN / MEDIA constants from ifdef.h & ntddndis.h.
 	tunnelTypeNone                uint32 = 0
+	ndisMediumWan                 uint32 = 12
+	ndisMediumTunnel              uint32 = 15
+	ndisMediumLoopback            uint32 = 17
+	ndisMediumIP                  uint32 = 19
 	netIfAccessLoopback           uint32 = 1
 	netIfAccessPointToPoint       uint32 = 3
+	netIfAdminStatusUp            uint32 = 1
 	mediaConnectStateDisconnected uint32 = 2
 
 	flagHardwareInterface uint8 = 1 << 0
 	flagFilterInterface   uint8 = 1 << 1
 	flagConnectorPresent  uint8 = 1 << 2
+	flagNotMediaConnected uint8 = 1 << 4
+
+	// Ignore sub-50ms duplicate sample intervals (e.g., rapid timer/UI wakes) so transient
+	// NDIS batch flushes are not amplified into huge false speed spikes.
+	minSampleElapsedSec = 0.05
+	// Sanity bound per interface (400 Gbps) to reject corrupt/uninitialized counter jumps.
+	maxInterfaceBytesPerSec = 50_000_000_000.0
 )
 
 var (
@@ -112,6 +124,7 @@ type Monitor struct {
 	mu          sync.Mutex
 	initialized bool
 	lastTime    time.Time
+	lastSample  SpeedSample
 	lastByLUID  map[uint64]interfaceCounters
 	readFn      counterSnapshotFn
 	nowFn       func() time.Time
@@ -135,19 +148,24 @@ func (m *Monitor) Reset() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.initialized = false
+	m.lastSample = SpeedSample{}
 	clear(m.lastByLUID)
 }
 
 // Sample reads current interface counters and returns bytes/sec since the previous Sample.
 func (m *Monitor) Sample() (SpeedSample, error) {
-	now := m.nowFn()
 	rows, err := m.readFn()
-	if err != nil {
-		return SpeedSample{Timestamp: now}, err
-	}
+	now := m.nowFn()
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if err != nil {
+		m.initialized = false
+		m.lastSample = SpeedSample{}
+		clear(m.lastByLUID)
+		return SpeedSample{Timestamp: now}, err
+	}
 
 	current := make(map[uint64]interfaceCounters, len(rows))
 	for _, r := range rows {
@@ -158,10 +176,11 @@ func (m *Monitor) Sample() (SpeedSample, error) {
 		m.lastByLUID = current
 		m.lastTime = now
 		m.initialized = true
-		return SpeedSample{
+		m.lastSample = SpeedSample{
 			ActiveInterfaces: len(current),
 			Timestamp:        now,
-		}, nil
+		}
+		return m.lastSample, nil
 	}
 
 	elapsed := now.Sub(m.lastTime).Seconds()
@@ -169,12 +188,24 @@ func (m *Monitor) Sample() (SpeedSample, error) {
 	if elapsed <= 0 || elapsed > 10.0 {
 		m.lastByLUID = current
 		m.lastTime = now
-		return SpeedSample{
+		m.lastSample = SpeedSample{
 			ActiveInterfaces: len(current),
 			Timestamp:        now,
+		}
+		return m.lastSample, nil
+	}
+
+	// Preserve the current baseline if called again within a tiny burst window.
+	if elapsed < minSampleElapsedSec {
+		return SpeedSample{
+			DownloadBytesPerSec: m.lastSample.DownloadBytesPerSec,
+			UploadBytesPerSec:   m.lastSample.UploadBytesPerSec,
+			ActiveInterfaces:    len(current),
+			Timestamp:           now,
 		}, nil
 	}
 
+	maxPlausibleDelta := uint64(maxInterfaceBytesPerSec * elapsed)
 	var deltaIn, deltaOut uint64
 	for luid, cur := range current {
 		prev, ok := m.lastByLUID[luid]
@@ -182,22 +213,29 @@ func (m *Monitor) Sample() (SpeedSample, error) {
 			continue
 		}
 		if cur.inOctets >= prev.inOctets {
-			deltaIn += cur.inOctets - prev.inOctets
+			d := cur.inOctets - prev.inOctets
+			if d <= maxPlausibleDelta {
+				deltaIn += d
+			}
 		}
 		if cur.outOctets >= prev.outOctets {
-			deltaOut += cur.outOctets - prev.outOctets
+			d := cur.outOctets - prev.outOctets
+			if d <= maxPlausibleDelta {
+				deltaOut += d
+			}
 		}
 	}
 
 	m.lastByLUID = current
 	m.lastTime = now
-
-	return SpeedSample{
+	m.lastSample = SpeedSample{
 		DownloadBytesPerSec: float64(deltaIn) / elapsed,
 		UploadBytesPerSec:   float64(deltaOut) / elapsed,
 		ActiveInterfaces:    len(current),
 		Timestamp:           now,
-	}, nil
+	}
+
+	return m.lastSample, nil
 }
 
 var (
@@ -212,9 +250,11 @@ var (
 		"vmware network adapter",
 		"virtualbox host-only",
 		"parallels host-only",
+		"parallels shared",
 		"mac bridge miniport",
 		"network adapter multiplexor",
 		"wi-fi direct virtual",
+		"hosted network virtual",
 		"wan miniport",
 		"npcap",
 		"winpcap",
@@ -226,9 +266,12 @@ var (
 		"tailscale",
 		"zerotier",
 		"tap-windows",
+		"tap-win",
 		"tap0901",
 		"tap-nordvpn",
 		"tap-protonvpn",
+		"tuntap",
+		"wintap",
 		"openvpn",
 		"ovpn-dco",
 		"nordlynx",
@@ -259,6 +302,31 @@ var (
 		"hamachi",
 		"radmin vpn",
 		"netextender",
+		"zscaler",
+		"netskope",
+		"cato client",
+		"cato vpn",
+		"cato networks",
+		"cato sdp",
+		"citrix virtual",
+		"kaspersky security data escort",
+		"hotspot shield",
+		"anchorfree",
+		"netbird",
+		"hiddify",
+		"nekobox",
+		"teamviewer vpn",
+		"shrew soft",
+		"barracuda vpn",
+		"barracuda network access",
+		"barracuda virtual",
+		"sophos ssl",
+		"sophos tap",
+		"sophos connect",
+		"sophos vpn",
+		"watchguard",
+		"strongswan",
+		"openconnect",
 		"sing-tun",
 		"sing-box",
 		"clash",
@@ -288,6 +356,7 @@ var (
 		"vethernet",
 		"virtual switch",
 		"default switch",
+		"virtual adapter",
 		"wsl",
 		"vmnet",
 		"host-only",
@@ -296,6 +365,8 @@ var (
 		"loopback",
 		"network bridge",
 		"virtual ethernet",
+		"tunnel",
+		"vpn",
 	}
 )
 
@@ -340,7 +411,13 @@ func isCountableInterface(row *mibIfRow2) bool {
 	if row.OperStatus != ifOperStatusUp {
 		return false
 	}
+	if row.AdminStatus > netIfAdminStatusUp {
+		return false
+	}
 	if row.MediaConnectState == mediaConnectStateDisconnected {
+		return false
+	}
+	if row.InterfaceAndOperStatusFlags&flagNotMediaConnected != 0 {
 		return false
 	}
 	if !isCountableIfType(row.Type) {
@@ -348,6 +425,14 @@ func isCountableInterface(row *mibIfRow2) bool {
 	}
 	if row.TunnelType != tunnelTypeNone {
 		return false
+	}
+	switch row.MediaType {
+	case ndisMediumWan, ndisMediumTunnel, ndisMediumLoopback:
+		return false
+	case ndisMediumIP:
+		if !isWWANIfType(row.Type) {
+			return false
+		}
 	}
 	if row.AccessType == netIfAccessLoopback {
 		return false

@@ -16,11 +16,11 @@ import (
 )
 
 const (
-	hostClassName    = "WhatsMySpeedHostWindow"
-	overlayClassName = "WhatsMySpeedOverlayWindow"
-	timerSampleID    = 1
-	timerZOrderID    = 2
-	timerReassertID  = 3
+	hostClassName     = "WhatsMySpeedHostWindow"
+	overlayClassName  = "WhatsMySpeedOverlayWindow"
+	timerSampleID     = 1
+	timerZOrderID     = 2
+	timerReassertID   = 3
 	sampleIntervalMs  = 1000
 	zOrderIntervalMs  = 200
 	reassertDelayMs   = 50
@@ -541,6 +541,8 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 func (a *App) onSampleTick() {
 	if s, err := a.monitor.Sample(); err == nil {
 		a.currentSample = s
+	} else {
+		a.currentSample = network.SpeedSample{Timestamp: time.Now()}
 	}
 
 	prevAppLight := a.isAppLightTheme
@@ -1733,6 +1735,8 @@ func (a *App) ApplyConfig(next config.Config) {
 		a.monitor.Reset()
 		if s, err := a.monitor.Sample(); err == nil {
 			a.currentSample = s
+		} else {
+			a.currentSample = network.SpeedSample{Timestamp: time.Now()}
 		}
 	}
 

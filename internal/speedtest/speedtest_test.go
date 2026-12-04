@@ -137,8 +137,8 @@ func TestDefaultOptionsIndustryStandards(t *testing.T) {
 		t.Fatalf("expected UploadChunkBytes >= 4MB to avoid per-MB RTT stalls, got %d", opts.UploadChunkBytes)
 	}
 	tr, ok := opts.Client.Transport.(*http.Transport)
-	if !ok || tr.TLSNextProto == nil {
-		t.Fatal("expected HTTP/2 disabled (non-nil empty TLSNextProto) for true parallel TCP streams")
+	if !ok || tr.TLSNextProto == nil || tr.Proxy == nil {
+		t.Fatal("expected HTTP/2 disabled and proxy resolver configured on default transport")
 	}
 }
 

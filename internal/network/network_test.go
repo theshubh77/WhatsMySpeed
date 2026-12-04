@@ -30,9 +30,11 @@ func TestMibIfRow2Layout(t *testing.T) {
 		{"Description", unsafe.Offsetof(row.Description), 542},
 		{"Type", unsafe.Offsetof(row.Type), 1128},
 		{"TunnelType", unsafe.Offsetof(row.TunnelType), 1132},
+		{"MediaType", unsafe.Offsetof(row.MediaType), 1136},
 		{"AccessType", unsafe.Offsetof(row.AccessType), 1144},
 		{"Flags", unsafe.Offsetof(row.InterfaceAndOperStatusFlags), 1152},
 		{"OperStatus", unsafe.Offsetof(row.OperStatus), 1156},
+		{"AdminStatus", unsafe.Offsetof(row.AdminStatus), 1160},
 		{"MediaConnectState", unsafe.Offsetof(row.MediaConnectState), 1164},
 		{"InOctets", unsafe.Offsetof(row.InOctets), 1208},
 		{"OutOctets", unsafe.Offsetof(row.OutOctets), 1280},
@@ -325,6 +327,74 @@ func TestIsCountableInterfaceVPNAndTunnelEdgeCases(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "Win 10 TAP-Win32 adapter claiming hardware flag",
+			row:  makeTestIfRow("Ethernet 5", "TAP-Win32 Adapter V9", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Zscaler SASE adapter with Broadcast access",
+			row:  makeTestIfRow("Zscaler", "Zscaler Network Adapter", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Kaspersky Security Data Escort Adapter",
+			row:  makeTestIfRow("Kaspersky VPN", "Kaspersky Security Data Escort Adapter", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Hotspot Shield AnchorFree virtual adapter",
+			row:  makeTestIfRow("Hotspot Shield", "AnchorFree TAP-Windows Adapter", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Cato Client virtual adapter",
+			row:  makeTestIfRow("Cato", "Cato Client Virtual Adapter", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Hardware NIC containing Authenticator text must not false-match cato",
+			row:  makeTestIfRow("Ethernet", "Intel(R) Ethernet Controller (802.1X Authenticator)", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: true,
+		},
+		{
+			name: "NdisMediumIP non-WWAN L3 TUN adapter",
+			row: func() mibIfRow2 {
+				r := makeTestIfRow("CustomTUN", "Generic Kernel Tunnel", ifTypeEthernetCsmacd, flagConnectorPresent)
+				r.MediaType = ndisMediumIP
+				return r
+			}(),
+			want: false,
+		},
+		{
+			name: "WWAN 4G/5G MBIM adapter with NdisMediumIP remains countable",
+			row: func() mibIfRow2 {
+				r := makeTestIfRow("Cellular", "Fibocom L850-GL 4G LTE", ifTypeWWANPP2, flagHardwareInterface|flagConnectorPresent)
+				r.MediaType = ndisMediumIP
+				r.AccessType = netIfAccessPointToPoint
+				return r
+			}(),
+			want: true,
+		},
+		{
+			name: "Win 10 Hosted Network Virtual Adapter SoftAP",
+			row:  makeTestIfRow("Local Area Connection* 14", "Microsoft Hosted Network Virtual Adapter", ifTypeIEEE80211, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "NotMediaConnected flag set on physical NIC",
+			row:  makeTestIfRow("Ethernet", "Realtek PCIe GbE Family Controller", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent|flagNotMediaConnected),
+			want: false,
+		},
+		{
+			name: "AdminStatus down on active physical NIC",
+			row: func() mibIfRow2 {
+				r := makeTestIfRow("Ethernet", "Realtek PCIe GbE Family Controller", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent)
+				r.AdminStatus = 2
+				return r
+			}(),
+			want: false,
+		},
+		{
 			name: "Physical Wi-Fi NIC remains countable alongside VPNs",
 			row:  makeTestIfRow("Wi-Fi", "Intel(R) Wi-Fi 6E AX211 160MHz", ifTypeIEEE80211, flagHardwareInterface|flagConnectorPresent),
 			want: true,
@@ -348,6 +418,7 @@ func TestIsCountableInterfaceVMHostVsGuest(t *testing.T) {
 		{"Ethernet", "Microsoft Hyper-V Network Adapter #2", flagHardwareInterface | flagConnectorPresent},
 		{"Ethernet0", "vmxnet3 Ethernet Adapter", flagConnectorPresent},
 		{"Ethernet", "Red Hat VirtIO Ethernet Adapter", flagConnectorPresent},
+		{"Ethernet", "Parallels VirtIO Ethernet Adapter", flagConnectorPresent},
 		{"Ethernet 2", "Intel(R) PRO/1000 MT Desktop Adapter", flagHardwareInterface | flagConnectorPresent},
 	}
 	for _, g := range guestNICs {
@@ -367,6 +438,7 @@ func TestIsCountableInterfaceVMHostVsGuest(t *testing.T) {
 		{"vEthernet (DockerNAT)", "Hyper-V Virtual Ethernet Adapter #3", flagConnectorPresent},
 		{"VMware Network Adapter VMnet8", "VMware Virtual Ethernet Adapter for VMnet8", flagHardwareInterface | flagConnectorPresent},
 		{"VirtualBox Host-Only Network", "VirtualBox Host-Only Ethernet Adapter", flagHardwareInterface | flagConnectorPresent},
+		{"Parallels Shared", "Parallels Shared Networking Adapter", flagHardwareInterface | flagConnectorPresent},
 		{"Network Bridge", "MAC Bridge Miniport", flagHardwareInterface | flagConnectorPresent},
 		{"NIC Team", "Microsoft Network Adapter Multiplexor Driver", flagHardwareInterface | flagConnectorPresent},
 	}
@@ -443,3 +515,90 @@ func TestMonitorWithVPNAndPhysicalAdapter(t *testing.T) {
 		t.Fatalf("expected clean transition when VPN disconnects, got %+v", s3)
 	}
 }
+
+func TestMonitorMicroIntervalAndCounterGlitchProtection(t *testing.T) {
+	now := time.Unix(3000, 0)
+	var inOctets uint64 = 1_000_000
+	var outOctets uint64 = 500_000
+	var readErr error
+
+	m := newMonitorWithDeps(func() ([]interfaceCounters, error) {
+		if readErr != nil {
+			return nil, readErr
+		}
+		return []interfaceCounters{{luid: 1, inOctets: inOctets, outOctets: outOctets}}, nil
+	}, func() time.Time { return now })
+
+	if _, err := m.Sample(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal 1s window: 2 MB/s down, 1 MB/s up.
+	now = now.Add(1 * time.Second)
+	inOctets += 2_000_000
+	outOctets += 1_000_000
+	s1, err := m.Sample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1.DownloadBytesPerSec != 2_000_000 || s1.UploadBytesPerSec != 1_000_000 {
+		t.Fatalf("unexpected s1: %+v", s1)
+	}
+
+	// Sub-50ms duplicate tick (+10ms) with a 100 KB burst must not amplify to 10 MB/s or wipe baseline.
+	now = now.Add(10 * time.Millisecond)
+	inOctets += 100_000
+	sBurst, err := m.Sample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sBurst.DownloadBytesPerSec != 2_000_000 {
+		t.Fatalf("expected sub-50ms tick to preserve last valid rate (2 MB/s), got %+v", sBurst)
+	}
+
+	// Completing the 1s window (+990ms from s1) accounts for the full second cleanly.
+	now = now.Add(990 * time.Millisecond)
+	inOctets += 900_000 // total 1,000,000 over 1.000s since s1
+	s2, err := m.Sample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(s2.DownloadBytesPerSec-1_000_000) > 1.0 {
+		t.Fatalf("expected 1 MB/s over intact 1s window, got %+v", s2)
+	}
+
+	// Corrupt driver jump (> 50 GB/s) must be dropped instead of producing a fake terabit spike.
+	now = now.Add(1 * time.Second)
+	inOctets += 200_000_000_000
+	sGlitch, err := m.Sample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sGlitch.DownloadBytesPerSec != 0 {
+		t.Fatalf("expected implausible counter jump to be ignored, got %+v", sGlitch)
+	}
+
+	// Read error resets baseline so recovery does not spike.
+	now = now.Add(1 * time.Second)
+	readErr = errForcedRead
+	if _, err := m.Sample(); err == nil {
+		t.Fatal("expected error")
+	}
+
+	readErr = nil
+	now = now.Add(1 * time.Second)
+	inOctets += 5_000_000
+	sRecover, err := m.Sample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sRecover.DownloadBytesPerSec != 0 {
+		t.Fatalf("expected clean baseline reset after error recovery, got %+v", sRecover)
+	}
+}
+
+var errForcedRead = errString("forced read error")
+
+type errString string
+
+func (e errString) Error() string { return string(e) }

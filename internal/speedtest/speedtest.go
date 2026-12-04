@@ -114,6 +114,7 @@ func (o Options) withDefaults() Options {
 		// Disable HTTP/2 multiplexing so concurrent worker streams use independent
 		// parallel TCP connections instead of sharing one HTTP/2 flow-controlled socket.
 		tr := &http.Transport{
+			Proxy: resolveProxy,
 			DialContext: (&net.Dialer{
 				Timeout:   10 * time.Second,
 				KeepAlive: 30 * time.Second,
