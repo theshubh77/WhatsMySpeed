@@ -11,9 +11,22 @@ import (
 )
 
 const (
-	ifOperStatusUp        uint32 = 1
+	ifOperStatusUp uint32 = 1
+
+	// Windows IF_TYPE constants from ipifcons.h.
+	ifTypeEthernetCsmacd   uint32 = 6
 	ifTypeSoftwareLoopback uint32 = 24
-	ifTypeTunnel          uint32 = 131
+	ifTypePropVirtual      uint32 = 53
+	ifTypeIEEE80211        uint32 = 71
+	ifTypeTunnel           uint32 = 131
+	ifTypeWWANPP           uint32 = 243
+	ifTypeWWANPP2          uint32 = 244
+
+	// Windows TUNNEL_TYPE / NET_IF_ACCESS_TYPE / NET_IF_MEDIA_CONNECT_STATE constants from ifdef.h.
+	tunnelTypeNone                uint32 = 0
+	netIfAccessLoopback           uint32 = 1
+	netIfAccessPointToPoint       uint32 = 3
+	mediaConnectStateDisconnected uint32 = 2
 
 	flagHardwareInterface uint8 = 1 << 0
 	flagFilterInterface   uint8 = 1 << 1
@@ -187,52 +200,182 @@ func (m *Monitor) Sample() (SpeedSample, error) {
 	}, nil
 }
 
-func isVirtualSwitchOrPseudoAdapter(alias, desc string) bool {
-	combined := strings.ToLower(alias + " " + desc)
-	for _, needle := range []string{
-		"vethernet",
-		"hyper-v",
-		"wsl",
-		"vmware",
-		"virtualbox",
-		"loopback",
+var (
+	// Unambiguous virtual, VPN, loopback, bridge, and host-switch driver descriptions.
+	// Checked even when flagHardwareInterface is set because some third-party VPN/TAP
+	// and loopback drivers misreport themselves as physical adapters.
+	virtualAndVPNDriverDescriptions = []string{
+		"hyper-v virtual ethernet",
+		"hyper-v virtual switch",
+		"hyper-v network switch",
+		"vmware virtual ethernet",
+		"vmware network adapter",
+		"virtualbox host-only",
+		"parallels host-only",
+		"mac bridge miniport",
+		"network adapter multiplexor",
+		"wi-fi direct virtual",
+		"wan miniport",
 		"npcap",
+		"winpcap",
+		"km-test",
+		"microsoft loopback",
+		"loopback adapter",
 		"wintun",
 		"wireguard",
 		"tailscale",
 		"zerotier",
 		"tap-windows",
+		"tap0901",
+		"tap-nordvpn",
+		"tap-protonvpn",
+		"openvpn",
+		"ovpn-dco",
+		"nordlynx",
+		"nordvpn",
+		"nordwhisper",
+		"protonvpn",
+		"cloudflarewarp",
+		"cloudflare warp",
+		"mullvad",
+		"surfshark",
+		"expressvpn",
+		"windscribe",
+		"private internet access",
+		"amnezia",
+		"anyconnect",
+		"cisco secure client",
+		"pangp",
+		"globalprotect",
+		"fortinet",
+		"fortissl",
+		"forticlient",
+		"check point",
+		"pulse secure",
+		"ivanti",
+		"juniper network",
+		"softether",
+		"vpn client adapter",
+		"hamachi",
+		"radmin vpn",
+		"netextender",
+		"sing-tun",
+		"sing-box",
+		"clash",
+		"mihomo",
+		"nekoray",
+		"tun2socks",
+		"v2ray",
+		"xray",
+		"shadowsocks",
+		"outline-tap",
+		"outline tun",
 		"teredo",
 		"isatap",
 		"6to4",
+		"ip-https",
 		"kernel debug",
-	} {
-		if strings.Contains(combined, needle) {
+		"sstp",
+		"ikev2",
+		"l2tp",
+		"pptp",
+		"pppoe",
+	}
+
+	// Broader switch, host-only, and container labels applied only when flagHardwareInterface is 0
+	// so legitimate hardware NICs with custom user aliases are never hidden.
+	nonHardwareVirtualPatterns = []string{
+		"vethernet",
+		"virtual switch",
+		"default switch",
+		"wsl",
+		"vmnet",
+		"host-only",
+		"dockernat",
+		"docker",
+		"loopback",
+		"network bridge",
+		"virtual ethernet",
+	}
+)
+
+func matchesAnySubstring(text string, needles []string) bool {
+	for _, needle := range needles {
+		if strings.Contains(text, needle) {
 			return true
 		}
 	}
 	return false
 }
 
+func isCountableIfType(typ uint32) bool {
+	switch typ {
+	case ifTypeEthernetCsmacd, ifTypeIEEE80211, ifTypeWWANPP, ifTypeWWANPP2:
+		return true
+	default:
+		return false
+	}
+}
+
+func isWWANIfType(typ uint32) bool {
+	return typ == ifTypeWWANPP || typ == ifTypeWWANPP2
+}
+
+func isVirtualOrVPNDriverDescription(lowerDesc string) bool {
+	return matchesAnySubstring(lowerDesc, virtualAndVPNDriverDescriptions)
+}
+
+func isVirtualSwitchOrPseudoAdapter(alias, desc string) bool {
+	lowerAlias := strings.ToLower(alias)
+	lowerDesc := strings.ToLower(desc)
+	if matchesAnySubstring(lowerAlias, virtualAndVPNDriverDescriptions) ||
+		matchesAnySubstring(lowerDesc, virtualAndVPNDriverDescriptions) {
+		return true
+	}
+	combined := lowerAlias + " " + lowerDesc
+	return matchesAnySubstring(combined, nonHardwareVirtualPatterns)
+}
+
 func isCountableInterface(row *mibIfRow2) bool {
 	if row.OperStatus != ifOperStatusUp {
 		return false
 	}
-	if row.Type == ifTypeSoftwareLoopback || row.Type == ifTypeTunnel {
+	if row.MediaConnectState == mediaConnectStateDisconnected {
+		return false
+	}
+	if !isCountableIfType(row.Type) {
+		return false
+	}
+	if row.TunnelType != tunnelTypeNone {
+		return false
+	}
+	if row.AccessType == netIfAccessLoopback {
+		return false
+	}
+	// L3 VPN TUN adapters and Windows WAN Miniports report Point-to-Point access on
+	// non-WWAN links; reject them generically to stop VPN double-counting.
+	if row.AccessType == netIfAccessPointToPoint && !isWWANIfType(row.Type) {
 		return false
 	}
 	// Exclude NDIS Light-Weight Filters / WFP filter layers stacked on top of NICs.
 	if row.InterfaceAndOperStatusFlags&flagFilterInterface != 0 {
 		return false
 	}
-	// Prefer hardware NICs or connected physical/virtual endpoints to avoid virtual/pseudo bloat.
+	// Prefer hardware NICs or connected endpoints to avoid virtual/pseudo bloat.
 	if row.InterfaceAndOperStatusFlags&(flagHardwareInterface|flagConnectorPresent) == 0 {
 		return false
 	}
+
+	desc := windows.UTF16ToString(row.Description[:])
+	// Always check immutable driver descriptions so VPN/TAP/loopback drivers that omit
+	// NCF_VIRTUAL still do not double-count traffic.
+	if isVirtualOrVPNDriverDescription(strings.ToLower(desc)) {
+		return false
+	}
+
 	// Avoid double-counting internal Hyper-V/WSL/Docker/VM/VPN switches when not hardware NICs.
 	if row.InterfaceAndOperStatusFlags&flagHardwareInterface == 0 {
 		alias := windows.UTF16ToString(row.Alias[:])
-		desc := windows.UTF16ToString(row.Description[:])
 		if isVirtualSwitchOrPseudoAdapter(alias, desc) {
 			return false
 		}

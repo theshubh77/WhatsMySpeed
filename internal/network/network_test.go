@@ -29,8 +29,11 @@ func TestMibIfRow2Layout(t *testing.T) {
 		{"Alias", unsafe.Offsetof(row.Alias), 28},
 		{"Description", unsafe.Offsetof(row.Description), 542},
 		{"Type", unsafe.Offsetof(row.Type), 1128},
+		{"TunnelType", unsafe.Offsetof(row.TunnelType), 1132},
+		{"AccessType", unsafe.Offsetof(row.AccessType), 1144},
 		{"Flags", unsafe.Offsetof(row.InterfaceAndOperStatusFlags), 1152},
 		{"OperStatus", unsafe.Offsetof(row.OperStatus), 1156},
+		{"MediaConnectState", unsafe.Offsetof(row.MediaConnectState), 1164},
 		{"InOctets", unsafe.Offsetof(row.InOctets), 1208},
 		{"OutOctets", unsafe.Offsetof(row.OutOctets), 1280},
 	}
@@ -83,8 +86,8 @@ func TestFormatSpeedBits(t *testing.T) {
 		{0, "0", "bps"},
 		{100, "800", "bps"},
 		{125, "1.00", "Kbps"},
-		{1500000, "12.0", "Mbps"},  // 12 Mbps
-		{3750000, "30.0", "Mbps"},  // 30 Mbps
+		{1500000, "12.0", "Mbps"},   // 12 Mbps
+		{3750000, "30.0", "Mbps"},   // 30 Mbps
 		{125000000, "1.00", "Gbps"}, // 1 Gbps
 	}
 
@@ -162,34 +165,50 @@ func TestLiveGetIfTable2(t *testing.T) {
 	t.Logf("Live active countable interfaces: %d", s.ActiveInterfaces)
 }
 
-func TestIsCountableInterfaceFiltersVirtualSwitches(t *testing.T) {
-	copyU16 := func(dst []uint16, s string) {
-		for i := 0; i < len(s) && i < len(dst)-1; i++ {
-			dst[i] = uint16(s[i])
-		}
+func copyU16(dst []uint16, s string) {
+	for i := 0; i < len(s) && i < len(dst)-1; i++ {
+		dst[i] = uint16(s[i])
 	}
+}
 
-	// Real hardware NIC must always pass even if name has "Hyper-V" in driver text.
-	hw := mibIfRow2{
+func makeTestIfRow(alias, desc string, typ uint32, flags uint8) mibIfRow2 {
+	row := mibIfRow2{
 		OperStatus:                  ifOperStatusUp,
-		Type:                        6,
-		InterfaceAndOperStatusFlags: flagHardwareInterface | flagConnectorPresent,
+		Type:                        typ,
+		InterfaceAndOperStatusFlags: flags,
 	}
-	copyU16(hw.Alias[:], "Wi-Fi")
+	copyU16(row.Alias[:], alias)
+	copyU16(row.Description[:], desc)
+	return row
+}
+
+func TestIsCountableInterfaceFiltersVirtualSwitches(t *testing.T) {
+	// Real hardware NIC must always pass even if driver/alias mentions Hyper-V or a VPN label.
+	hw := makeTestIfRow(
+		"Tailscale Uplink",
+		"Mellanox ConnectX Ethernet Adapter (Hyper-V SR-IOV)",
+		ifTypeEthernetCsmacd,
+		flagHardwareInterface|flagConnectorPresent,
+	)
 	if !isCountableInterface(&hw) {
 		t.Fatal("expected hardware NIC to be countable")
 	}
 
-	// Non-hardware USB/cellular adapter with connector present should still pass.
-	usb := mibIfRow2{
-		OperStatus:                  ifOperStatusUp,
-		Type:                        6,
-		InterfaceAndOperStatusFlags: flagConnectorPresent,
-	}
-	copyU16(usb.Alias[:], "USB Ethernet")
-	copyU16(usb.Description[:], "Remote NDIS Compatible Device")
+	// Non-hardware USB/tether, Bluetooth PAN, and WWAN cellular adapters should pass.
+	usb := makeTestIfRow("USB Ethernet", "Remote NDIS Compatible Device", ifTypeEthernetCsmacd, flagConnectorPresent)
 	if !isCountableInterface(&usb) {
 		t.Fatal("expected non-virtual RNDIS/tether adapter to be countable")
+	}
+
+	bt := makeTestIfRow("Bluetooth Network Connection", "Bluetooth Device (Personal Area Network)", ifTypeEthernetCsmacd, flagConnectorPresent)
+	if !isCountableInterface(&bt) {
+		t.Fatal("expected Bluetooth PAN adapter to be countable")
+	}
+
+	wwan := makeTestIfRow("Cellular", "Generic Mobile Broadband Adapter", ifTypeWWANPP, flagHardwareInterface|flagConnectorPresent)
+	wwan.AccessType = netIfAccessPointToPoint
+	if !isCountableInterface(&wwan) {
+		t.Fatal("expected WWAN point-to-point cellular adapter to be countable")
 	}
 
 	// Non-hardware vEthernet / WSL / VMware / VPN adapters must be excluded to prevent double-counting.
@@ -201,14 +220,226 @@ func TestIsCountableInterfaceFiltersVirtualSwitches(t *testing.T) {
 		"Tailscale Tunnel",
 		"Npcap Loopback Adapter",
 	} {
-		vRow := mibIfRow2{
-			OperStatus:                  ifOperStatusUp,
-			Type:                        6,
-			InterfaceAndOperStatusFlags: flagConnectorPresent,
-		}
-		copyU16(vRow.Alias[:], name)
+		vRow := makeTestIfRow(name, "", ifTypeEthernetCsmacd, flagConnectorPresent)
 		if isCountableInterface(&vRow) {
 			t.Fatalf("virtual adapter %q should be excluded from physical counters", name)
 		}
+	}
+}
+
+func TestIsCountableInterfaceVPNAndTunnelEdgeCases(t *testing.T) {
+	cases := []struct {
+		name string
+		row  mibIfRow2
+		want bool
+	}{
+		{
+			name: "unknown L3 TUN VPN caught by point-to-point access",
+			row: func() mibIfRow2 {
+				r := makeTestIfRow("AcmeVPN", "AcmeCorp PrivateLink Adapter", ifTypeEthernetCsmacd, flagConnectorPresent)
+				r.AccessType = netIfAccessPointToPoint
+				return r
+			}(),
+			want: false,
+		},
+		{
+			name: "broken TAP-Windows claiming hardware flag",
+			row:  makeTestIfRow("OpenVPN TAP", "TAP-Windows Adapter V9", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "OpenVPN DCO virtual adapter",
+			row:  makeTestIfRow("OpenVPN Data Channel Offload", "OpenVPN Data Channel Offload", ifTypeEthernetCsmacd, flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "NordLynx tunnel",
+			row:  makeTestIfRow("NordLynx", "NordLynx Tunnel", ifTypeEthernetCsmacd, flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "ProtonVPN tunnel",
+			row:  makeTestIfRow("ProtonVPN", "ProtonVPN Tunnel", ifTypeEthernetCsmacd, flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Cloudflare WARP virtual adapter",
+			row:  makeTestIfRow("CloudflareWARP", "Cloudflare WARP Virtual Adapter", ifTypeEthernetCsmacd, flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Mullvad tunnel",
+			row:  makeTestIfRow("Mullvad", "Mullvad Tunnel", ifTypeEthernetCsmacd, flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Cisco AnyConnect proprietary virtual type",
+			row:  makeTestIfRow("Cisco AnyConnect", "Cisco AnyConnect Virtual Miniport Adapter", ifTypePropVirtual, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "GlobalProtect PANGP with hardware flag",
+			row:  makeTestIfRow("Ethernet 4", "PANGP Virtual Ethernet Adapter Secure", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Windows PPP VPN interface",
+			row:  makeTestIfRow("Work VPN", "WAN Miniport (SSTP)", 23, flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "IP tunnel flagged via TunnelType despite Ethernet ifType",
+			row: func() mibIfRow2 {
+				r := makeTestIfRow("Corporate Tunnel", "Generic IP Adapter", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent)
+				r.TunnelType = 14 // TUNNEL_TYPE_TEREDO
+				return r
+			}(),
+			want: false,
+		},
+		{
+			name: "Loopback access type claiming Ethernet hardware flag",
+			row: func() mibIfRow2 {
+				r := makeTestIfRow("Loopback", "Generic Adapter", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent)
+				r.AccessType = netIfAccessLoopback
+				return r
+			}(),
+			want: false,
+		},
+		{
+			name: "Npcap Loopback claiming hardware flag",
+			row:  makeTestIfRow("Ethernet 9", "Npcap Loopback Adapter", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Wi-Fi Direct Mobile Hotspot virtual AP",
+			row:  makeTestIfRow("Local Area Connection* 10", "Microsoft Wi-Fi Direct Virtual Adapter", ifTypeIEEE80211, flagHardwareInterface|flagConnectorPresent),
+			want: false,
+		},
+		{
+			name: "Disconnected MediaConnectState on active physical NIC",
+			row: func() mibIfRow2 {
+				r := makeTestIfRow("Ethernet", "Realtek PCIe GbE Family Controller", ifTypeEthernetCsmacd, flagHardwareInterface|flagConnectorPresent)
+				r.MediaConnectState = mediaConnectStateDisconnected
+				return r
+			}(),
+			want: false,
+		},
+		{
+			name: "Physical Wi-Fi NIC remains countable alongside VPNs",
+			row:  makeTestIfRow("Wi-Fi", "Intel(R) Wi-Fi 6E AX211 160MHz", ifTypeIEEE80211, flagHardwareInterface|flagConnectorPresent),
+			want: true,
+		},
+	}
+
+	for _, tc := range cases {
+		if got := isCountableInterface(&tc.row); got != tc.want {
+			t.Fatalf("%s: got countable=%v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestIsCountableInterfaceVMHostVsGuest(t *testing.T) {
+	guestNICs := []struct {
+		alias string
+		desc  string
+		flags uint8
+	}{
+		{"Ethernet", "Microsoft Hyper-V Network Adapter", flagConnectorPresent},
+		{"Ethernet", "Microsoft Hyper-V Network Adapter #2", flagHardwareInterface | flagConnectorPresent},
+		{"Ethernet0", "vmxnet3 Ethernet Adapter", flagConnectorPresent},
+		{"Ethernet", "Red Hat VirtIO Ethernet Adapter", flagConnectorPresent},
+		{"Ethernet 2", "Intel(R) PRO/1000 MT Desktop Adapter", flagHardwareInterface | flagConnectorPresent},
+	}
+	for _, g := range guestNICs {
+		row := makeTestIfRow(g.alias, g.desc, ifTypeEthernetCsmacd, g.flags)
+		if !isCountableInterface(&row) {
+			t.Fatalf("guest VM NIC %q (%q) with flags=0x%02x should be countable", g.alias, g.desc, g.flags)
+		}
+	}
+
+	hostSwitches := []struct {
+		alias string
+		desc  string
+		flags uint8
+	}{
+		{"vEthernet (Default Switch)", "Hyper-V Virtual Ethernet Adapter", flagConnectorPresent},
+		{"vEthernet (External)", "Hyper-V Virtual Ethernet Adapter #2", flagHardwareInterface | flagConnectorPresent},
+		{"vEthernet (DockerNAT)", "Hyper-V Virtual Ethernet Adapter #3", flagConnectorPresent},
+		{"VMware Network Adapter VMnet8", "VMware Virtual Ethernet Adapter for VMnet8", flagHardwareInterface | flagConnectorPresent},
+		{"VirtualBox Host-Only Network", "VirtualBox Host-Only Ethernet Adapter", flagHardwareInterface | flagConnectorPresent},
+		{"Network Bridge", "MAC Bridge Miniport", flagHardwareInterface | flagConnectorPresent},
+		{"NIC Team", "Microsoft Network Adapter Multiplexor Driver", flagHardwareInterface | flagConnectorPresent},
+	}
+	for _, h := range hostSwitches {
+		row := makeTestIfRow(h.alias, h.desc, ifTypeEthernetCsmacd, h.flags)
+		if isCountableInterface(&row) {
+			t.Fatalf("host switch/bridge %q (%q) with flags=0x%02x should be excluded", h.alias, h.desc, h.flags)
+		}
+	}
+}
+
+func TestMonitorWithVPNAndPhysicalAdapter(t *testing.T) {
+	now := time.Unix(2000, 0)
+	step := 0
+
+	physical := makeTestIfRow("Wi-Fi", "Intel(R) Wi-Fi 6E AX211", ifTypeIEEE80211, flagHardwareInterface|flagConnectorPresent)
+	physical.InterfaceLuid = 100
+	vpn := makeTestIfRow("NordLynx", "NordLynx Tunnel", ifTypeEthernetCsmacd, flagConnectorPresent)
+	vpn.InterfaceLuid = 200
+	vpn.AccessType = netIfAccessPointToPoint
+
+	filterRows := func(rows []*mibIfRow2) []interfaceCounters {
+		out := make([]interfaceCounters, 0, len(rows))
+		for _, r := range rows {
+			if isCountableInterface(r) {
+				out = append(out, interfaceCounters{
+					luid:      r.InterfaceLuid,
+					inOctets:  r.InOctets,
+					outOctets: r.OutOctets,
+				})
+			}
+		}
+		return out
+	}
+
+	m := newMonitorWithDeps(func() ([]interfaceCounters, error) {
+		step++
+		switch step {
+		case 1:
+			physical.InOctets, physical.OutOctets = 10_000_000, 1_000_000
+			vpn.InOctets, vpn.OutOctets = 9_500_000, 900_000
+			return filterRows([]*mibIfRow2{&physical, &vpn}), nil
+		case 2:
+			// Both physical NIC and VPN advance by ~10 MB/s down, 2 MB/s up: must count once.
+			physical.InOctets, physical.OutOctets = 20_000_000, 3_000_000
+			vpn.InOctets, vpn.OutOctets = 19_500_000, 2_900_000
+			return filterRows([]*mibIfRow2{&physical, &vpn}), nil
+		default:
+			// VPN disconnects mid-stream; physical NIC continues at 5 MB/s down, 1 MB/s up.
+			physical.InOctets, physical.OutOctets = 25_000_000, 4_000_000
+			return filterRows([]*mibIfRow2{&physical}), nil
+		}
+	}, func() time.Time { return now })
+
+	if _, err := m.Sample(); err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(1 * time.Second)
+	s2, err := m.Sample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.ActiveInterfaces != 1 || s2.DownloadBytesPerSec != 10_000_000 || s2.UploadBytesPerSec != 2_000_000 {
+		t.Fatalf("expected 1x speed without VPN double-counting, got %+v", s2)
+	}
+
+	now = now.Add(1 * time.Second)
+	s3, err := m.Sample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s3.ActiveInterfaces != 1 || s3.DownloadBytesPerSec != 5_000_000 || s3.UploadBytesPerSec != 1_000_000 {
+		t.Fatalf("expected clean transition when VPN disconnects, got %+v", s3)
 	}
 }
