@@ -52,6 +52,7 @@ const (
 	wmWindowPosChanged      = 0x0047
 	wmNotify                = 0x004E
 	wmKeyDown               = 0x0100
+	wmChar                  = 0x0102
 	wmTimer                 = 0x0113
 	wmMouseMove             = 0x0200
 	wmLButtonDown           = 0x0201
@@ -60,6 +61,7 @@ const (
 	wmRButtonDown           = 0x0204
 	wmRButtonUp             = 0x0205
 	wmMButtonDown           = 0x0207
+	wmMouseWheel            = 0x020A
 	wmCaptureChanged        = 0x0215
 	wmPowerBroadcast        = 0x0218
 	wmMouseLeave            = 0x02A3
@@ -93,6 +95,7 @@ const (
 
 	waInactive = 0
 
+	vkBack   = 0x08
 	vkReturn = 0x0D
 	vkEscape = 0x1B
 	vkSpace  = 0x20
@@ -100,6 +103,10 @@ const (
 	vkUp     = 0x26
 	vkRight  = 0x27
 	vkDown   = 0x28
+
+	defaultCharset   = 1
+	symbolCharset    = 2
+	trueTypeFontType = 0x0004
 
 	maNoActivate = 3
 
@@ -328,6 +335,7 @@ var (
 	procBitBlt              = modGdi32.NewProc("BitBlt")
 	procCreateRectRgn       = modGdi32.NewProc("CreateRectRgn")
 	procRectInRegion        = modGdi32.NewProc("RectInRegion")
+	procEnumFontFamiliesExW = modGdi32.NewProc("EnumFontFamiliesExW")
 
 	procShellNotifyIconW             = modShell32.NewProc("Shell_NotifyIconW")
 	procSHAppBarMessage              = modShell32.NewProc("SHAppBarMessage")
@@ -562,6 +570,13 @@ type logFontW struct {
 	LfQuality        byte
 	LfPitchAndFamily byte
 	LfFaceName       [lfFaceSize]uint16
+}
+
+type enumLogFontExW struct {
+	ElfLogFont  logFontW
+	ElfFullName [64]uint16
+	ElfStyle    [32]uint16
+	ElfScript   [32]uint16
 }
 
 // EnableDPIAwareness configures Per-Monitor V2 DPI scaling for crisp rendering across monitors.

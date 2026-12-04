@@ -69,7 +69,8 @@ func TestLoadFromLegacyConfigDefaultsNewFields(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if cfg.DisplayMode != ModeDownload || cfg.SpeedUnit != UnitBytes || cfg.LabelStyle != LabelArrows || cfg.Layout != LayoutStackedUp || cfg.Theme != ThemeSystem || !cfg.StartWithWindows ||
-		cfg.WidgetPosition != PositionNearTray || cfg.PositionOffsetX != 0 || cfg.FontFamily != "" || cfg.FontWeight != WeightBold || cfg.FontSize != 0 || cfg.WidgetPadding != PaddingNormal || cfg.WidgetStyle != StyleSeamless {
+		cfg.WidgetPosition != PositionNearTray || cfg.PositionOffsetX != 0 || cfg.FontFamily != "" || cfg.FontWeight != WeightBold || cfg.FontSize != 0 || cfg.WidgetPadding != PaddingNormal || cfg.WidgetStyle != StyleSeamless ||
+		cfg.WidgetOpacity != DefaultWidgetOpacity || cfg.WidgetColor != ColorAuto {
 		t.Fatalf("unexpected config %+v", cfg)
 	}
 }
@@ -91,6 +92,8 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 		FontSize:         13,
 		WidgetPadding:    PaddingTight,
 		WidgetStyle:      StyleSoft,
+		WidgetOpacity:    75,
+		WidgetColor:      ColorBrand,
 	}
 	if err := SaveTo(path, want); err != nil {
 		t.Fatal(err)
@@ -112,12 +115,18 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 		FontSize:        99,
 		WidgetPadding:   WidgetPadding("huge"),
 		WidgetStyle:     WidgetStyle("neon"),
+		WidgetOpacity:   5,
+		WidgetColor:     WidgetColor("rainbow"),
 	}
 	norm := Normalize(unbounded)
 	if norm.WidgetPosition != PositionNearTray || norm.PositionOffsetX != MaxPositionOffsetX ||
 		norm.FontFamily != "" || norm.FontWeight != WeightBold || norm.FontSize != MaxFontSize ||
-		norm.WidgetPadding != PaddingNormal || norm.WidgetStyle != StyleSeamless {
+		norm.WidgetPadding != PaddingNormal || norm.WidgetStyle != StyleSeamless ||
+		norm.WidgetOpacity != MinWidgetOpacity || norm.WidgetColor != ColorAuto {
 		t.Fatalf("unexpected normalized config: %+v", norm)
+	}
+	if NormalizeWidgetOpacity(0) != DefaultWidgetOpacity || NormalizeWidgetOpacity(180) != MaxWidgetOpacity {
+		t.Fatalf("NormalizeWidgetOpacity bounds failed")
 	}
 	if NormalizeFontSize(4) != MinFontSize || NormalizeFontSize(-3) != 0 {
 		t.Fatalf("NormalizeFontSize failed bounds")

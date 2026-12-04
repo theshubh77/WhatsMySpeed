@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -489,18 +490,7 @@ func TestSettingsWindowSceneAndHitTest(t *testing.T) {
 			if isLight {
 				name = "light.png"
 			}
-			pix := unsafe.Slice((*byte)(sw.pBits), int(sw.dibW)*int(sw.dibH)*4)
-			img := image.NewNRGBA(image.Rect(0, 0, int(sw.dibW), int(sw.dibH)))
-			for i := 0; i < len(pix); i += 4 {
-				img.Pix[i+0] = pix[i+2]
-				img.Pix[i+1] = pix[i+1]
-				img.Pix[i+2] = pix[i+0]
-				img.Pix[i+3] = 255
-			}
-			if f, err := os.Create(filepath.Join(outDir, name)); err == nil {
-				_ = png.Encode(f, img)
-				_ = f.Close()
-			}
+			saveSettingsPreviewPNG(sw, filepath.Join(outDir, name))
 		}
 
 		if len(sw.controls) < 19 {
@@ -2275,13 +2265,14 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	sw.ensureDrawResources(96, false)
 	defer sw.releaseDrawResources()
 
-	renderCustomize := func() {
+	renderCustomize := func(isLight bool) {
+		sw.ensureDrawResources(96, isLight)
 		var gfx uintptr
 		st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
 		if st != 0 || gfx == 0 {
 			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
 		}
-		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, false)
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
 		_, _, _ = procGdipDeleteGraphics.Call(gfx)
 	}
 
@@ -2290,15 +2281,19 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	if sw.activeTab != tabCustomize {
 		t.Fatalf("expected activeTab=tabCustomize, got %d", sw.activeTab)
 	}
-	renderCustomize()
+	renderCustomize(false)
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_dark.png"))
+	}
 
 	wantCustomActions := []controlAction{
 		actTabGeneral, actTabCustomize, actLockPosition, actResetCustom,
-		actPosTray, actPosLeft, actPosCustom, actOffsetMinus, actOffsetReset, actOffsetPlus,
-		actFontPrev, actFontNext, actFontSizeMinus, actFontSizeReset, actFontSizePlus,
-		actWeightRegular, actWeightMedium, actWeightBold,
-		actPadTight, actPadNormal, actPadWide,
+		actFontDropdown, actWeightRegular, actWeightMedium, actWeightBold,
+		actSliderFontSize, actFontSizeReset, actSliderOpacity,
 		actStyleSeamless, actStyleSoft, actStylePill,
+		actPadTight, actPadNormal, actPadWide,
+		actColorAuto, actColorBrand, actColorCyan, actColorLime, actColorAmber, actColorRose,
+		actPosTray, actPosLeft, actPosCustom, actOffsetMinus, actOffsetReset, actOffsetPlus,
 	}
 	found := make(map[controlAction]bool, len(wantCustomActions))
 	for _, c := range sw.controls {
@@ -2318,27 +2313,90 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 		}
 	}
 
-	// Exercise customization actions and verify persistence to config.json.
+	// Verify slider interaction maps X coordinates smoothly for Size and Opacity.
+	var sizeBounds, opBounds rect
+	for _, c := range sw.controls {
+		if c.action == actSliderFontSize {
+			sizeBounds = c.bounds
+		} else if c.action == actSliderOpacity {
+			opBounds = c.bounds
+		}
+	}
+	sw.applySliderAtX(actSliderFontSize, sizeBounds, sizeBounds.Right-10, false)
+	if app.cfg.FontSize < 18 {
+		t.Fatalf("expected right-side size slider scrub to select >=18px, got %d", app.cfg.FontSize)
+	}
+	sw.applySliderAtX(actSliderFontSize, sizeBounds, sizeBounds.Left+scaleDPIInt(9, 96), true)
+	if app.cfg.FontSize != config.MinFontSize {
+		t.Fatalf("expected left edge of size slider to set MinFontSize=%d, got %d", config.MinFontSize, app.cfg.FontSize)
+	}
+	sw.applySliderAtX(actSliderOpacity, opBounds, (opBounds.Left+opBounds.Right)/2, true)
+	if app.cfg.WidgetOpacity < 55 || app.cfg.WidgetOpacity > 65 {
+		t.Fatalf("expected midpoint of opacity slider [20..100] near 60%%, got %d%%", app.cfg.WidgetOpacity)
+	}
+
+	// Verify installed font dropdown popover opens, filters, hit-tests rows, and commits selected font.
+	sw.handleAction(actFontDropdown)
+	if !sw.fontPickerOpen {
+		t.Fatal("expected actFontDropdown to open installed font picker")
+	}
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		renderCustomize(false)
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_fonts_open.png"))
+	}
+	sw.fontSearch = "consolas"
+	renderCustomize(false)
+	var pickedOption *uiControl
+	var hasBackdrop bool
+	for i := range sw.controls {
+		c := &sw.controls[i]
+		if c.action == actFontOption {
+			pickedOption = c
+		} else if c.action == actFontDropdownDismiss {
+			hasBackdrop = true
+		}
+	}
+	if !hasBackdrop || pickedOption == nil {
+		t.Fatalf("expected font picker backdrop and filtered option (backdrop=%v, option=%v)", hasBackdrop, pickedOption != nil)
+	}
+	sw.handleControlAction(pickedOption)
+	if sw.fontPickerOpen || !strings.EqualFold(app.cfg.FontFamily, pickedOption.dataStr) {
+		t.Fatalf("expected selecting font option to close picker and apply %q, got open=%v font=%q", pickedOption.dataStr, sw.fontPickerOpen, app.cfg.FontFamily)
+	}
+
+	// Verify backdrop dismiss closes an open picker safely.
+	sw.handleAction(actFontDropdown)
+	sw.handleAction(actFontDropdownDismiss)
+	if sw.fontPickerOpen {
+		t.Fatal("expected actFontDropdownDismiss to close font picker")
+	}
+
+	// Exercise remaining customization actions and verify persistence to config.json.
 	for _, a := range []controlAction{
 		actPosLeft,
 		actOffsetPlus,
 		actOffsetPlus,
 		actLockPosition,
-		actFontNext,
-		actFontSizeMinus,
+		actFontSizeReset,
 		actWeightRegular,
 		actPadTight,
 		actStylePill,
+		actColorBrand,
 	} {
 		sw.handleAction(a)
+	}
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		renderCustomize(true)
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_light.png"))
 	}
 	loaded, err := config.LoadFrom(cfgPath)
 	if err != nil {
 		t.Fatalf("LoadFrom failed: %v", err)
 	}
 	if loaded != app.cfg || loaded.WidgetPosition != config.PositionLeft || loaded.PositionOffsetX != 16 ||
-		!loaded.LockPosition || loaded.FontWeight != config.WeightRegular || loaded.FontSize != 13 ||
-		loaded.WidgetPadding != config.PaddingTight || loaded.WidgetStyle != config.StylePill {
+		!loaded.LockPosition || loaded.FontWeight != config.WeightRegular || loaded.FontSize != 0 ||
+		loaded.WidgetPadding != config.PaddingTight || loaded.WidgetStyle != config.StylePill ||
+		loaded.WidgetColor != config.ColorBrand {
 		t.Fatalf("unexpected persisted customize config: %+v", loaded)
 	}
 
@@ -2360,5 +2418,89 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	sw.handleAction(actResetCustom)
 	if app.cfg != config.Default() {
 		t.Fatalf("expected actResetCustom to restore defaults, got %+v", app.cfg)
+	}
+}
+
+func TestEnumInstalledOverlayFontFamiliesAndFilter(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	families := AvailableOverlayFontFamilies()
+	if len(families) < 5 || families[0] != "Auto" {
+		t.Fatalf("expected Auto plus system installed fonts, got %v", families)
+	}
+	for i := 1; i < len(families); i++ {
+		if strings.HasPrefix(families[i], "@") {
+			t.Fatalf("vertical font %q should be excluded", families[i])
+		}
+		if i > 1 && strings.ToLower(families[i]) < strings.ToLower(families[i-1]) {
+			t.Fatalf("expected alphabetical font sorting: %q before %q", families[i-1], families[i])
+		}
+	}
+
+	filtered := FilterFontFamilies(families, "segoe")
+	if len(filtered) == 0 {
+		t.Fatalf("expected FilterFontFamilies('segoe') to find Windows Segoe fonts")
+	}
+	for _, f := range filtered {
+		if !strings.Contains(strings.ToLower(f), "segoe") {
+			t.Fatalf("unexpected non-matching font %q in filtered list", f)
+		}
+	}
+	autoMatch := FilterFontFamilies(families, "system")
+	if len(autoMatch) == 0 || autoMatch[0] != "Auto" {
+		t.Fatalf("expected 'system' query to match Auto, got %v", autoMatch)
+	}
+
+	ordered := OrderedFontPickerChoices(families, "")
+	if len(ordered) != len(families) || ordered[0] != "Auto" {
+		t.Fatalf("expected OrderedFontPickerChoices to preserve all %d unique families with Auto first, got len=%d", len(families), len(ordered))
+	}
+	if len(ordered) > 2 && !strings.Contains(strings.ToLower(ordered[1]), "segoe") {
+		t.Fatalf("expected Windows Segoe UI family prioritized near top of picker, got %q", ordered[1])
+	}
+}
+
+func saveSettingsPreviewPNG(sw *SettingsWindow, path string) {
+	if sw == nil || sw.pBits == nil || sw.dibW <= 0 || sw.dibH <= 0 {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	pix := unsafe.Slice((*byte)(sw.pBits), int(sw.dibW)*int(sw.dibH)*4)
+	img := image.NewNRGBA(image.Rect(0, 0, int(sw.dibW), int(sw.dibH)))
+	for i := 0; i < len(pix); i += 4 {
+		img.Pix[i+0] = pix[i+2]
+		img.Pix[i+1] = pix[i+1]
+		img.Pix[i+2] = pix[i+0]
+		img.Pix[i+3] = 255
+	}
+	if f, err := os.Create(path); err == nil {
+		_ = png.Encode(f, img)
+		_ = f.Close()
+	}
+}
+
+func TestWidgetOpacityAndColorAppearance(t *testing.T) {
+	darkBase := ColorsForTheme(false)
+	brand := ApplyWidgetAppearanceColors(darkBase, config.StyleSeamless, config.ColorBrand, 100, false)
+	if brand.TextARGB != darkBase.TextARGB || brand.DownARGB == darkBase.IconARGB || brand.UpARGB == darkBase.IconARGB {
+		t.Fatalf("expected ColorBrand to preserve crisp text and differentiate up/down accents: %+v", brand)
+	}
+
+	halfOpacity := ApplyWidgetAppearanceColors(darkBase, config.StylePill, config.ColorCyan, 50, false)
+	alpha := (halfOpacity.TextARGB >> 24) & 0xFF
+	if alpha < 120 || alpha > 135 {
+		t.Fatalf("expected ~50%% alpha (~128) at opacity 50, got %d", alpha)
+	}
+	if halfOpacity.TrayIconARGB != darkBase.TrayIconARGB {
+		t.Fatalf("expected tray icon alpha to stay crisp when widget opacity is 50%%")
+	}
+
+	hcColors := ApplyWidgetAppearanceColors(darkBase, config.StyleSoft, config.ColorRose, 60, true)
+	if (hcColors.TextARGB & 0x00FFFFFF) != (darkBase.TextARGB & 0x00FFFFFF) {
+		t.Fatalf("expected High Contrast mode to override ColorRose tint: got 0x%08X", hcColors.TextARGB)
 	}
 }

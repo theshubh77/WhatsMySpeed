@@ -99,12 +99,27 @@ const (
 	StylePill     WidgetStyle = "pill"     // Subtle frosted pill backdrop at rest
 )
 
+// WidgetColor controls the foreground tint/accent palette of the taskbar widget.
+type WidgetColor string
+
 const (
-	MinPositionOffsetX = -4000
-	MaxPositionOffsetX = 8000
-	MinFontSize        = 9
-	MaxFontSize        = 22
-	MaxFontFamilyLen   = 31
+	ColorAuto  WidgetColor = "auto"  // OS-matched white/dark taskbar glyphs
+	ColorBrand WidgetColor = "brand" // Cyan download + Lime upload accents
+	ColorCyan  WidgetColor = "cyan"  // High-contrast Cyan tint
+	ColorLime  WidgetColor = "lime"  // High-contrast Lime tint
+	ColorAmber WidgetColor = "amber" // Warm Amber tint
+	ColorRose  WidgetColor = "rose"  // Coral Rose tint
+)
+
+const (
+	MinPositionOffsetX   = -4000
+	MaxPositionOffsetX   = 8000
+	MinFontSize          = 9
+	MaxFontSize          = 22
+	MaxFontFamilyLen     = 31
+	MinWidgetOpacity     = 20
+	MaxWidgetOpacity     = 100
+	DefaultWidgetOpacity = 100
 )
 
 // Config holds persisted user preferences.
@@ -123,6 +138,8 @@ type Config struct {
 	FontSize         int            `json:"font_size"`
 	WidgetPadding    WidgetPadding  `json:"widget_padding"`
 	WidgetStyle      WidgetStyle    `json:"widget_style"`
+	WidgetOpacity    int            `json:"widget_opacity"`
+	WidgetColor      WidgetColor    `json:"widget_color"`
 }
 
 // Default returns the default configuration.
@@ -141,6 +158,8 @@ func Default() Config {
 		FontSize:         0,
 		WidgetPadding:    PaddingNormal,
 		WidgetStyle:      StyleSeamless,
+		WidgetOpacity:    DefaultWidgetOpacity,
+		WidgetColor:      ColorAuto,
 	}
 }
 
@@ -234,6 +253,30 @@ func ValidWidgetStyle(s WidgetStyle) bool {
 	}
 }
 
+// ValidWidgetColor reports whether c is one of the supported widget tint modes.
+func ValidWidgetColor(c WidgetColor) bool {
+	switch c {
+	case ColorAuto, ColorBrand, ColorCyan, ColorLime, ColorAmber, ColorRose:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeWidgetOpacity bounds widget opacity percentage to [20, 100], defaulting non-positive values to 100.
+func NormalizeWidgetOpacity(opacity int) int {
+	if opacity <= 0 {
+		return DefaultWidgetOpacity
+	}
+	if opacity < MinWidgetOpacity {
+		return MinWidgetOpacity
+	}
+	if opacity > MaxWidgetOpacity {
+		return MaxWidgetOpacity
+	}
+	return opacity
+}
+
 // ClampPositionOffsetX bounds a logical horizontal taskbar offset to [-4000, 8000].
 func ClampPositionOffsetX(offset int) int {
 	if offset < MinPositionOffsetX {
@@ -303,6 +346,10 @@ func Normalize(cfg Config) Config {
 	}
 	if !ValidWidgetStyle(cfg.WidgetStyle) {
 		cfg.WidgetStyle = StyleSeamless
+	}
+	cfg.WidgetOpacity = NormalizeWidgetOpacity(cfg.WidgetOpacity)
+	if !ValidWidgetColor(cfg.WidgetColor) {
+		cfg.WidgetColor = ColorAuto
 	}
 	return cfg
 }

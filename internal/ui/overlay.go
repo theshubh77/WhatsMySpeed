@@ -54,6 +54,7 @@ type layoutMetrics struct {
 type App struct {
 	cfgPath     string
 	cfg         config.Config
+	dirtyConfig bool
 	monitor     *network.Monitor
 	openOnStart bool
 
@@ -124,6 +125,8 @@ type App struct {
 	fmtNear         uintptr
 	fmtCenter       uintptr
 	textBrush       uintptr
+	downBrush       uintptr
+	upBrush         uintptr
 	hoverBrush      uintptr
 	pillBrush       uintptr
 	pillBorderBrush uintptr
@@ -682,7 +685,7 @@ func (a *App) resolvedFontSpec() (string, int32) {
 func (a *App) resolvedOverlayColors() ThemeColors {
 	base := DetectTaskbarColors()
 	hc, _, _ := DetectHighContrast()
-	return ApplyWidgetStyleColors(base, a.cfg.WidgetStyle, hc)
+	return ApplyWidgetAppearanceColors(base, a.cfg.WidgetStyle, a.cfg.WidgetColor, a.cfg.WidgetOpacity, hc)
 }
 
 func (a *App) refreshEnvironment(forceTrayReadd bool) {
@@ -731,7 +734,7 @@ func (a *App) refreshEnvironment(forceTrayReadd bool) {
 
 func (a *App) rebuildDrawingResources(dpi uint32, isLight bool, taskbarWidth, taskbarHeight int32) {
 	hc, _, _ := DetectHighContrast()
-	colors := ApplyWidgetStyleColors(ColorsForTheme(isLight), a.cfg.WidgetStyle, hc)
+	colors := ApplyWidgetAppearanceColors(ColorsForTheme(isLight), a.cfg.WidgetStyle, a.cfg.WidgetColor, a.cfg.WidgetOpacity, hc)
 	a.rebuildDrawingResourcesWithColors(dpi, colors, taskbarWidth, taskbarHeight)
 }
 
@@ -764,6 +767,8 @@ func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, 
 	a.fmtNear, _ = gpCreateStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
 	a.fmtCenter, _ = gpCreateStringFormat(gpStringAlignmentCenter, gpStringAlignmentCenter)
 	a.textBrush, _ = gpCreateSolidBrush(colors.TextARGB)
+	a.downBrush, _ = gpCreateSolidBrush(colors.DownARGB)
+	a.upBrush, _ = gpCreateSolidBrush(colors.UpARGB)
 	a.hoverBrush, _ = gpCreateSolidBrush(colors.HoverFillARGB)
 	if a.cfg.WidgetStyle == config.StylePill {
 		a.pillBrush, _ = gpCreateSolidBrush(scaleARGBAlpha(colors.HoverFillARGB, 0.72))
@@ -774,13 +779,13 @@ func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, 
 		assets.IconArrowUpBold,
 		a.metrics.iconSize,
 		a.metrics.iconSize,
-		colors.IconARGB,
+		colors.UpARGB,
 	)
 	a.downBitmap, a.downBuf, _ = RasterizeSVGToBitmap(
 		assets.IconArrowDownBold,
 		a.metrics.iconSize,
 		a.metrics.iconSize,
-		colors.IconARGB,
+		colors.DownARGB,
 	)
 
 	a.ensureDIB(a.metrics.width, a.metrics.height)
@@ -1900,17 +1905,26 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 				uintptr(a.metrics.iconSize),
 			)
 		}
-	} else if a.textBrush != 0 {
-		label := a.directionLabel(isUpload)
-		fmtHandle := a.fmtNear
-		if a.cfg.LabelStyle == config.LabelUD {
-			fmtHandle = a.fmtCenter
+	} else {
+		indBrush := a.downBrush
+		if isUpload {
+			indBrush = a.upBrush
 		}
-		if fmtHandle != 0 {
-			gpDrawString(gfx, a.gpFont, fmtHandle, a.textBrush, label, gpRectF{
-				X: float32(indX), Y: float32(rowY),
-				Width: float32(a.metrics.indicatorW), Height: float32(a.metrics.rowHeight),
-			})
+		if indBrush == 0 {
+			indBrush = a.textBrush
+		}
+		if indBrush != 0 {
+			label := a.directionLabel(isUpload)
+			fmtHandle := a.fmtNear
+			if a.cfg.LabelStyle == config.LabelUD {
+				fmtHandle = a.fmtCenter
+			}
+			if fmtHandle != 0 {
+				gpDrawString(gfx, a.gpFont, fmtHandle, indBrush, label, gpRectF{
+					X: float32(indX), Y: float32(rowY),
+					Width: float32(a.metrics.indicatorW), Height: float32(a.metrics.rowHeight),
+				})
+			}
 		}
 	}
 
@@ -2051,6 +2065,15 @@ func (a *App) openContextMenu() {
 
 // ApplyConfig persists updated user preferences and refreshes the taskbar overlay, tray tooltip, and settings UI.
 func (a *App) ApplyConfig(next config.Config) {
+	a.applyConfig(next, true)
+}
+
+// ApplyConfigPreview applies visual preferences live (e.g., while scrubbing sliders) without writing disk on every frame.
+func (a *App) ApplyConfigPreview(next config.Config) {
+	a.applyConfig(next, false)
+}
+
+func (a *App) applyConfig(next config.Config, save bool) {
 	if !config.ValidDisplayMode(next.DisplayMode) {
 		next.DisplayMode = a.cfg.DisplayMode
 	}
@@ -2078,11 +2101,23 @@ func (a *App) ApplyConfig(next config.Config) {
 	if !config.ValidWidgetStyle(next.WidgetStyle) {
 		next.WidgetStyle = a.cfg.WidgetStyle
 	}
+	if !config.ValidWidgetColor(next.WidgetColor) {
+		next.WidgetColor = a.cfg.WidgetColor
+	}
 	next.PositionOffsetX = config.ClampPositionOffsetX(next.PositionOffsetX)
 	next.FontSize = config.NormalizeFontSize(next.FontSize)
 	next.FontFamily = config.NormalizeFontFamily(next.FontFamily)
+	next.WidgetOpacity = config.NormalizeWidgetOpacity(next.WidgetOpacity)
 	next = config.Normalize(next)
 	if next == a.cfg {
+		if save && a.dirtyConfig {
+			if a.cfgPath != "" {
+				_ = config.SaveTo(a.cfgPath, a.cfg)
+			} else {
+				_ = config.Save(a.cfg)
+			}
+			a.dirtyConfig = false
+		}
 		return
 	}
 
@@ -2101,10 +2136,15 @@ func (a *App) ApplyConfig(next config.Config) {
 
 	wasHidden := a.cfg.DisplayMode == config.ModeHide
 	a.cfg = next
-	if a.cfgPath != "" {
-		_ = config.SaveTo(a.cfgPath, a.cfg)
+	if save {
+		if a.cfgPath != "" {
+			_ = config.SaveTo(a.cfgPath, a.cfg)
+		} else {
+			_ = config.Save(a.cfg)
+		}
+		a.dirtyConfig = false
 	} else {
-		_ = config.Save(a.cfg)
+		a.dirtyConfig = true
 	}
 
 	if wasHidden && a.cfg.DisplayMode != config.ModeHide {
@@ -2126,7 +2166,7 @@ func (a *App) ApplyConfig(next config.Config) {
 	colors := a.resolvedOverlayColors()
 	if colors.TextARGB == 0 {
 		hc, _, _ := DetectHighContrast()
-		colors = ApplyWidgetStyleColors(ColorsForTheme(a.isLightTheme), a.cfg.WidgetStyle, hc)
+		colors = ApplyWidgetAppearanceColors(ColorsForTheme(a.isLightTheme), a.cfg.WidgetStyle, a.cfg.WidgetColor, a.cfg.WidgetOpacity, hc)
 	}
 	a.rebuildDrawingResourcesWithColors(a.currentDPI, colors, a.lastTaskbarWidth, a.lastTaskbarHeight)
 	a.hasPos = false
@@ -2210,6 +2250,14 @@ func (a *App) releaseRenderResources() {
 	if a.textBrush != 0 {
 		_, _, _ = procGdipDeleteBrush.Call(a.textBrush)
 		a.textBrush = 0
+	}
+	if a.downBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.downBrush)
+		a.downBrush = 0
+	}
+	if a.upBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.upBrush)
+		a.upBrush = 0
 	}
 	if a.hoverBrush != 0 {
 		_, _, _ = procGdipDeleteBrush.Call(a.hoverBrush)
