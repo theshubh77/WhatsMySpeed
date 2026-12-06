@@ -115,6 +115,7 @@ const (
 	actStylePill
 	actColorTargetBoth
 	actColorTargetIcon
+	actColorTargetValue
 	actDownloadColorOption
 	actDownloadColorPicker
 	actUploadColorOption
@@ -1452,6 +1453,8 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		cfg.ColorTarget = config.ColorTargetBoth
 	case actColorTargetIcon:
 		cfg.ColorTarget = config.ColorTargetIcon
+	case actColorTargetValue:
+		cfg.ColorTarget = config.ColorTargetValue
 	case actDownloadColorPicker:
 		initARGB := resolveInitialColorARGB(cfg.DownloadColor, false, w.previewSurfaceIsLight(w.isWindowLightTheme()))
 		if hex, ok := pickCustomColorDialog(w.hwnd, initARGB); ok {

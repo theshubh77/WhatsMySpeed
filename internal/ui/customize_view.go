@@ -881,7 +881,7 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 	if isAutoLblGap {
 		effLblGap = 5
 	}
-	drawSliderRow(y, "Icon Gap", actSliderLabelGap, actLabelGapReset, 0, config.MaxLabelGap, effLblGap, isAutoLblGap, labelGapDisabled, formatSpacingLabel(cfg.LabelGap))
+	drawSliderRow(y, "Label Gap", actSliderLabelGap, actLabelGapReset, 0, config.MaxLabelGap, effLblGap, isAutoLblGap, labelGapDisabled, formatSpacingLabel(cfg.LabelGap))
 
 	curY += c3H + s(12)
 
@@ -893,9 +893,11 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 	})
 	y = curY + s(32)
 
-	drawEqualPillsRow(y, "Apply To", false, []uiControl{
-		{action: actColorTargetBoth, label: "Icon & Value", selected: cfg.ColorTarget != config.ColorTargetIcon},
-		{action: actColorTargetIcon, label: "Icon Only", selected: cfg.ColorTarget == config.ColorTargetIcon},
+	applyToDisabled := cfg.DisplayMode == config.ModeHide
+	drawEqualPillsRow(y, "Apply To", applyToDisabled, []uiControl{
+		{action: actColorTargetIcon, label: "Icons / Labels", selected: cfg.ColorTarget == config.ColorTargetIcon},
+		{action: actColorTargetValue, label: "Value", selected: cfg.ColorTarget == config.ColorTargetValue},
+		{action: actColorTargetBoth, label: "Both", selected: cfg.ColorTarget != config.ColorTargetIcon && cfg.ColorTarget != config.ColorTargetValue},
 	})
 
 	drawStreamColorRow := func(rowY int32, title string, curHex string, optAct, pickAct controlAction, disabled bool) {

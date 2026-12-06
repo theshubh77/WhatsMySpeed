@@ -124,12 +124,13 @@ const (
 	ArrowCircle      ArrowStyle = "circle"       // Phosphor filled circular arrows
 )
 
-// ColorTarget controls whether custom Download/Upload colors apply to both icon+value or icons only.
+// ColorTarget controls whether custom Download/Upload colors apply to labels/icons, speed values, or both.
 type ColorTarget string
 
 const (
-	ColorTargetBoth ColorTarget = "both" // Colorize both direction indicator and speed text
-	ColorTargetIcon ColorTarget = "icon" // Colorize direction icon/label only
+	ColorTargetBoth  ColorTarget = "both"  // Colorize both direction label/icon and speed text
+	ColorTargetIcon  ColorTarget = "icon"  // Colorize direction label/icon only (Arrows, U/D, Up/Down)
+	ColorTargetValue ColorTarget = "value" // Colorize speed value text only
 )
 
 const (
@@ -314,7 +315,7 @@ func ValidArrowStyle(s ArrowStyle) bool {
 // ValidColorTarget reports whether t is a valid custom color application scope.
 func ValidColorTarget(t ColorTarget) bool {
 	switch t {
-	case ColorTargetBoth, ColorTargetIcon:
+	case ColorTargetBoth, ColorTargetIcon, ColorTargetValue:
 		return true
 	default:
 		return false

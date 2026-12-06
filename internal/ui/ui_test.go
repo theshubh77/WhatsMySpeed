@@ -2536,7 +2536,7 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	assertControlsHitTest([]controlAction{
 		actSliderItemSpacing, actItemSpacingReset,
 		actSliderLabelGap, actLabelGapReset,
-		actColorTargetBoth, actColorTargetIcon,
+		actColorTargetIcon, actColorTargetValue, actColorTargetBoth,
 		actDownloadColorOption, actDownloadColorPicker,
 		actUploadColorOption, actUploadColorPicker,
 		actAutoStart, actGitHub, actSponsor, actLinkedIn,
@@ -2601,7 +2601,7 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 		actWeightRegular,
 		actFontItalic,
 		actPillToggle,
-		actColorTargetIcon,
+		actColorTargetValue,
 	} {
 		sw.handleAction(a)
 	}
@@ -2615,10 +2615,19 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 		t.Fatalf("LoadFrom failed: %v", err)
 	}
 	if loaded != app.cfg || loaded.FontWeight != config.WeightRegular || !loaded.FontItalic ||
-		loaded.WidgetStyle != config.StylePill || loaded.ColorTarget != config.ColorTargetIcon ||
+		loaded.WidgetStyle != config.StylePill || loaded.ColorTarget != config.ColorTargetValue ||
 		loaded.DownloadColor != "#22D3EE" || loaded.UploadColor != "#FB7185" ||
 		loaded.ArrowStyle != config.ArrowCircle {
 		t.Fatalf("unexpected persisted customize config: %+v", loaded)
+	}
+
+	sw.handleAction(actColorTargetIcon)
+	if app.cfg.ColorTarget != config.ColorTargetIcon {
+		t.Fatalf("expected actColorTargetIcon to set ColorTargetIcon, got %q", app.cfg.ColorTarget)
+	}
+	sw.handleAction(actColorTargetBoth)
+	if app.cfg.ColorTarget != config.ColorTargetBoth {
+		t.Fatalf("expected actColorTargetBoth to set ColorTargetBoth, got %q", app.cfg.ColorTarget)
 	}
 
 	// Selecting Download-only disables the Upload/Download gap slider and Upload color row cleanly.
@@ -2775,5 +2784,11 @@ func TestWidgetOpacityAndColorAppearance(t *testing.T) {
 	if sepIcon.DownARGB != 0xFF60A5FA || sepIcon.UpARGB != 0xFFFB7185 ||
 		sepIcon.DownValueARGB != darkBase.TextARGB || sepIcon.UpValueARGB != darkBase.TextARGB {
 		t.Fatalf("expected ColorTargetIcon to keep value default and colorize icons only: %+v", sepIcon)
+	}
+
+	sepVal := ApplyWidgetAppearanceColorsEx(darkBase, config.StyleSeamless, config.ColorAuto, "#60A5FA", "#FB7185", config.ColorTargetValue, 100, false)
+	if sepVal.DownValueARGB != 0xFF60A5FA || sepVal.UpValueARGB != 0xFFFB7185 ||
+		sepVal.DownARGB != darkBase.IconARGB || sepVal.UpARGB != darkBase.IconARGB {
+		t.Fatalf("expected ColorTargetValue to keep labels/icons default and colorize values only: %+v", sepVal)
 	}
 }

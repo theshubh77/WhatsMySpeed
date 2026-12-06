@@ -285,14 +285,18 @@ func ApplyWidgetAppearanceColorsEx(
 			}
 		} else {
 			if hasDL {
-				base.DownARGB = dlARGB
-				if target != config.ColorTargetIcon {
+				if target == config.ColorTargetBoth || target == config.ColorTargetIcon {
+					base.DownARGB = dlARGB
+				}
+				if target == config.ColorTargetBoth || target == config.ColorTargetValue {
 					base.DownValueARGB = dlARGB
 				}
 			}
 			if hasUL {
-				base.UpARGB = ulARGB
-				if target != config.ColorTargetIcon {
+				if target == config.ColorTargetBoth || target == config.ColorTargetIcon {
+					base.UpARGB = ulARGB
+				}
+				if target == config.ColorTargetBoth || target == config.ColorTargetValue {
 					base.UpValueARGB = ulARGB
 				}
 			}

@@ -151,6 +151,13 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 	if ClampPositionOffsetX(-9999) != MinPositionOffsetX {
 		t.Fatalf("ClampPositionOffsetX min bound failed")
 	}
+	if !ValidColorTarget(ColorTargetBoth) || !ValidColorTarget(ColorTargetIcon) || !ValidColorTarget(ColorTargetValue) || ValidColorTarget("unknown") {
+		t.Fatalf("ValidColorTarget check failed")
+	}
+	valOnly := Normalize(Config{ColorTarget: ColorTargetValue})
+	if valOnly.ColorTarget != ColorTargetValue {
+		t.Fatalf("expected Normalize to preserve ColorTargetValue, got %q", valOnly.ColorTarget)
+	}
 }
 
 func TestLoadFromInvalidModeFallsBackToBoth(t *testing.T) {
