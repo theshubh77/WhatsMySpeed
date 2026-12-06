@@ -10,26 +10,33 @@ import (
 const (
 	trayIconID uint32 = 1
 
-	cmdOpenWindow   uint32 = 1000
-	cmdShowBoth     uint32 = 1001
-	cmdDownloadOnly uint32 = 1002
-	cmdUploadOnly   uint32 = 1003
-	cmdHideSpeed    uint32 = 1004
-	cmdUnitBytes    uint32 = 1005
-	cmdUnitBits     uint32 = 1006
-	cmdLabelArrows  uint32 = 1007
-	cmdLabelUD      uint32 = 1008
-	cmdLabelWords   uint32 = 1009
-	cmdLayoutStackU uint32 = 1010
-	cmdLayoutStackD uint32 = 1011
-	cmdLayoutInline uint32 = 1012
-	cmdLayoutComp   uint32 = 1013
-	cmdRunSpeedTest uint32 = 1014
-	cmdAutoStart    uint32 = 1015
-	cmdThemeSystem  uint32 = 1016
-	cmdThemeDark    uint32 = 1017
-	cmdThemeLight   uint32 = 1018
-	cmdExit         uint32 = 1019
+	cmdOpenWindow      uint32 = 1000
+	cmdShowBoth        uint32 = 1001
+	cmdDownloadOnly    uint32 = 1002
+	cmdUploadOnly      uint32 = 1003
+	cmdHideSpeed       uint32 = 1004
+	cmdUnitBytes       uint32 = 1005
+	cmdUnitBits        uint32 = 1006
+	cmdLabelArrows     uint32 = 1007
+	cmdLabelUD         uint32 = 1008
+	cmdLabelWords      uint32 = 1009
+	cmdLayoutStackU    uint32 = 1010
+	cmdLayoutStackD    uint32 = 1011
+	cmdLayoutInline    uint32 = 1012
+	cmdLayoutComp      uint32 = 1013
+	cmdRunSpeedTest    uint32 = 1014
+	cmdAutoStart       uint32 = 1015
+	cmdThemeSystem     uint32 = 1016
+	cmdThemeDark       uint32 = 1017
+	cmdThemeLight      uint32 = 1018
+	cmdExit            uint32 = 1019
+	cmdCustomizeWidget uint32 = 1020
+	cmdOpenPosition    uint32 = 1026
+	cmdPosTray         uint32 = 1021
+	cmdPosLeft         uint32 = 1022
+	cmdPosResetOffset  uint32 = 1023
+	cmdPosCustom       uint32 = 1024
+	cmdLockPosition    uint32 = 1025
 )
 
 // TrayManager owns the Shell_NotifyIconW icon and popup context menu.
@@ -151,6 +158,7 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 	return []menuItemSpec{
 		{id: cmdOpenWindow, text: "Open WhatsMySpeed", isDefault: true},
 		{id: cmdRunSpeedTest, text: "Run Speed Test..."},
+		{id: cmdCustomizeWidget, text: "Customize Widget..."},
 		{isSep: true},
 		{id: cmdShowBoth, text: "Show Both", isRadio: true, checked: cfg.DisplayMode == config.ModeBoth},
 		{id: cmdDownloadOnly, text: "Download Only", isRadio: true, checked: cfg.DisplayMode == config.ModeDownload},
@@ -172,6 +180,19 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 				{id: cmdLayoutStackD, text: "Stacked (Down / Up)", isRadio: true, checked: cfg.Layout == config.LayoutStackedDown},
 				{id: cmdLayoutInline, text: "Inline (Side by Side)", isRadio: true, checked: cfg.Layout == config.LayoutInline},
 				{id: cmdLayoutComp, text: "Compact", isRadio: true, checked: cfg.Layout == config.LayoutCompact},
+			},
+		},
+		{
+			text: "Position",
+			children: []menuItemSpec{
+				{id: cmdPosTray, text: "Near System Tray", isRadio: true, checked: cfg.WidgetPosition == config.PositionNearTray},
+				{id: cmdPosLeft, text: "Left Side of Taskbar", isRadio: true, checked: cfg.WidgetPosition == config.PositionLeft},
+				{id: cmdPosCustom, text: "Custom (Dragged)", isRadio: true, checked: cfg.WidgetPosition == config.PositionCustom},
+				{isSep: true},
+				{id: cmdLockPosition, text: "Lock Position (Disable Drag)", checked: cfg.LockPosition},
+				{id: cmdPosResetOffset, text: "Reset Position"},
+				{isSep: true},
+				{id: cmdOpenPosition, text: "Position Settings..."},
 			},
 		},
 		{

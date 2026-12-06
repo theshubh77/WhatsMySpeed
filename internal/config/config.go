@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -62,14 +63,112 @@ const (
 	ThemeLight  ThemeMode = "light"
 )
 
+// WidgetPosition controls where the speed overlay docks along the taskbar.
+type WidgetPosition string
+
+const (
+	PositionNearTray WidgetPosition = "tray"   // Auto-dock next to the system tray (avoiding third-party widgets)
+	PositionLeft     WidgetPosition = "left"   // Dock on the left edge of the taskbar
+	PositionCustom   WidgetPosition = "custom" // Free user-dragged position along the taskbar
+)
+
+// FontWeight controls the taskbar overlay font weight.
+type FontWeight string
+
+const (
+	WeightRegular FontWeight = "regular" // Matches Windows taskbar clock lighter weight (400)
+	WeightMedium  FontWeight = "medium"  // Semibold / Medium weight
+	WeightBold    FontWeight = "bold"    // Default high-visibility bold weight (700)
+)
+
+// WidgetPadding controls horizontal/vertical breathing room inside the taskbar widget.
+type WidgetPadding string
+
+const (
+	PaddingTight  WidgetPadding = "tight"
+	PaddingNormal WidgetPadding = "normal"
+	PaddingWide   WidgetPadding = "wide"
+)
+
+// WidgetStyle controls background blending and contrast of the taskbar widget.
+type WidgetStyle string
+
+const (
+	StyleSeamless WidgetStyle = "seamless" // Transparent background with full foreground contrast
+	StyleSoft     WidgetStyle = "soft"     // Softened contrast blending gently with taskbar glyphs
+	StylePill     WidgetStyle = "pill"     // Subtle frosted pill backdrop at rest
+)
+
+// WidgetColor controls legacy preset tint modes (migrated cleanly into DownloadColor/UploadColor).
+type WidgetColor string
+
+const (
+	ColorAuto  WidgetColor = "auto"  // OS-matched white/dark taskbar glyphs
+	ColorBrand WidgetColor = "brand" // Cyan download + Lime upload accents
+	ColorCyan  WidgetColor = "cyan"  // High-contrast Cyan tint
+	ColorLime  WidgetColor = "lime"  // High-contrast Lime tint
+	ColorAmber WidgetColor = "amber" // Warm Amber tint
+	ColorRose  WidgetColor = "rose"  // Coral Rose tint
+)
+
+// ArrowStyle controls which Phosphor directional icon pair renders when LabelStyle == LabelArrows.
+type ArrowStyle string
+
+const (
+	ArrowClassic  ArrowStyle = "classic"  // Phosphor bold line arrows
+	ArrowCaret    ArrowStyle = "caret"    // Phosphor bold chevrons
+	ArrowTriangle ArrowStyle = "triangle" // Phosphor filled solid triangles
+	ArrowFatFill  ArrowStyle = "fat_fill" // Phosphor solid bold arrows
+)
+
+// ColorTarget controls whether custom Download/Upload colors apply to labels/icons, speed values, or both.
+type ColorTarget string
+
+const (
+	ColorTargetBoth  ColorTarget = "both"  // Colorize both direction label/icon and speed text
+	ColorTargetIcon  ColorTarget = "icon"  // Colorize direction label/icon only (Arrows, U/D, Up/Down)
+	ColorTargetValue ColorTarget = "value" // Colorize speed value text only
+)
+
+const (
+	MinPositionOffsetX   = -4000
+	MaxPositionOffsetX   = 8000
+	MinFontSize          = 9
+	MaxFontSize          = 22
+	MaxFontFamilyLen     = 31
+	MinWidgetOpacity     = 20
+	MaxWidgetOpacity     = 100
+	DefaultWidgetOpacity = 100
+	AutoSpacing          = -1
+	MaxItemSpacing       = 24
+	MaxLabelGap          = 16
+)
+
 // Config holds persisted user preferences.
 type Config struct {
-	DisplayMode      DisplayMode   `json:"display_mode"`
-	SpeedUnit        SpeedUnit     `json:"speed_unit"`
-	LabelStyle       LabelStyle    `json:"label_style"`
-	Layout           OverlayLayout `json:"layout"`
-	Theme            ThemeMode     `json:"theme"`
-	StartWithWindows bool          `json:"start_with_windows"`
+	DisplayMode      DisplayMode    `json:"display_mode"`
+	SpeedUnit        SpeedUnit      `json:"speed_unit"`
+	LabelStyle       LabelStyle     `json:"label_style"`
+	ArrowStyle       ArrowStyle     `json:"arrow_style"`
+	Layout           OverlayLayout  `json:"layout"`
+	Theme            ThemeMode      `json:"theme"`
+	StartWithWindows bool           `json:"start_with_windows"`
+	WidgetPosition   WidgetPosition `json:"widget_position"`
+	PositionOffsetX  int            `json:"position_offset_x"`
+	LockPosition     bool           `json:"lock_position"`
+	FontFamily       string         `json:"font_family"`
+	FontWeight       FontWeight     `json:"font_weight"`
+	FontItalic       bool           `json:"font_italic"`
+	FontSize         int            `json:"font_size"`
+	WidgetPadding    WidgetPadding  `json:"widget_padding"`
+	ItemSpacing      int            `json:"item_spacing"`
+	LabelGap         int            `json:"label_gap"`
+	WidgetStyle      WidgetStyle    `json:"widget_style"`
+	WidgetOpacity    int            `json:"widget_opacity"`
+	WidgetColor      WidgetColor    `json:"widget_color"`
+	DownloadColor    string         `json:"download_color"`
+	UploadColor      string         `json:"upload_color"`
+	ColorTarget      ColorTarget    `json:"color_target"`
 }
 
 // Default returns the default configuration.
@@ -78,9 +177,25 @@ func Default() Config {
 		DisplayMode:      ModeBoth,
 		SpeedUnit:        UnitBytes,
 		LabelStyle:       LabelArrows,
+		ArrowStyle:       ArrowClassic,
 		Layout:           LayoutStackedUp,
 		Theme:            ThemeSystem,
 		StartWithWindows: true,
+		WidgetPosition:   PositionNearTray,
+		PositionOffsetX:  0,
+		FontFamily:       "",
+		FontWeight:       WeightBold,
+		FontItalic:       false,
+		FontSize:         0,
+		WidgetPadding:    PaddingNormal,
+		ItemSpacing:      AutoSpacing,
+		LabelGap:         AutoSpacing,
+		WidgetStyle:      StyleSeamless,
+		WidgetOpacity:    DefaultWidgetOpacity,
+		WidgetColor:      ColorAuto,
+		DownloadColor:    "auto",
+		UploadColor:      "auto",
+		ColorTarget:      ColorTargetBoth,
 	}
 }
 
@@ -134,7 +249,161 @@ func ValidThemeMode(theme ThemeMode) bool {
 	}
 }
 
-func normalizeConfig(cfg Config) Config {
+// ValidWidgetPosition reports whether pos is one of the supported taskbar placement anchors.
+func ValidWidgetPosition(pos WidgetPosition) bool {
+	switch pos {
+	case PositionNearTray, PositionLeft, PositionCustom:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidFontWeight reports whether w is one of the supported taskbar font weights.
+func ValidFontWeight(w FontWeight) bool {
+	switch w {
+	case WeightRegular, WeightMedium, WeightBold:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidWidgetPadding reports whether p is one of the supported padding presets.
+func ValidWidgetPadding(p WidgetPadding) bool {
+	switch p {
+	case PaddingTight, PaddingNormal, PaddingWide:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidWidgetStyle reports whether s is one of the supported appearance styles.
+func ValidWidgetStyle(s WidgetStyle) bool {
+	switch s {
+	case StyleSeamless, StyleSoft, StylePill:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidWidgetColor reports whether c is one of the supported widget tint modes.
+func ValidWidgetColor(c WidgetColor) bool {
+	switch c {
+	case ColorAuto, ColorBrand, ColorCyan, ColorLime, ColorAmber, ColorRose:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidArrowStyle reports whether s is one of the supported Phosphor arrow icon styles.
+func ValidArrowStyle(s ArrowStyle) bool {
+	switch s {
+	case ArrowClassic, ArrowCaret, ArrowTriangle, ArrowFatFill:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidColorTarget reports whether t is a valid custom color application scope.
+func ValidColorTarget(t ColorTarget) bool {
+	switch t {
+	case ColorTargetBoth, ColorTargetIcon, ColorTargetValue:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeSpacing bounds logical spacing values, treating negative numbers as Auto (-1).
+func NormalizeSpacing(val, maxVal int) int {
+	if val < 0 {
+		return AutoSpacing
+	}
+	if val > maxVal {
+		return maxVal
+	}
+	return val
+}
+
+// NormalizeColorValue normalizes a color string into "auto" or an uppercase "#RRGGBB" hex string.
+func NormalizeColorValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "auto") {
+		return "auto"
+	}
+	s = strings.TrimPrefix(s, "#")
+	if len(s) != 6 {
+		return "auto"
+	}
+	for i := 0; i < 6; i++ {
+		c := s[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return "auto"
+		}
+	}
+	return "#" + strings.ToUpper(s)
+}
+
+// NormalizeWidgetOpacity bounds widget opacity percentage to [20, 100], defaulting non-positive values to 100.
+func NormalizeWidgetOpacity(opacity int) int {
+	if opacity <= 0 {
+		return DefaultWidgetOpacity
+	}
+	if opacity < MinWidgetOpacity {
+		return MinWidgetOpacity
+	}
+	if opacity > MaxWidgetOpacity {
+		return MaxWidgetOpacity
+	}
+	return opacity
+}
+
+// ClampPositionOffsetX bounds a logical horizontal taskbar offset to [-4000, 8000].
+func ClampPositionOffsetX(offset int) int {
+	if offset < MinPositionOffsetX {
+		return MinPositionOffsetX
+	}
+	if offset > MaxPositionOffsetX {
+		return MaxPositionOffsetX
+	}
+	return offset
+}
+
+// NormalizeFontSize returns 0 (Auto) for non-positive values or clamps custom font sizes to [9, 22].
+func NormalizeFontSize(sz int) int {
+	if sz <= 0 {
+		return 0
+	}
+	if sz < MinFontSize {
+		return MinFontSize
+	}
+	if sz > MaxFontSize {
+		return MaxFontSize
+	}
+	return sz
+}
+
+// NormalizeFontFamily trims and normalizes an overlay font family name (empty means Auto).
+func NormalizeFontFamily(family string) string {
+	trimmed := strings.TrimSpace(family)
+	if trimmed == "" || strings.EqualFold(trimmed, "auto") {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) > MaxFontFamilyLen {
+		return strings.TrimSpace(string(runes[:MaxFontFamilyLen]))
+	}
+	return trimmed
+}
+
+// Normalize applies defaults and safe bounds to all configuration fields.
+func Normalize(cfg Config) Config {
 	if !ValidDisplayMode(cfg.DisplayMode) {
 		cfg.DisplayMode = ModeBoth
 	}
@@ -144,13 +413,46 @@ func normalizeConfig(cfg Config) Config {
 	if !ValidLabelStyle(cfg.LabelStyle) {
 		cfg.LabelStyle = LabelArrows
 	}
+	if !ValidArrowStyle(cfg.ArrowStyle) {
+		cfg.ArrowStyle = ArrowClassic
+	}
 	if !ValidLayout(cfg.Layout) {
 		cfg.Layout = LayoutStackedUp
 	}
 	if !ValidThemeMode(cfg.Theme) {
 		cfg.Theme = ThemeSystem
 	}
+	if !ValidWidgetPosition(cfg.WidgetPosition) {
+		cfg.WidgetPosition = PositionNearTray
+	}
+	cfg.PositionOffsetX = ClampPositionOffsetX(cfg.PositionOffsetX)
+	cfg.FontFamily = NormalizeFontFamily(cfg.FontFamily)
+	if !ValidFontWeight(cfg.FontWeight) {
+		cfg.FontWeight = WeightBold
+	}
+	cfg.FontSize = NormalizeFontSize(cfg.FontSize)
+	if !ValidWidgetPadding(cfg.WidgetPadding) {
+		cfg.WidgetPadding = PaddingNormal
+	}
+	cfg.ItemSpacing = NormalizeSpacing(cfg.ItemSpacing, MaxItemSpacing)
+	cfg.LabelGap = NormalizeSpacing(cfg.LabelGap, MaxLabelGap)
+	if !ValidWidgetStyle(cfg.WidgetStyle) {
+		cfg.WidgetStyle = StyleSeamless
+	}
+	cfg.WidgetOpacity = NormalizeWidgetOpacity(cfg.WidgetOpacity)
+	if !ValidWidgetColor(cfg.WidgetColor) {
+		cfg.WidgetColor = ColorAuto
+	}
+	cfg.DownloadColor = NormalizeColorValue(cfg.DownloadColor)
+	cfg.UploadColor = NormalizeColorValue(cfg.UploadColor)
+	if !ValidColorTarget(cfg.ColorTarget) {
+		cfg.ColorTarget = ColorTargetBoth
+	}
 	return cfg
+}
+
+func normalizeConfig(cfg Config) Config {
+	return Normalize(cfg)
 }
 
 // ConfigPath returns the JSON config file path inside %APPDATA%\WhatsMySpeed\config.json.

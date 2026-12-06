@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	clsctxInprocServer = 0x1
+	clsctxInprocServer  = 0x1
 	coinitMultithreaded = 0x0
 
 	uiaTreeScopeDescendants = 4

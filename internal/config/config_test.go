@@ -33,14 +33,13 @@ func TestSaveToAndLoadFromRoundTrip(t *testing.T) {
 				for _, layout := range layouts {
 					for _, theme := range themes {
 						for _, autoStart := range autoStarts {
-							want := Config{
-								DisplayMode:      mode,
-								SpeedUnit:        unit,
-								LabelStyle:       label,
-								Layout:           layout,
-								Theme:            theme,
-								StartWithWindows: autoStart,
-							}
+							want := Default()
+							want.DisplayMode = mode
+							want.SpeedUnit = unit
+							want.LabelStyle = label
+							want.Layout = layout
+							want.Theme = theme
+							want.StartWithWindows = autoStart
 							if err := SaveTo(path, want); err != nil {
 								t.Fatalf("SaveTo(%+v) failed: %v", want, err)
 							}
@@ -69,8 +68,100 @@ func TestLoadFromLegacyConfigDefaultsNewFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.DisplayMode != ModeDownload || cfg.SpeedUnit != UnitBytes || cfg.LabelStyle != LabelArrows || cfg.Layout != LayoutStackedUp || cfg.Theme != ThemeSystem || !cfg.StartWithWindows {
+	if cfg.DisplayMode != ModeDownload || cfg.SpeedUnit != UnitBytes || cfg.LabelStyle != LabelArrows || cfg.ArrowStyle != ArrowClassic ||
+		cfg.Layout != LayoutStackedUp || cfg.Theme != ThemeSystem || !cfg.StartWithWindows ||
+		cfg.WidgetPosition != PositionNearTray || cfg.PositionOffsetX != 0 || cfg.FontFamily != "" || cfg.FontWeight != WeightBold || cfg.FontItalic ||
+		cfg.FontSize != 0 || cfg.WidgetPadding != PaddingNormal || cfg.ItemSpacing != AutoSpacing || cfg.LabelGap != AutoSpacing ||
+		cfg.WidgetStyle != StyleSeamless || cfg.WidgetOpacity != DefaultWidgetOpacity || cfg.WidgetColor != ColorAuto ||
+		cfg.DownloadColor != "auto" || cfg.UploadColor != "auto" || cfg.ColorTarget != ColorTargetBoth {
 		t.Fatalf("unexpected config %+v", cfg)
+	}
+}
+
+func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "custom.json")
+	want := Config{
+		DisplayMode:      ModeBoth,
+		SpeedUnit:        UnitBits,
+		LabelStyle:       LabelArrows,
+		ArrowStyle:       ArrowFatFill,
+		Layout:           LayoutInline,
+		Theme:            ThemeDark,
+		StartWithWindows: false,
+		WidgetPosition:   PositionCustom,
+		PositionOffsetX:  1520,
+		LockPosition:     true,
+		FontFamily:       "Consolas",
+		FontWeight:       WeightRegular,
+		FontItalic:       true,
+		FontSize:         13,
+		WidgetPadding:    PaddingTight,
+		ItemSpacing:      12,
+		LabelGap:         6,
+		WidgetStyle:      StylePill,
+		WidgetOpacity:    75,
+		WidgetColor:      ColorAuto,
+		DownloadColor:    "#22D3EE",
+		UploadColor:      "#A3E635",
+		ColorTarget:      ColorTargetIcon,
+	}
+	if err := SaveTo(path, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("custom config round-trip mismatch: got %+v, want %+v", got, want)
+	}
+
+	// Out-of-range offsets, invalid enum strings, spacing, colors, and Auto font family normalize safely.
+	unbounded := Config{
+		WidgetPosition:  WidgetPosition("top_center"),
+		ArrowStyle:      ArrowStyle("bad_arrow"),
+		PositionOffsetX: 25000,
+		FontFamily:      "  Auto  ",
+		FontWeight:      FontWeight("heavy"),
+		FontSize:        99,
+		WidgetPadding:   WidgetPadding("huge"),
+		ItemSpacing:     100,
+		LabelGap:        -5,
+		WidgetStyle:     WidgetStyle("neon"),
+		WidgetOpacity:   5,
+		WidgetColor:     WidgetColor("rainbow"),
+		DownloadColor:   "22d3ee",
+		UploadColor:     "#zzzzzz",
+		ColorTarget:     ColorTarget("none"),
+	}
+	norm := Normalize(unbounded)
+	if norm.WidgetPosition != PositionNearTray || norm.ArrowStyle != ArrowClassic || norm.PositionOffsetX != MaxPositionOffsetX ||
+		norm.FontFamily != "" || norm.FontWeight != WeightBold || norm.FontSize != MaxFontSize ||
+		norm.WidgetPadding != PaddingNormal || norm.ItemSpacing != MaxItemSpacing || norm.LabelGap != AutoSpacing ||
+		norm.WidgetStyle != StyleSeamless || norm.WidgetOpacity != MinWidgetOpacity || norm.WidgetColor != ColorAuto ||
+		norm.DownloadColor != "#22D3EE" || norm.UploadColor != "auto" || norm.ColorTarget != ColorTargetBoth {
+		t.Fatalf("unexpected normalized config: %+v", norm)
+	}
+	if NormalizeWidgetOpacity(0) != DefaultWidgetOpacity || NormalizeWidgetOpacity(180) != MaxWidgetOpacity {
+		t.Fatalf("NormalizeWidgetOpacity bounds failed")
+	}
+	if NormalizeFontSize(4) != MinFontSize || NormalizeFontSize(-3) != 0 {
+		t.Fatalf("NormalizeFontSize failed bounds")
+	}
+	if ClampPositionOffsetX(-9999) != MinPositionOffsetX {
+		t.Fatalf("ClampPositionOffsetX min bound failed")
+	}
+	if !ValidColorTarget(ColorTargetBoth) || !ValidColorTarget(ColorTargetIcon) || !ValidColorTarget(ColorTargetValue) || ValidColorTarget("unknown") {
+		t.Fatalf("ValidColorTarget check failed")
+	}
+	valOnly := Normalize(Config{ColorTarget: ColorTargetValue})
+	if valOnly.ColorTarget != ColorTargetValue {
+		t.Fatalf("expected Normalize to preserve ColorTargetValue, got %q", valOnly.ColorTarget)
+	}
+	for _, legacy := range []ArrowStyle{"fat", "double_caret", "circle"} {
+		if got := Normalize(Config{ArrowStyle: legacy}); got.ArrowStyle != ArrowClassic {
+			t.Fatalf("expected removed arrow style %q to fallback to ArrowClassic, got %q", legacy, got.ArrowStyle)
+		}
 	}
 }
 
@@ -189,14 +280,13 @@ func TestLoadAndSyncStartupInitializesAndUpgradesConfig(t *testing.T) {
 	// 3. Explicit start_with_windows=false in config applies false to registry.
 	regState = true
 	explicitPath := filepath.Join(dir, "explicit.json")
-	wantExplicit := Config{
-		DisplayMode:      ModeUpload,
-		SpeedUnit:        UnitBits,
-		LabelStyle:       LabelWords,
-		Layout:           LayoutInline,
-		Theme:            ThemeLight,
-		StartWithWindows: false,
-	}
+	wantExplicit := Default()
+	wantExplicit.DisplayMode = ModeUpload
+	wantExplicit.SpeedUnit = UnitBits
+	wantExplicit.LabelStyle = LabelWords
+	wantExplicit.Layout = LayoutInline
+	wantExplicit.Theme = ThemeLight
+	wantExplicit.StartWithWindows = false
 	if err := SaveTo(explicitPath, wantExplicit); err != nil {
 		t.Fatal(err)
 	}

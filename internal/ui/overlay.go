@@ -9,22 +9,20 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/WhatsMySpeed/WhatsMySpeed/assets"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/network"
 	"golang.org/x/sys/windows"
 )
 
 const (
-	hostClassName     = "WhatsMySpeedHostWindow"
-	overlayClassName  = "WhatsMySpeedOverlayWindow"
-	timerSampleID     = 1
-	timerZOrderID     = 2
-	timerReassertID   = 3
-	sampleIntervalMs  = 1000
-	zOrderIntervalMs  = 200
-	reassertDelayMs   = 50
-	overlayFontWeight = 700
+	hostClassName    = "WhatsMySpeedHostWindow"
+	overlayClassName = "WhatsMySpeedOverlayWindow"
+	timerSampleID    = 1
+	timerZOrderID    = 2
+	timerReassertID  = 3
+	sampleIntervalMs = 1000
+	zOrderIntervalMs = 200
+	reassertDelayMs  = 50
 )
 
 type layoutMetrics struct {
@@ -55,39 +53,50 @@ type layoutMetrics struct {
 type App struct {
 	cfgPath     string
 	cfg         config.Config
+	dirtyConfig bool
 	monitor     *network.Monitor
 	openOnStart bool
 
-	gdipToken         uintptr
-	fontFamily        string
-	hostHWND          uintptr
-	hwnd              uintptr
-	attachedParent    uintptr
-	userClosing       bool
-	wndProcCB         uintptr
-	wmTaskbarCreated  uint32
-	tray              *TrayManager
-	settings          *SettingsWindow
-	tooltip           *overlayTooltip
-	tooltipTimerOn    bool
-	menuOpen          bool
-	currentSample     network.SpeedSample
-	currentColors     ThemeColors
-	isLightTheme      bool
-	isAppLightTheme   bool
-	currentDPI        uint32
-	lastTaskbarWidth  int32
-	lastTaskbarHeight int32
-	isHovered         bool
-	trackingLeave     bool
-	isVisible         bool
-	lastX             int32
-	lastY             int32
-	lastPaintX        int32
-	lastPaintY        int32
-	lastW             int32
-	lastH             int32
-	hasPos            bool
+	gdipToken           uintptr
+	fontFamily          string
+	hostHWND            uintptr
+	hwnd                uintptr
+	attachedParent      uintptr
+	userClosing         bool
+	wndProcCB           uintptr
+	wmTaskbarCreated    uint32
+	tray                *TrayManager
+	settings            *SettingsWindow
+	tooltip             *overlayTooltip
+	tooltipTimerOn      bool
+	menuOpen            bool
+	currentSample       network.SpeedSample
+	currentColors       ThemeColors
+	isLightTheme        bool
+	isAppLightTheme     bool
+	currentDPI          uint32
+	lastTaskbarWidth    int32
+	lastTaskbarHeight   int32
+	isHovered           bool
+	trackingLeave       bool
+	isVisible           bool
+	lastX               int32
+	lastY               int32
+	lastPaintX          int32
+	lastPaintY          int32
+	lastW               int32
+	lastH               int32
+	hasPos              bool
+	lastCustomOffset    int
+	hasLastCustomOffset bool
+	dragPressed         bool
+	dragging            bool
+	dragVertical        bool
+	dragStartCursor     point
+	dragStartOriginX    int32
+	dragStartOriginY    int32
+	dragTaskbarRect     rect
+	dragDPI             uint32
 
 	winEventCB         uintptr
 	foregroundHook     uintptr
@@ -104,24 +113,30 @@ type App struct {
 	metrics layoutMetrics
 
 	// Cached GDI / GDI+ drawing resources (rebuilt only on DPI/theme/mode/layout change).
-	memDC      uintptr
-	hBitmap    uintptr
-	oldBitmap  uintptr
-	pBits      unsafe.Pointer
-	gpBitmap   uintptr
-	dibW       int32
-	dibH       int32
-	gpFont     uintptr
-	gpSubFont  uintptr
-	fmtFar     uintptr
-	fmtNear    uintptr
-	fmtCenter  uintptr
-	textBrush  uintptr
-	hoverBrush uintptr
-	upBitmap   uintptr
-	upBuf      []byte
-	downBitmap uintptr
-	downBuf    []byte
+	memDC           uintptr
+	hBitmap         uintptr
+	oldBitmap       uintptr
+	pBits           unsafe.Pointer
+	gpBitmap        uintptr
+	dibW            int32
+	dibH            int32
+	gpFont          uintptr
+	gpSubFont       uintptr
+	fmtFar          uintptr
+	fmtNear         uintptr
+	fmtCenter       uintptr
+	textBrush       uintptr
+	downValBrush    uintptr
+	upValBrush      uintptr
+	downBrush       uintptr
+	upBrush         uintptr
+	hoverBrush      uintptr
+	pillBrush       uintptr
+	pillBorderBrush uintptr
+	upBitmap        uintptr
+	upBuf           []byte
+	downBitmap      uintptr
+	downBuf         []byte
 }
 
 var (
@@ -132,7 +147,7 @@ var (
 // NewApp constructs the UI application with the provided configuration and network monitor.
 func NewApp(cfg config.Config, cfgPath string, monitor *network.Monitor, openOnStart bool) *App {
 	return &App{
-		cfg:         cfg,
+		cfg:         config.Normalize(cfg),
 		cfgPath:     cfgPath,
 		monitor:     monitor,
 		openOnStart: openOnStart,
@@ -385,12 +400,57 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 		a.OpenSettingsWindow(false)
 		return 0
 
+	case wmSetCursor:
+		if a.hwnd != 0 && hwnd == a.hwnd && a.dragging {
+			if hCur, _, _ := procLoadCursorW.Call(0, idcSizeAll); hCur != 0 {
+				_, _, _ = procSetCursor.Call(hCur)
+				return 1
+			}
+		}
+
 	case wmMouseMove:
+		if a.hwnd != 0 && hwnd == a.hwnd && a.dragPressed {
+			var pt point
+			_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			dx := pt.X - a.dragStartCursor.X
+			dy := pt.Y - a.dragStartCursor.Y
+			if !a.dragging {
+				absDX, absDY := dx, dy
+				if absDX < 0 {
+					absDX = -absDX
+				}
+				if absDY < 0 {
+					absDY = -absDY
+				}
+				if absDX >= 4 || absDY >= 4 {
+					a.dragging = true
+					a.hideOverlayTooltip()
+					if hCur, _, _ := procLoadCursorW.Call(0, idcSizeAll); hCur != 0 {
+						_, _, _ = procSetCursor.Call(hCur)
+					}
+				}
+			}
+			if a.dragging {
+				nx, ny := computeDraggedOverlayOrigin(
+					a.dragVertical,
+					a.dragStartOriginX,
+					a.dragStartOriginY,
+					dx,
+					dy,
+					a.dragTaskbarRect,
+					a.metrics.width,
+					a.metrics.height,
+					a.dragDPI,
+				)
+				a.moveDraggedOverlayToScreen(nx, ny)
+				return 0
+			}
+		}
 		wasHovered := a.isHovered
 		if !wasHovered {
 			a.isHovered = true
 			a.paintLayered()
-			if !a.menuOpen && a.hostHWND != 0 && (a.tooltip == nil || !a.tooltip.visible) && !a.tooltipTimerOn {
+			if !a.dragPressed && !a.menuOpen && a.hostHWND != 0 && (a.tooltip == nil || !a.tooltip.visible) && !a.tooltipTimerOn {
 				a.tooltipTimerOn = true
 				_, _, _ = procSetTimer.Call(a.hostHWND, timerTooltipID, tooltipHoverDelayMs, 0)
 			}
@@ -421,14 +481,39 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 			a.tray.DismissMenu()
 		}
 		a.hideOverlayTooltip()
+		if a.hwnd != 0 && hwnd == a.hwnd && !a.cfg.LockPosition {
+			a.beginOverlayDrag()
+		}
+		return 0
+
+	case wmLButtonUp:
+		if a.hwnd != 0 && hwnd == a.hwnd && (a.dragPressed || a.dragging) {
+			a.finishOverlayDrag()
+			return 0
+		}
 		return 0
 
 	case wmLButtonDblClk:
+		a.cancelOverlayDrag(false)
 		a.hideOverlayTooltip()
 		a.OpenSettingsWindow(false)
 		return 0
 
+	case wmCaptureChanged, wmCancelMode:
+		if a.hwnd != 0 && hwnd == a.hwnd && (a.dragPressed || a.dragging) {
+			wasDragging := a.dragging
+			a.dragPressed = false
+			a.dragging = false
+			if wasDragging {
+				a.positionOverlay(false)
+			}
+		}
+		return 0
+
 	case wmRButtonUp, wmContextMenu:
+		if a.dragPressed || a.dragging {
+			a.cancelOverlayDrag(true)
+		}
 		a.hideOverlayTooltip()
 		a.openContextMenu()
 		return 0
@@ -596,6 +681,25 @@ func (a *App) updateTrayTooltip() {
 	a.tray.UpdateTooltip(tip)
 }
 
+func (a *App) resolvedFontSpec() (string, int32) {
+	return ResolveOverlayFontSpec(a.cfg.FontFamily, a.cfg.FontWeight)
+}
+
+func (a *App) resolvedOverlayColors() ThemeColors {
+	base := DetectTaskbarColors()
+	hc, _, _ := DetectHighContrast()
+	return ApplyWidgetAppearanceColorsEx(
+		base,
+		a.cfg.WidgetStyle,
+		a.cfg.WidgetColor,
+		a.cfg.DownloadColor,
+		a.cfg.UploadColor,
+		a.cfg.ColorTarget,
+		a.cfg.WidgetOpacity,
+		hc,
+	)
+}
+
 func (a *App) refreshEnvironment(forceTrayReadd bool) {
 	info := QueryTaskbarInfoWithExclusion(a.hwnd)
 	dpi := info.DPI
@@ -603,7 +707,7 @@ func (a *App) refreshEnvironment(forceTrayReadd bool) {
 		dpi = getSystemDPI()
 	}
 
-	colors := DetectTaskbarColors()
+	colors := a.resolvedOverlayColors()
 	isLight := colors.IsLight
 	appLight := DetectAppsLightTheme()
 	var tbWidth, tbHeight int32
@@ -641,7 +745,18 @@ func (a *App) refreshEnvironment(forceTrayReadd bool) {
 }
 
 func (a *App) rebuildDrawingResources(dpi uint32, isLight bool, taskbarWidth, taskbarHeight int32) {
-	a.rebuildDrawingResourcesWithColors(dpi, ColorsForTheme(isLight), taskbarWidth, taskbarHeight)
+	hc, _, _ := DetectHighContrast()
+	colors := ApplyWidgetAppearanceColorsEx(
+		ColorsForTheme(isLight),
+		a.cfg.WidgetStyle,
+		a.cfg.WidgetColor,
+		a.cfg.DownloadColor,
+		a.cfg.UploadColor,
+		a.cfg.ColorTarget,
+		a.cfg.WidgetOpacity,
+		hc,
+	)
+	a.rebuildDrawingResourcesWithColors(dpi, colors, taskbarWidth, taskbarHeight)
 }
 
 func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, taskbarWidth, taskbarHeight int32) {
@@ -655,15 +770,16 @@ func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, 
 		defer procReleaseDC.Call(0, screenDC)
 	}
 
-	if font, err := gpCreateFontPx(screenDC, a.fontFamily, a.metrics.fontPx, overlayFontWeight); err == nil {
+	fontFace, fontWeight := a.resolvedFontSpec()
+	if font, err := gpCreateFontPxStyled(screenDC, fontFace, a.metrics.fontPx, fontWeight, a.cfg.FontItalic); err == nil {
 		a.gpFont = font
-	} else if font, err := gpCreateFontPx(screenDC, "Segoe UI", a.metrics.fontPx, overlayFontWeight); err == nil {
+	} else if font, err := gpCreateFontPxStyled(screenDC, "Segoe UI", a.metrics.fontPx, fontWeight, a.cfg.FontItalic); err == nil {
 		a.gpFont = font
 	}
 	if a.metrics.splitUnit && a.metrics.subFontPx > 0 {
-		if subFont, err := gpCreateFontPx(screenDC, a.fontFamily, a.metrics.subFontPx, overlayFontWeight); err == nil {
+		if subFont, err := gpCreateFontPxStyled(screenDC, fontFace, a.metrics.subFontPx, fontWeight, a.cfg.FontItalic); err == nil {
 			a.gpSubFont = subFont
-		} else if subFont, err := gpCreateFontPx(screenDC, "Segoe UI", a.metrics.subFontPx, overlayFontWeight); err == nil {
+		} else if subFont, err := gpCreateFontPxStyled(screenDC, "Segoe UI", a.metrics.subFontPx, fontWeight, a.cfg.FontItalic); err == nil {
 			a.gpSubFont = subFont
 		}
 	}
@@ -672,19 +788,28 @@ func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, 
 	a.fmtNear, _ = gpCreateStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
 	a.fmtCenter, _ = gpCreateStringFormat(gpStringAlignmentCenter, gpStringAlignmentCenter)
 	a.textBrush, _ = gpCreateSolidBrush(colors.TextARGB)
+	a.downValBrush, _ = gpCreateSolidBrush(colors.DownValueARGB)
+	a.upValBrush, _ = gpCreateSolidBrush(colors.UpValueARGB)
+	a.downBrush, _ = gpCreateSolidBrush(colors.DownARGB)
+	a.upBrush, _ = gpCreateSolidBrush(colors.UpARGB)
 	a.hoverBrush, _ = gpCreateSolidBrush(colors.HoverFillARGB)
+	if a.cfg.WidgetStyle == config.StylePill {
+		a.pillBrush, _ = gpCreateSolidBrush(scaleARGBAlpha(colors.HoverFillARGB, 0.72))
+		a.pillBorderBrush, _ = gpCreateSolidBrush(colors.HoverBorderARGB)
+	}
 
+	upAsset, downAsset := PhosphorArrowAssetPaths(a.cfg.ArrowStyle)
 	a.upBitmap, a.upBuf, _ = RasterizeSVGToBitmap(
-		assets.IconArrowUpBold,
+		upAsset,
 		a.metrics.iconSize,
 		a.metrics.iconSize,
-		colors.IconARGB,
+		colors.UpARGB,
 	)
 	a.downBitmap, a.downBuf, _ = RasterizeSVGToBitmap(
-		assets.IconArrowDownBold,
+		downAsset,
 		a.metrics.iconSize,
 		a.metrics.iconSize,
-		colors.IconARGB,
+		colors.DownARGB,
 	)
 
 	a.ensureDIB(a.metrics.width, a.metrics.height)
@@ -742,10 +867,76 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 		m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
 	}
 
+	if customSz := config.NormalizeFontSize(a.cfg.FontSize); customSz > 0 {
+		pt := customSz
+		switch {
+		case a.cfg.DisplayMode != config.ModeBoth || isInline:
+			if isCompact {
+				m.fontPx = scaleDPIInt(int32(pt+1), dpi)
+			} else {
+				m.fontPx = scaleDPIInt(int32(pt+3), dpi)
+			}
+			m.iconSize = m.fontPx + scaleDPIInt(1, dpi)
+			m.rowHeight = m.fontPx + scaleDPIInt(9, dpi)
+			m.height = m.rowHeight + scaleDPIInt(10, dpi)
+		case isCompact:
+			adj := pt - 2
+			if adj < 9 {
+				adj = 9
+			}
+			m.fontPx = scaleDPIInt(int32(adj), dpi)
+			m.iconSize = m.fontPx + scaleDPIInt(2, dpi)
+			m.rowHeight = m.fontPx + scaleDPIInt(3, dpi)
+			m.height = m.rowHeight*2 + scaleDPIInt(6, dpi)
+		default:
+			m.fontPx = scaleDPIInt(int32(pt), dpi)
+			m.iconSize = m.fontPx + scaleDPIInt(1, dpi)
+			m.rowHeight = m.fontPx + scaleDPIInt(3, dpi)
+			m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
+		}
+	}
+
+	switch a.cfg.WidgetPadding {
+	case config.PaddingTight:
+		m.padX = scaleDPIInt(4, dpi)
+		m.iconGap = scaleDPIInt(3, dpi)
+		m.unitGap = scaleDPIInt(2, dpi)
+		m.rowGap = 0
+		m.inlineGap = scaleDPIInt(6, dpi)
+	case config.PaddingWide:
+		m.padX = scaleDPIInt(12, dpi)
+		m.iconGap = scaleDPIInt(6, dpi)
+		m.unitGap = scaleDPIInt(5, dpi)
+		m.inlineGap = scaleDPIInt(16, dpi)
+		if !isVertical && a.cfg.DisplayMode == config.ModeBoth && !isInline {
+			m.rowGap = scaleDPIInt(2, dpi)
+			m.height += scaleDPIInt(4, dpi)
+		}
+	}
+
+	if a.cfg.LabelGap >= 0 {
+		m.iconGap = scaleDPIInt(int32(a.cfg.LabelGap), dpi)
+	}
+	if a.cfg.ItemSpacing >= 0 && a.cfg.DisplayMode == config.ModeBoth {
+		customGap := scaleDPIInt(int32(a.cfg.ItemSpacing), dpi)
+		if isInline {
+			m.inlineGap = customGap
+		} else {
+			m.rowGap = customGap
+			m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
+		}
+	}
+
 	if !isVertical && taskbarHeight > 0 {
 		maxH := taskbarHeight - scaleDPIInt(6, dpi)
 		if maxH > 16 && m.height > maxH {
 			m.height = maxH
+			if !m.effectiveInline && a.cfg.DisplayMode == config.ModeBoth {
+				availRows := m.height - scaleDPIInt(4, dpi) - m.rowGap
+				if availRows >= 16 {
+					m.rowHeight = availRows / 2
+				}
+			}
 		}
 	}
 
@@ -778,6 +969,13 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 				m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
 			}
 			m.iconGap = scaleDPIInt(5, dpi)
+			if a.cfg.LabelGap >= 0 {
+				m.iconGap = scaleDPIInt(int32(a.cfg.LabelGap), dpi)
+			}
+			if a.cfg.ItemSpacing >= 0 {
+				m.rowGap = scaleDPIInt(int32(a.cfg.ItemSpacing), dpi)
+				m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
+			}
 			m.unitGap = scaleDPIInt(3, dpi)
 			m.indicatorW, m.valueWidth, m.unitWidth = a.measureColumns(dpi, m.fontPx, m.fontPx, m.iconSize)
 			m.itemWidth = m.indicatorW + m.iconGap + m.valueWidth + m.unitGap + m.unitWidth
@@ -820,6 +1018,12 @@ func (a *App) computeVerticalSplitMetrics(dpi uint32, maxW int32, isCompact bool
 		if isCompact {
 			m.itemGap = scaleDPIInt(4, dpi)
 		}
+		if a.cfg.ItemSpacing >= 0 {
+			m.itemGap = scaleDPIInt(int32(a.cfg.ItemSpacing), dpi)
+		}
+	}
+	if a.cfg.LabelGap >= 0 {
+		m.iconGap = scaleDPIInt(int32(a.cfg.LabelGap), dpi)
 	}
 
 	maxInnerW := maxW - m.padX*2
@@ -895,7 +1099,8 @@ func (a *App) measureColumns(dpi uint32, fontPx, unitFontPx, iconSize int32) (in
 	if screenDC != 0 {
 		defer procReleaseDC.Call(0, screenDC)
 	}
-	font, err := gpCreateFontPx(screenDC, a.fontFamily, fontPx, overlayFontWeight)
+	fontFace, fontWeight := a.resolvedFontSpec()
+	font, err := gpCreateFontPxStyled(screenDC, fontFace, fontPx, fontWeight, a.cfg.FontItalic)
 	if err != nil {
 		return fallbackInd, fallbackVal, fallbackUnit
 	}
@@ -944,7 +1149,7 @@ func (a *App) measureColumns(dpi uint32, fontPx, unitFontPx, iconSize int32) (in
 
 	unitFont := font
 	if unitFontPx > 0 && unitFontPx != fontPx {
-		if sf, sErr := gpCreateFontPx(screenDC, a.fontFamily, unitFontPx, overlayFontWeight); sErr == nil {
+		if sf, sErr := gpCreateFontPx(screenDC, fontFace, unitFontPx, fontWeight); sErr == nil {
 			unitFont = sf
 			defer procGdipDeleteFont.Call(sf)
 		}
@@ -1174,9 +1379,181 @@ func (a *App) hideOverlayWindow() {
 	}
 }
 
+func computeDraggedOverlayOrigin(dragVertical bool, startX, startY, dx, dy int32, tb rect, overlayW, overlayH int32, dpi uint32) (int32, int32) {
+	if tb.Empty() {
+		return startX + dx, startY + dy
+	}
+	pad := scaleDPIInt(4, dpi)
+	if dragVertical {
+		x := tb.Left + (tb.Width()-overlayW)/2
+		if x+overlayW > tb.Right {
+			x = tb.Right - overlayW
+		}
+		if x < tb.Left {
+			x = tb.Left
+		}
+		minY := tb.Top + pad
+		maxY := tb.Bottom - overlayH - pad
+		if maxY < minY {
+			minY = tb.Top
+			maxY = tb.Bottom - overlayH
+		}
+		y := startY + dy
+		if y < minY {
+			y = minY
+		}
+		if maxY >= minY && y > maxY {
+			y = maxY
+		}
+		return x, y
+	}
+
+	y := tb.Top + (tb.Height()-overlayH)/2
+	if y < tb.Top {
+		y = tb.Top
+	}
+	minX := tb.Left + pad
+	maxX := tb.Right - overlayW - pad
+	if maxX < minX {
+		minX = tb.Left
+		maxX = tb.Right - overlayW
+	}
+	x := startX + dx
+	if x < minX {
+		x = minX
+	}
+	if maxX >= minX && x > maxX {
+		x = maxX
+	}
+	return x, y
+}
+
+func customOffsetFromOverlayOrigin(dragVertical bool, x, y int32, tb rect, dpi uint32) int {
+	if tb.Empty() {
+		return 0
+	}
+	if dpi == 0 {
+		dpi = 96
+	}
+	px := x - tb.Left
+	if dragVertical {
+		px = y - tb.Top
+	}
+	dp := int(math.Round(float64(px) * 96.0 / float64(dpi)))
+	return config.ClampPositionOffsetX(dp)
+}
+
+func (a *App) captureCurrentCustomOffset() int {
+	if !a.hasPos || a.lastTaskbarRect.Empty() {
+		return 0
+	}
+	dpi := a.currentDPI
+	if dpi == 0 {
+		dpi = getSystemDPI()
+	}
+	isVertical := a.lastTaskbarRect.Height() > a.lastTaskbarRect.Width()
+	dp := customOffsetFromOverlayOrigin(isVertical, a.lastX, a.lastY, a.lastTaskbarRect, dpi)
+	if dp <= 4 {
+		// Left Side placement rests at the 4dp safety inset; normalize it to 0px so Custom does not display +4px.
+		return 0
+	}
+	return dp
+}
+
+func (a *App) beginOverlayDrag() {
+	var pt point
+	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	startX, startY := a.lastX, a.lastY
+	if r, ok := getWindowRect(a.hwnd); ok {
+		startX, startY = r.Left, r.Top
+	}
+	tb := a.lastTaskbarRect
+	if tb.Empty() {
+		if info := QueryTaskbarInfoWithExclusion(a.hwnd); info.Valid && !info.TaskbarRect.Empty() {
+			tb = info.TaskbarRect
+			a.lastTaskbarRect = tb
+		}
+	}
+	dpi := a.currentDPI
+	if dpi == 0 {
+		dpi = getSystemDPI()
+	}
+	a.dragPressed = true
+	a.dragging = false
+	a.dragStartCursor = pt
+	a.dragStartOriginX = startX
+	a.dragStartOriginY = startY
+	a.dragTaskbarRect = tb
+	a.dragVertical = tb.Height() > tb.Width()
+	a.dragDPI = dpi
+	_, _, _ = procSetCapture.Call(a.hwnd)
+}
+
+func (a *App) moveDraggedOverlayToScreen(x, y int32) {
+	if a.hwnd == 0 {
+		return
+	}
+	paintX, paintY := x, y
+	if a.attachedParent != 0 {
+		if cx, cy, ok := screenToClientPoint(a.attachedParent, x, y); ok {
+			paintX, paintY = cx, cy
+		} else if !a.dragTaskbarRect.Empty() {
+			paintX = x - a.dragTaskbarRect.Left
+			paintY = y - a.dragTaskbarRect.Top
+		}
+	}
+	a.lastX = x
+	a.lastY = y
+	a.lastPaintX = paintX
+	a.lastPaintY = paintY
+	a.hasPos = true
+	_, _, _ = procSetWindowPos.Call(
+		a.hwnd,
+		0,
+		uintptr(paintX),
+		uintptr(paintY),
+		0, 0,
+		swpNoSize|swpNoZOrder|swpNoActivate,
+	)
+}
+
+func (a *App) cancelOverlayDrag(restorePos bool) {
+	wasDragging := a.dragging
+	wasPressed := a.dragPressed
+	a.dragPressed = false
+	a.dragging = false
+	if wasPressed || wasDragging {
+		_, _, _ = procReleaseCapture.Call()
+	}
+	if restorePos && wasDragging {
+		a.positionOverlay(false)
+	}
+}
+
+func (a *App) finishOverlayDrag() {
+	wasDragging := a.dragging
+	x, y := a.lastX, a.lastY
+	tb, dpi, vert := a.dragTaskbarRect, a.dragDPI, a.dragVertical
+	a.dragPressed = false
+	a.dragging = false
+	_, _, _ = procReleaseCapture.Call()
+	if !wasDragging {
+		return
+	}
+	next := a.cfg
+	next.WidgetPosition = config.PositionCustom
+	next.PositionOffsetX = customOffsetFromOverlayOrigin(vert, x, y, tb, dpi)
+	a.lastCustomOffset = next.PositionOffsetX
+	a.hasLastCustomOffset = true
+	a.ApplyConfig(next)
+}
+
 func (a *App) positionOverlay(repaint bool) {
 	if a.cfg.DisplayMode == config.ModeHide {
 		a.hideOverlayWindow()
+		return
+	}
+	if a.dragging {
 		return
 	}
 
@@ -1233,7 +1610,7 @@ func (a *App) positionOverlay(repaint bool) {
 		}
 	}
 
-	x, y, shouldShow := ComputeOverlayBounds(info, a.metrics.width, a.metrics.height)
+	x, y, shouldShow := ComputeOverlayBoundsWithConfig(info, a.metrics.width, a.metrics.height, a.cfg)
 	if !shouldShow {
 		a.hideOverlayWindow()
 		return
@@ -1448,6 +1825,11 @@ func (a *App) paintLayeredAt(x, y int32) {
 
 	if a.isHovered && a.hoverBrush != 0 {
 		gpFillRoundedRect(gfx, a.hoverBrush, 0, 0, a.metrics.width, a.metrics.height, a.metrics.cornerRad)
+	} else if a.cfg.WidgetStyle == config.StylePill && a.pillBrush != 0 {
+		if a.pillBorderBrush != 0 {
+			gpFillRoundedRect(gfx, a.pillBorderBrush, 0, 0, a.metrics.width, a.metrics.height, a.metrics.cornerRad)
+		}
+		gpFillRoundedRect(gfx, a.pillBrush, 1, 1, a.metrics.width-2, a.metrics.height-2, a.metrics.cornerRad-1)
 	}
 
 	down := a.formatRate(a.currentSample.DownloadBytesPerSec)
@@ -1580,17 +1962,26 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 				uintptr(a.metrics.iconSize),
 			)
 		}
-	} else if a.textBrush != 0 {
-		label := a.directionLabel(isUpload)
-		fmtHandle := a.fmtNear
-		if a.cfg.LabelStyle == config.LabelUD {
-			fmtHandle = a.fmtCenter
+	} else {
+		indBrush := a.downBrush
+		if isUpload {
+			indBrush = a.upBrush
 		}
-		if fmtHandle != 0 {
-			gpDrawString(gfx, a.gpFont, fmtHandle, a.textBrush, label, gpRectF{
-				X: float32(indX), Y: float32(rowY),
-				Width: float32(a.metrics.indicatorW), Height: float32(a.metrics.rowHeight),
-			})
+		if indBrush == 0 {
+			indBrush = a.textBrush
+		}
+		if indBrush != 0 {
+			label := a.directionLabel(isUpload)
+			fmtHandle := a.fmtNear
+			if a.cfg.LabelStyle == config.LabelUD {
+				fmtHandle = a.fmtCenter
+			}
+			if fmtHandle != 0 {
+				gpDrawString(gfx, a.gpFont, fmtHandle, indBrush, label, gpRectF{
+					X: float32(indX), Y: float32(rowY),
+					Width: float32(a.metrics.indicatorW), Height: float32(a.metrics.rowHeight),
+				})
+			}
 		}
 	}
 
@@ -1599,9 +1990,16 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 	rowF := float32(rowY)
 	rowHF := float32(a.metrics.rowHeight)
 
-	if a.textBrush != 0 {
+	valBrush := a.downValBrush
+	if isUpload {
+		valBrush = a.upValBrush
+	}
+	if valBrush == 0 {
+		valBrush = a.textBrush
+	}
+	if valBrush != 0 {
 		if a.fmtFar != 0 {
-			gpDrawString(gfx, a.gpFont, a.fmtFar, a.textBrush, speed.Value, gpRectF{
+			gpDrawString(gfx, a.gpFont, a.fmtFar, valBrush, speed.Value, gpRectF{
 				X: valX, Y: rowF, Width: valW, Height: rowHF,
 			})
 		}
@@ -1611,7 +2009,7 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 				unitFont = a.gpFont
 			}
 			if a.fmtCenter != 0 {
-				gpDrawString(gfx, unitFont, a.fmtCenter, a.textBrush, speed.Unit, gpRectF{
+				gpDrawString(gfx, unitFont, a.fmtCenter, valBrush, speed.Unit, gpRectF{
 					X:      float32(startX),
 					Y:      float32(rowY + a.metrics.rowHeight),
 					Width:  float32(a.metrics.itemWidth),
@@ -1621,7 +2019,7 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 		} else if a.fmtNear != 0 {
 			unitX := valX + valW + float32(a.metrics.unitGap)
 			unitW := float32(a.metrics.unitWidth)
-			gpDrawString(gfx, a.gpFont, a.fmtNear, a.textBrush, speed.Unit, gpRectF{
+			gpDrawString(gfx, a.gpFont, a.fmtNear, valBrush, speed.Unit, gpRectF{
 				X: unitX, Y: rowF, Width: unitW, Height: rowHF,
 			})
 		}
@@ -1654,6 +2052,46 @@ func (a *App) openContextMenu() {
 	case cmdRunSpeedTest:
 		a.OpenSettingsWindow(true)
 		return
+	case cmdCustomizeWidget:
+		if a.settings != nil {
+			a.settings.ShowCustomize()
+		}
+		return
+	case cmdOpenPosition:
+		if a.settings != nil {
+			a.settings.ShowPosition()
+		}
+		return
+	case cmdPosTray:
+		if next.WidgetPosition == config.PositionCustom {
+			next.PositionOffsetX = 0
+		}
+		next.WidgetPosition = config.PositionNearTray
+	case cmdPosLeft:
+		if next.WidgetPosition == config.PositionCustom {
+			next.PositionOffsetX = 0
+		}
+		next.WidgetPosition = config.PositionLeft
+	case cmdPosCustom:
+		if next.WidgetPosition != config.PositionCustom {
+			if a.hasLastCustomOffset {
+				next.PositionOffsetX = config.ClampPositionOffsetX(a.lastCustomOffset)
+			} else {
+				next.PositionOffsetX = a.captureCurrentCustomOffset()
+			}
+		}
+		next.WidgetPosition = config.PositionCustom
+		a.lastCustomOffset = next.PositionOffsetX
+		a.hasLastCustomOffset = true
+	case cmdLockPosition:
+		next.LockPosition = !next.LockPosition
+	case cmdPosResetOffset:
+		if next.WidgetPosition == config.PositionCustom {
+			next.WidgetPosition = config.PositionNearTray
+		}
+		next.PositionOffsetX = 0
+		a.hasLastCustomOffset = false
+		a.lastCustomOffset = 0
 	case cmdShowBoth:
 		next.DisplayMode = config.ModeBoth
 	case cmdDownloadOnly:
@@ -1704,6 +2142,15 @@ func (a *App) openContextMenu() {
 
 // ApplyConfig persists updated user preferences and refreshes the taskbar overlay, tray tooltip, and settings UI.
 func (a *App) ApplyConfig(next config.Config) {
+	a.applyConfig(next, true)
+}
+
+// ApplyConfigPreview applies visual preferences live (e.g., while scrubbing sliders) without writing disk on every frame.
+func (a *App) ApplyConfigPreview(next config.Config) {
+	a.applyConfig(next, false)
+}
+
+func (a *App) applyConfig(next config.Config, save bool) {
 	if !config.ValidDisplayMode(next.DisplayMode) {
 		next.DisplayMode = a.cfg.DisplayMode
 	}
@@ -1713,13 +2160,51 @@ func (a *App) ApplyConfig(next config.Config) {
 	if !config.ValidLabelStyle(next.LabelStyle) {
 		next.LabelStyle = a.cfg.LabelStyle
 	}
+	if !config.ValidArrowStyle(next.ArrowStyle) {
+		next.ArrowStyle = a.cfg.ArrowStyle
+	}
 	if !config.ValidLayout(next.Layout) {
 		next.Layout = a.cfg.Layout
 	}
 	if !config.ValidThemeMode(next.Theme) {
 		next.Theme = a.cfg.Theme
 	}
+	if !config.ValidWidgetPosition(next.WidgetPosition) {
+		next.WidgetPosition = a.cfg.WidgetPosition
+	}
+	if !config.ValidFontWeight(next.FontWeight) {
+		next.FontWeight = a.cfg.FontWeight
+	}
+	if !config.ValidWidgetPadding(next.WidgetPadding) {
+		next.WidgetPadding = a.cfg.WidgetPadding
+	}
+	if !config.ValidWidgetStyle(next.WidgetStyle) {
+		next.WidgetStyle = a.cfg.WidgetStyle
+	}
+	if !config.ValidWidgetColor(next.WidgetColor) {
+		next.WidgetColor = a.cfg.WidgetColor
+	}
+	if !config.ValidColorTarget(next.ColorTarget) {
+		next.ColorTarget = a.cfg.ColorTarget
+	}
+	next.PositionOffsetX = config.ClampPositionOffsetX(next.PositionOffsetX)
+	next.FontSize = config.NormalizeFontSize(next.FontSize)
+	next.FontFamily = config.NormalizeFontFamily(next.FontFamily)
+	next.ItemSpacing = config.NormalizeSpacing(next.ItemSpacing, config.MaxItemSpacing)
+	next.LabelGap = config.NormalizeSpacing(next.LabelGap, config.MaxLabelGap)
+	next.WidgetOpacity = config.NormalizeWidgetOpacity(next.WidgetOpacity)
+	next.DownloadColor = config.NormalizeColorValue(next.DownloadColor)
+	next.UploadColor = config.NormalizeColorValue(next.UploadColor)
+	next = config.Normalize(next)
 	if next == a.cfg {
+		if save && a.dirtyConfig {
+			if a.cfgPath != "" {
+				_ = config.SaveTo(a.cfgPath, a.cfg)
+			} else {
+				_ = config.Save(a.cfg)
+			}
+			a.dirtyConfig = false
+		}
 		return
 	}
 
@@ -1738,10 +2223,15 @@ func (a *App) ApplyConfig(next config.Config) {
 
 	wasHidden := a.cfg.DisplayMode == config.ModeHide
 	a.cfg = next
-	if a.cfgPath != "" {
-		_ = config.SaveTo(a.cfgPath, a.cfg)
+	if save {
+		if a.cfgPath != "" {
+			_ = config.SaveTo(a.cfgPath, a.cfg)
+		} else {
+			_ = config.Save(a.cfg)
+		}
+		a.dirtyConfig = false
 	} else {
-		_ = config.Save(a.cfg)
+		a.dirtyConfig = true
 	}
 
 	if wasHidden && a.cfg.DisplayMode != config.ModeHide {
@@ -1760,9 +2250,19 @@ func (a *App) ApplyConfig(next config.Config) {
 		return
 	}
 
-	colors := a.currentColors
+	colors := a.resolvedOverlayColors()
 	if colors.TextARGB == 0 {
-		colors = ColorsForTheme(a.isLightTheme)
+		hc, _, _ := DetectHighContrast()
+		colors = ApplyWidgetAppearanceColorsEx(
+			ColorsForTheme(a.isLightTheme),
+			a.cfg.WidgetStyle,
+			a.cfg.WidgetColor,
+			a.cfg.DownloadColor,
+			a.cfg.UploadColor,
+			a.cfg.ColorTarget,
+			a.cfg.WidgetOpacity,
+			hc,
+		)
 	}
 	a.rebuildDrawingResourcesWithColors(a.currentDPI, colors, a.lastTaskbarWidth, a.lastTaskbarHeight)
 	a.hasPos = false
@@ -1847,9 +2347,33 @@ func (a *App) releaseRenderResources() {
 		_, _, _ = procGdipDeleteBrush.Call(a.textBrush)
 		a.textBrush = 0
 	}
+	if a.downValBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.downValBrush)
+		a.downValBrush = 0
+	}
+	if a.upValBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.upValBrush)
+		a.upValBrush = 0
+	}
+	if a.downBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.downBrush)
+		a.downBrush = 0
+	}
+	if a.upBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.upBrush)
+		a.upBrush = 0
+	}
 	if a.hoverBrush != 0 {
 		_, _, _ = procGdipDeleteBrush.Call(a.hoverBrush)
 		a.hoverBrush = 0
+	}
+	if a.pillBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.pillBrush)
+		a.pillBrush = 0
+	}
+	if a.pillBorderBrush != 0 {
+		_, _, _ = procGdipDeleteBrush.Call(a.pillBorderBrush)
+		a.pillBorderBrush = 0
 	}
 	if a.upBitmap != 0 {
 		_, _, _ = procGdipDisposeImage.Call(a.upBitmap)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -52,6 +53,9 @@ func TestWin32StructSizes(t *testing.T) {
 	if got := unsafe.Sizeof(windowPos{}); got != 40 {
 		t.Fatalf("sizeof(windowPos) = %d, want 40", got)
 	}
+	if got := unsafe.Sizeof(chooseColorW{}); got != 72 {
+		t.Fatalf("sizeof(chooseColorW) = %d, want 72", got)
+	}
 	if got := unsafe.Offsetof(windowPos{}.Cx); got != 24 {
 		t.Fatalf("offsetof(windowPos.Cx) = %d, want 24", got)
 	}
@@ -73,6 +77,14 @@ func TestEmbeddedPhosphorIconsParseAndRasterize(t *testing.T) {
 	iconPaths := []string{
 		assets.IconArrowUpBold,
 		assets.IconArrowDownBold,
+		assets.IconCaretUpBold,
+		assets.IconCaretDownBold,
+		assets.IconCaretLeftBold,
+		assets.IconCaretRightBold,
+		assets.IconCaretUpFill,
+		assets.IconCaretDownFill,
+		assets.IconArrowFatUpFill,
+		assets.IconArrowFatDownFill,
 		assets.IconGaugeBold,
 		assets.IconSunBold,
 		assets.IconMoonBold,
@@ -489,22 +501,17 @@ func TestSettingsWindowSceneAndHitTest(t *testing.T) {
 			if isLight {
 				name = "light.png"
 			}
-			pix := unsafe.Slice((*byte)(sw.pBits), int(sw.dibW)*int(sw.dibH)*4)
-			img := image.NewNRGBA(image.Rect(0, 0, int(sw.dibW), int(sw.dibH)))
-			for i := 0; i < len(pix); i += 4 {
-				img.Pix[i+0] = pix[i+2]
-				img.Pix[i+1] = pix[i+1]
-				img.Pix[i+2] = pix[i+0]
-				img.Pix[i+3] = 255
-			}
-			if f, err := os.Create(filepath.Join(outDir, name)); err == nil {
-				_ = png.Encode(f, img)
-				_ = f.Close()
-			}
+			saveSettingsPreviewPNG(sw, filepath.Join(outDir, name))
 		}
 
-		if len(sw.controls) < 19 {
-			t.Fatalf("expected >=19 interactive controls, got %d", len(sw.controls))
+		if len(sw.controls) < 10 {
+			t.Fatalf("expected >=10 interactive controls on General tab, got %d", len(sw.controls))
+		}
+		// Verify Show/Label/Layout/Unit were moved off the Main/General screen.
+		for _, c := range sw.controls {
+			if c.action == actModeBoth || c.action == actLabelDropdown || c.action == actLayoutStackU || c.action == actUnitBytes {
+				t.Fatalf("widget control %d should not appear on Main/General screen", c.action)
+			}
 		}
 		// Verify every control hit-tests cleanly at its center.
 		for _, c := range sw.controls {
@@ -796,32 +803,87 @@ func TestDashboardControlsAndConfigPersistence(t *testing.T) {
 		_, _, _ = procGdipDeleteGraphics.Call(gfx)
 	}
 
-	// Verify every interactive control exists in win.controls and hit-testing finds it.
-	expectedActions := []controlAction{
-		actThemeLight, actThemeDark, actThemeSystem,
-		actSpeedTestToggle,
-		actModeBoth, actModeDownload, actModeUpload, actModeHide,
-		actLabelArrows, actLabelUD, actLabelWords,
-		actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
-		actUnitBytes, actUnitBits,
-		actAutoStart, actGitHub, actSponsor, actLinkedIn,
+	checkControlsHitTest := func(expectedActions []controlAction, forbidden []controlAction, tabName string) {
+		seen := make(map[controlAction]bool, len(win.controls))
+		for _, c := range win.controls {
+			for _, f := range forbidden {
+				if c.action == f {
+					t.Fatalf("%s tab unexpectedly contains moved action %d", tabName, f)
+				}
+			}
+			if c.bounds.Width() <= 0 || c.bounds.Height() <= 0 {
+				t.Fatalf("%s control action %d has empty bounds %+v", tabName, c.action, c.bounds)
+			}
+			cx := c.bounds.Left + c.bounds.Width()/2
+			cy := c.bounds.Top + c.bounds.Height()/2
+			if got := win.hitTest(cx, cy); got != c.action {
+				t.Fatalf("%s hitTest(%d,%d) = %d, want %d", tabName, cx, cy, got, c.action)
+			}
+			seen[c.action] = true
+		}
+		for _, act := range expectedActions {
+			if !seen[act] {
+				t.Fatalf("expected interactive control action %d missing from %s tab", act, tabName)
+			}
+		}
 	}
-	seen := make(map[controlAction]bool, len(win.controls))
-	for _, c := range win.controls {
-		if c.bounds.Width() <= 0 || c.bounds.Height() <= 0 {
-			t.Fatalf("control action %d has empty bounds %+v", c.action, c.bounds)
-		}
-		cx := c.bounds.Left + c.bounds.Width()/2
-		cy := c.bounds.Top + c.bounds.Height()/2
-		if got := win.hitTest(cx, cy); got != c.action {
-			t.Fatalf("hitTest(%d,%d) = %d, want %d", cx, cy, got, c.action)
-		}
-		seen[c.action] = true
+
+	// Verify General (Main) screen contains only Gauge + Header + Nav + Footer (no Show/Label/Layout/Unit).
+	checkControlsHitTest(
+		[]controlAction{
+			actThemeLight, actThemeDark, actThemeSystem,
+			actTabGeneral, actTabCustomize, actTabPosition,
+			actSpeedTestToggle,
+			actAutoStart, actGitHub, actSponsor, actLinkedIn,
+		},
+		[]controlAction{actModeBoth, actLabelDropdown, actLayoutStackU, actUnitBytes, actPosTray},
+		"General",
+	)
+
+	// Verify Customize tab top controls exist and hit-test cleanly.
+	win.handleAction(actTabCustomize)
+	win.ensureDrawResources(96, false)
+	var cGfx uintptr
+	st, _, _ := procGdipGetImageGraphicsContext.Call(win.gpBitmap, uintptr(unsafe.Pointer(&cGfx)))
+	if st != 0 || cGfx == 0 {
+		t.Fatalf("GdipGetImageGraphicsContext(Customize) failed: %d", st)
 	}
-	for _, act := range expectedActions {
-		if !seen[act] {
-			t.Fatalf("expected interactive control action %d missing from dashboard", act)
-		}
+	win.renderScene(cGfx, win.clientW, win.clientH, 96, false)
+	_, _, _ = procGdipDeleteGraphics.Call(cGfx)
+	checkControlsHitTest(
+		[]controlAction{
+			actPreviewDarkBg, actPreviewLightBg,
+			actModeBoth, actModeDownload, actModeUpload, actModeHide,
+			actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
+			actLabelDropdown,
+			actUnitBytes, actUnitBits,
+		},
+		nil,
+		"Customize",
+	)
+
+	// Verify Position tab controls exist and hit-test cleanly.
+	win.handleAction(actTabPosition)
+	st, _, _ = procGdipGetImageGraphicsContext.Call(win.gpBitmap, uintptr(unsafe.Pointer(&cGfx)))
+	if st != 0 || cGfx == 0 {
+		t.Fatalf("GdipGetImageGraphicsContext(Position) failed: %d", st)
+	}
+	win.renderScene(cGfx, win.clientW, win.clientH, 96, false)
+	_, _, _ = procGdipDeleteGraphics.Call(cGfx)
+	checkControlsHitTest(
+		[]controlAction{
+			actPosTray, actPosLeft, actPosCustom,
+			actOffsetMinus, actOffsetReset, actOffsetPlus,
+			actLockPosition, actResetPosition,
+		},
+		nil,
+		"Position",
+	)
+	win.handleAction(actTabGeneral)
+	st, _, _ = procGdipGetImageGraphicsContext.Call(win.gpBitmap, uintptr(unsafe.Pointer(&cGfx)))
+	if st == 0 && cGfx != 0 {
+		win.renderScene(cGfx, win.clientW, win.clientH, 96, false)
+		_, _, _ = procGdipDeleteGraphics.Call(cGfx)
 	}
 
 	// Verify hover tooltips render cleanly for Light, Dark, and System theme buttons.
@@ -1968,5 +2030,790 @@ func TestThemeSwitcherAnimationCurvesAndFrames(t *testing.T) {
 	wantCyan := getDashboardPalette(true).brandCyan
 	if gotCyan != wantCyan {
 		t.Fatalf("mid-flight theme capsule pixel at (%d,%d) = 0x%08X, want 0x%08X", midX, midY, gotCyan, wantCyan)
+	}
+}
+
+func TestThirdPartyTaskbarWidgetDetectionAndAvoidance(t *testing.T) {
+	tb := rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080}
+	tray := rect{Left: 1660, Top: 1032, Right: 1920, Bottom: 1080}
+	dpi := uint32(96)
+
+	// 1. Third-party widget classifiers accept compact battery/sensor widgets while filtering chrome/skinners.
+	if isTaskbarWidgetExcludedWindow("BatteryMonitorWindow", "WirelessBattery.exe") {
+		t.Fatal("third-party BatteryMonitor window should not be excluded")
+	}
+	if !isTaskbarWidgetExcludedWindow("TranslucentTB", "TranslucentTB.exe") {
+		t.Fatal("TranslucentTB taskbar skinner should be excluded")
+	}
+	if !isTaskbarWidgetExcludedWindow("Shell_TrayWnd", "explorer.exe") {
+		t.Fatal("Shell_TrayWnd explorer window should be excluded")
+	}
+	if !isTaskbarWidgetExcludedWindow("Xaml_WindowedPopupClass", "explorer.exe") {
+		t.Fatal("transient Xaml_WindowedPopupClass should be excluded")
+	}
+	if !isTaskbarWidgetExcludedWindow("tooltips_class32", "SomeApp.exe") {
+		t.Fatal("tooltip windows should be excluded")
+	}
+	if !isTaskbarWidgetExcludedWindow("TaskbarFrame", "explorer.exe") {
+		t.Fatal("TaskbarFrame chrome should be excluded")
+	}
+
+	widgetPill := rect{Left: 1550, Top: 1036, Right: 1650, Bottom: 1076}
+	if !isCompactTaskbarWidgetRect(widgetPill, tb, dpi) {
+		t.Fatalf("expected compact widget pill %+v to pass rect check", widgetPill)
+	}
+	if isCompactTaskbarWidgetRect(tb, tb, dpi) {
+		t.Fatal("full-width taskbar overlay must not pass compact widget rect check")
+	}
+	tallApp := rect{Left: 1500, Top: 200, Right: 1650, Bottom: 1080}
+	if isCompactTaskbarWidgetRect(tallApp, tb, dpi) {
+		t.Fatal("tall non-taskbar window must not pass compact widget rect check")
+	}
+
+	// 2. UIA probe accepts SystemTray.* elements while ignoring app buttons and generic XAML controls
+	// adjacent to the chevron so dynamic app icons/tooltips cannot jump the widget position.
+	candidates := []trayCandidate{
+		{className: "Taskbar.TaskListButtonAutomationPeer", automationID: "Appid: Chrome", bounds: rect{Left: 860, Top: 1032, Right: 908, Bottom: 1080}},
+		{className: "Windows.UI.Xaml.Controls.Button", automationID: "PinnedAppNearTray", bounds: rect{Left: 1580, Top: 1036, Right: 1654, Bottom: 1076}},
+		{className: "SystemTray.ChevronIconView", automationID: "ShowHiddenIcons", bounds: rect{Left: 1660, Top: 1036, Right: 1692, Bottom: 1076}},
+		{className: "SystemTray.NormalIcon", automationID: "Network", bounds: rect{Left: 1696, Top: 1036, Right: 1732, Bottom: 1076}},
+	}
+	uxTray, uOK := computeTrayUnionFromCandidates(candidates, tb, dpi, false)
+	if !uOK || uxTray.Left != 1660 || uxTray.Right != 1732 {
+		t.Fatalf("expected strict SystemTray union [1660..1732], got %+v (ok=%v)", uxTray, uOK)
+	}
+
+	// 3. Collision-free placement avoids chained third-party widgets without pushing offscreen.
+	batteryWidget := rect{Left: 1550, Top: 1036, Right: 1650, Bottom: 1076}
+	gpuWidget := rect{Left: 1450, Top: 1036, Right: 1540, Bottom: 1076}
+	leftAppWidget := rect{Left: 8, Top: 1036, Right: 96, Bottom: 1076}
+	info := TaskbarInfo{
+		Valid:             true,
+		TaskbarRect:       tb,
+		TrayRect:          tray,
+		ThirdPartyWidgets: []rect{gpuWidget, batteryWidget, leftAppWidget},
+		MonitorRect:       rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+		DPI:               dpi,
+	}
+
+	x, _, vis := ComputeOverlayBoundsWithConfig(info, 120, 38, config.Default())
+	if !vis || x+120 > gpuWidget.Left {
+		t.Fatalf("expected default placement to clear both widgets (< %d), got x=%d (right=%d)", gpuWidget.Left, x, x+120)
+	}
+
+	// 4. Custom left placement avoids leftAppWidget, and PositionOffsetX shifts precisely.
+	leftCfg := config.Default()
+	leftCfg.WidgetPosition = config.PositionLeft
+	lx, _, lvis := ComputeOverlayBoundsWithConfig(info, 120, 38, leftCfg)
+	if !lvis || lx < leftAppWidget.Right {
+		t.Fatalf("expected PositionLeft to clear left widget (>= %d), got lx=%d", leftAppWidget.Right, lx)
+	}
+
+	leftCfg.PositionOffsetX = 24
+	lxShifted, _, _ := ComputeOverlayBoundsWithConfig(info, 120, 38, leftCfg)
+	if lxShifted != lx+24 {
+		t.Fatalf("expected +24 offset to yield x=%d, got %d", lx+24, lxShifted)
+	}
+
+	// 5. RTL placement avoids RTL widgets to the right of the tray.
+	rtlInfo := TaskbarInfo{
+		Valid:             true,
+		TaskbarRect:       tb,
+		TrayRect:          rect{Left: 0, Top: 1032, Right: 260, Bottom: 1080},
+		ThirdPartyWidgets: []rect{{Left: 268, Top: 1036, Right: 360, Bottom: 1076}},
+		MonitorRect:       rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+		DPI:               dpi,
+		RTL:               true,
+	}
+	rx, _, rvis := ComputeOverlayBoundsWithConfig(rtlInfo, 120, 38, config.Default())
+	if !rvis || rx < 360 {
+		t.Fatalf("expected RTL placement to clear widget (>= 360), got rx=%d", rx)
+	}
+
+	// 6. PositionCustom pins to the dragged taskbar offset without being pushed by third-party widgets.
+	customCfg := config.Default()
+	customCfg.WidgetPosition = config.PositionCustom
+	customCfg.PositionOffsetX = 1480
+	cx, _, cvis := ComputeOverlayBoundsWithConfig(info, 120, 38, customCfg)
+	if !cvis || cx != 1480 {
+		t.Fatalf("expected PositionCustom to stay pinned at 1480, got cx=%d (vis=%v)", cx, cvis)
+	}
+	customCfg.PositionOffsetX = 4000
+	cxClamped, _, _ := ComputeOverlayBoundsWithConfig(info, 120, 38, customCfg)
+	if cxClamped != 1920-120-4 {
+		t.Fatalf("expected PositionCustom offset 4000 to clamp to right taskbar margin %d, got %d", 1920-120-4, cxClamped)
+	}
+
+	// 7. Live Win32 taskbar query smoke test.
+	_ = QueryTaskbarInfo()
+}
+
+func TestOverlayDragMathAndPositionCustomPersistence(t *testing.T) {
+	tbH := rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080}
+	x, y := computeDraggedOverlayOrigin(false, 1500, 1037, -300, 25, tbH, 120, 38, 96)
+	if x != 1200 || y != 1037 {
+		t.Fatalf("unexpected horizontal drag origin: (%d,%d), want (1200,1037)", x, y)
+	}
+	// Clamping to left/right taskbar edges on extreme drag.
+	xLeft, _ := computeDraggedOverlayOrigin(false, 100, 1037, -500, 0, tbH, 120, 38, 96)
+	if xLeft != 4 {
+		t.Fatalf("expected left clamp at 4, got %d", xLeft)
+	}
+	xRight, _ := computeDraggedOverlayOrigin(false, 1700, 1037, 500, 0, tbH, 120, 38, 96)
+	if xRight != 1920-120-4 {
+		t.Fatalf("expected right clamp at %d, got %d", 1920-120-4, xRight)
+	}
+
+	dpOffset := customOffsetFromOverlayOrigin(false, x, y, tbH, 96)
+	if dpOffset != 1200 {
+		t.Fatalf("expected dpOffset 1200 at 96 DPI, got %d", dpOffset)
+	}
+
+	// 150% DPI round-trip with ComputeOverlayBoundsWithConfig.
+	dpScaled := customOffsetFromOverlayOrigin(false, 900, 1037, tbH, 144)
+	if dpScaled != 600 {
+		t.Fatalf("expected dpScaled 600 at 144 DPI, got %d", dpScaled)
+	}
+	cfgScaled := config.Default()
+	cfgScaled.WidgetPosition = config.PositionCustom
+	cfgScaled.PositionOffsetX = dpScaled
+	sx, _, svis := ComputeOverlayBoundsWithConfig(TaskbarInfo{
+		Valid:       true,
+		TaskbarRect: tbH,
+		MonitorRect: rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+		DPI:         144,
+	}, 180, 56, cfgScaled)
+	if !svis || sx != 900 {
+		t.Fatalf("expected 144 DPI round-trip x=900, got %d (vis=%v)", sx, svis)
+	}
+
+	// Vertical taskbar drag & custom offset round-trip.
+	tbV := rect{Left: 0, Top: 0, Right: 72, Bottom: 1080}
+	vx, vy := computeDraggedOverlayOrigin(true, 6, 400, 30, 150, tbV, 60, 44, 96)
+	if vx != 6 || vy != 550 {
+		t.Fatalf("unexpected vertical drag origin: (%d,%d), want (6,550)", vx, vy)
+	}
+	vOff := customOffsetFromOverlayOrigin(true, vx, vy, tbV, 96)
+	if vOff != 550 {
+		t.Fatalf("expected vertical custom offset 550, got %d", vOff)
+	}
+	cfgV := config.Default()
+	cfgV.WidgetPosition = config.PositionCustom
+	cfgV.PositionOffsetX = vOff
+	rx, ry, rvis := ComputeOverlayBoundsWithConfig(TaskbarInfo{
+		Valid:       true,
+		TaskbarRect: tbV,
+		MonitorRect: rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+		DPI:         96,
+	}, 60, 44, cfgV)
+	if !rvis || rx != 6 || ry != 550 {
+		t.Fatalf("expected vertical PositionCustom round-trip (6,550), got (%d,%d) vis=%v", rx, ry, rvis)
+	}
+}
+
+func TestOverlayFontWeightFamilySizePaddingAndStyle(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	families := AvailableOverlayFontFamilies()
+	if len(families) < 2 || families[0] != "Auto" {
+		t.Fatalf("expected Auto + installed font families, got %v", families)
+	}
+
+	_, regW := ResolveOverlayFontSpec("", config.WeightRegular)
+	_, medW := ResolveOverlayFontSpec("", config.WeightMedium)
+	_, boldW := ResolveOverlayFontSpec("", config.WeightBold)
+	if regW != 400 || boldW != 700 {
+		t.Fatalf("unexpected resolved Regular/Bold weights: reg=%d bold=%d", regW, boldW)
+	}
+	if medW != 400 && medW != 600 {
+		t.Fatalf("unexpected Medium weight: %d", medW)
+	}
+
+	renderAlphaSum := func(cfg config.Config) (int32, int64) {
+		app := NewApp(cfg, "", network.NewMonitor(), false)
+		app.fontFamily = ResolveTaskbarFontName()
+		app.currentSample = network.SpeedSample{DownloadBytesPerSec: 12_400_000, UploadBytesPerSec: 3_200_000}
+		app.rebuildDrawingResources(96, false, 1920, 48)
+		defer app.releaseRenderResources()
+		if app.gpFont == 0 || app.gpBitmap == 0 {
+			t.Fatalf("failed to create GDI+ overlay resources for cfg=%+v", cfg)
+		}
+		var gfx uintptr
+		st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+		}
+		_, _, _ = procGdipSetTextRenderingHint.Call(gfx, gpTextRenderingHintAntiAliasGridFit)
+		_, _, _ = procGdipGraphicsClear.Call(gfx, 0x00000000)
+		app.drawOverlayContent(gfx, app.formatRate(3_200_000), app.formatRate(12_400_000))
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+
+		pix := unsafe.Slice((*byte)(app.pBits), int(app.dibW)*int(app.dibH)*4)
+		var sum int64
+		for i := 3; i < len(pix); i += 4 {
+			sum += int64(pix[i])
+		}
+		return app.metrics.width, sum
+	}
+
+	cfgReg := config.Default()
+	cfgReg.FontWeight = config.WeightRegular
+	_, sumReg := renderAlphaSum(cfgReg)
+
+	cfgMed := config.Default()
+	cfgMed.FontWeight = config.WeightMedium
+	_, sumMed := renderAlphaSum(cfgMed)
+
+	cfgBold := config.Default()
+	cfgBold.FontWeight = config.WeightBold
+	_, sumBold := renderAlphaSum(cfgBold)
+
+	if !(sumReg > 0 && sumReg < sumMed && sumMed < sumBold) {
+		t.Fatalf("expected strictly increasing visual weight alpha sums (Regular < Medium < Bold), got reg=%d med=%d bold=%d", sumReg, sumMed, sumBold)
+	}
+
+	// Custom padding widths strictly order Tight < Normal < Wide.
+	cfgTight := config.Default()
+	cfgTight.WidgetPadding = config.PaddingTight
+	wTight, _ := renderAlphaSum(cfgTight)
+
+	wNorm, _ := renderAlphaSum(config.Default())
+
+	cfgWide := config.Default()
+	cfgWide.WidgetPadding = config.PaddingWide
+	wWide, _ := renderAlphaSum(cfgWide)
+	if !(wTight < wNorm && wNorm < wWide) {
+		t.Fatalf("expected width ordering Tight < Normal < Wide, got %d < %d < %d", wTight, wNorm, wWide)
+	}
+
+	// Custom FontSize increases rendered pixels, and StyleSoft softens foreground alpha.
+	cfgSmall := config.Default()
+	cfgSmall.FontSize = 10
+	wSmall, _ := renderAlphaSum(cfgSmall)
+	cfgLarge := config.Default()
+	cfgLarge.FontSize = 16
+	wLarge, _ := renderAlphaSum(cfgLarge)
+	if wLarge <= wSmall {
+		t.Fatalf("expected FontSize=16 width (%d) > FontSize=10 width (%d)", wLarge, wSmall)
+	}
+
+	cfgSoft := config.Default()
+	cfgSoft.WidgetStyle = config.StyleSoft
+	_, sumSoft := renderAlphaSum(cfgSoft)
+	if sumSoft <= 0 || sumSoft >= sumBold {
+		t.Fatalf("expected StyleSoft alpha sum (%d) strictly less than StyleSeamless (%d)", sumSoft, sumBold)
+	}
+
+	// StylePill initializes background pill brushes cleanly.
+	cfgPill := config.Default()
+	cfgPill.WidgetStyle = config.StylePill
+	pillApp := NewApp(cfgPill, "", network.NewMonitor(), false)
+	pillApp.rebuildDrawingResources(96, false, 1920, 48)
+	if pillApp.pillBrush == 0 || pillApp.pillBorderBrush == 0 {
+		pillApp.releaseRenderResources()
+		t.Fatal("expected StylePill to create pillBrush and pillBorderBrush")
+	}
+	pillApp.releaseRenderResources()
+
+	// FontItalic renders cleanly.
+	cfgItal := config.Default()
+	cfgItal.FontItalic = true
+	_, sumItal := renderAlphaSum(cfgItal)
+	if sumItal <= 0 {
+		t.Fatalf("expected FontItalic to render non-empty text, got alpha=%d", sumItal)
+	}
+
+	// Custom ItemSpacing and LabelGap adjust rendered overlay geometry cleanly.
+	measureOverlay := func(cfg config.Config) (int32, int32) {
+		a := NewApp(cfg, "", network.NewMonitor(), false)
+		a.fontFamily = ResolveTaskbarFontName()
+		a.currentSample = network.SpeedSample{DownloadBytesPerSec: 12_400_000, UploadBytesPerSec: 3_200_000}
+		a.rebuildDrawingResources(96, false, 1920, 48)
+		defer a.releaseRenderResources()
+		return a.metrics.width, a.metrics.height
+	}
+	cfgZeroGap := config.Default()
+	cfgZeroGap.ItemSpacing = 0
+	cfgZeroGap.LabelGap = 0
+	w0, h0 := measureOverlay(cfgZeroGap)
+
+	cfgWideGap := config.Default()
+	cfgWideGap.ItemSpacing = 12
+	cfgWideGap.LabelGap = 10
+	wWideGap, hWideGap := measureOverlay(cfgWideGap)
+	if wWideGap <= w0 || hWideGap <= h0 {
+		t.Fatalf("expected ItemSpacing=12/LabelGap=10 (%dx%d) > 0/0 (%dx%d)", wWideGap, hWideGap, w0, h0)
+	}
+
+	// All 7 Phosphor arrow SVG pairs rasterize cleanly.
+	for _, spec := range AllArrowStyleSpecs() {
+		upSVG, downSVG := PhosphorArrowAssetPaths(spec.Style)
+		uBmp, _, uErr := RasterizeSVGToBitmap(upSVG, 16, 16, 0xFFA3E635)
+		dBmp, _, dErr := RasterizeSVGToBitmap(downSVG, 16, 16, 0xFF22D3EE)
+		if uErr != nil || dErr != nil || uBmp == 0 || dBmp == 0 {
+			t.Fatalf("Phosphor arrow style %q rasterize failed: uErr=%v dErr=%v", spec.Style, uErr, dErr)
+		}
+		_, _, _ = procGdipDisposeImage.Call(uBmp)
+		_, _, _ = procGdipDisposeImage.Call(dBmp)
+	}
+}
+
+func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	cfgPath := filepath.Join(t.TempDir(), "custom_ui.json")
+	app := NewApp(config.Default(), cfgPath, network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	sw := NewSettingsWindow(app)
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	sw.ensureDrawResources(96, false)
+	defer sw.releaseDrawResources()
+
+	renderPage := func(isLight bool) {
+		sw.ensureDrawResources(96, isLight)
+		var gfx uintptr
+		st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+		}
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	}
+
+	assertControlsHitTest := func(want []controlAction, ctxName string) {
+		found := make(map[controlAction]bool, len(sw.controls))
+		for _, c := range sw.controls {
+			found[c.action] = true
+			if c.bounds.Left < 0 || c.bounds.Top < 0 || c.bounds.Right > sw.clientW || c.bounds.Bottom > sw.clientH {
+				t.Fatalf("%s control %d out of bounds: %+v", ctxName, c.action, c.bounds)
+			}
+			cx := (c.bounds.Left + c.bounds.Right) / 2
+			cy := (c.bounds.Top + c.bounds.Bottom) / 2
+			if got := sw.hitTest(cx, cy); got != c.action {
+				t.Fatalf("%s hitTest(%d,%d) = %d, want %d", ctxName, cx, cy, got, c.action)
+			}
+		}
+		for _, a := range want {
+			if !found[a] {
+				t.Fatalf("missing %s control action %d", ctxName, a)
+			}
+		}
+	}
+
+	// Switch to Customize tab via action handler and verify top controls hit-test cleanly.
+	sw.handleAction(actTabCustomize)
+	if sw.activeTab != tabCustomize {
+		t.Fatalf("expected activeTab=tabCustomize, got %d", sw.activeTab)
+	}
+	renderPage(false)
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_dark.png"))
+	}
+	assertControlsHitTest([]controlAction{
+		actTabGeneral, actTabCustomize, actTabPosition, actResetCustom,
+		actPreviewDarkBg, actPreviewLightBg,
+		actModeBoth, actModeDownload, actModeUpload, actModeHide,
+		actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
+		actLabelDropdown,
+		actUnitBytes, actUnitBits,
+		actFontDropdown, actWeightRegular, actWeightMedium, actWeightBold, actFontItalic,
+		actPageScrollbar,
+	}, "customize_top")
+
+	sw.handleAction(actPreviewLightBg)
+	if !sw.previewSurfaceIsLight(false) {
+		t.Fatal("expected actPreviewLightBg to switch preview background to Light")
+	}
+	sw.handleAction(actPreviewDarkBg)
+	if sw.previewSurfaceIsLight(true) {
+		t.Fatal("expected actPreviewDarkBg to switch preview background to Dark")
+	}
+	sw.previewBgOverride = 0
+
+	// Verify Label dropdown opens with the 4 Phosphor arrow styles + U/D + Up/Down and commits selection.
+	sw.handleAction(actLabelDropdown)
+	if !sw.labelPickerOpen {
+		t.Fatal("expected actLabelDropdown to open label style picker")
+	}
+	renderPage(false)
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_labels_open.png"))
+	}
+	var fatFillOpt *uiControl
+	var hasLabelBackdrop bool
+	labelOptCount := 0
+	for i := range sw.controls {
+		c := &sw.controls[i]
+		if c.action == actLabelOption {
+			labelOptCount++
+			if c.dataStr == "arrows:fat_fill" {
+				fatFillOpt = c
+			}
+		} else if c.action == actLabelDropdownDismiss {
+			hasLabelBackdrop = true
+		}
+	}
+	if !hasLabelBackdrop || labelOptCount != 6 || labelOptCount != len(allLabelPickerItems()) || fatFillOpt == nil {
+		t.Fatalf("unexpected label dropdown state (backdrop=%v count=%d want=%d fatFill=%v)",
+			hasLabelBackdrop, labelOptCount, len(allLabelPickerItems()), fatFillOpt != nil)
+	}
+	sw.handleControlAction(fatFillOpt)
+	if sw.labelPickerOpen || app.cfg.LabelStyle != config.LabelArrows || app.cfg.ArrowStyle != config.ArrowFatFill {
+		t.Fatalf("expected arrows:fat_fill selection, got open=%v style=%s arrow=%s",
+			sw.labelPickerOpen, app.cfg.LabelStyle, app.cfg.ArrowStyle)
+	}
+
+	// Scroll down into Typography & Surface to verify Size slider + Font dropdown.
+	sw.stepPageScroll(160)
+	renderPage(false)
+	var sizeBounds rect
+	for _, c := range sw.controls {
+		if c.action == actSliderFontSize {
+			sizeBounds = c.bounds
+			break
+		}
+	}
+	if sizeBounds.Empty() {
+		t.Fatal("expected actSliderFontSize visible after mid scroll")
+	}
+	sw.applySliderAtX(actSliderFontSize, sizeBounds, sizeBounds.Right-10, false)
+	if app.cfg.FontSize < 18 {
+		t.Fatalf("expected right-side size slider scrub to select >=18px, got %d", app.cfg.FontSize)
+	}
+	sw.applySliderAtX(actSliderFontSize, sizeBounds, sizeBounds.Left+scaleDPIInt(9, 96), true)
+	if app.cfg.FontSize != config.MinFontSize {
+		t.Fatalf("expected left edge of size slider to set MinFontSize=%d, got %d", config.MinFontSize, app.cfg.FontSize)
+	}
+
+	// Open installed Font dropdown, filter, hit-test rows, and commit selected font.
+	sw.handleAction(actFontDropdown)
+	if !sw.fontPickerOpen {
+		t.Fatal("expected actFontDropdown to open installed font picker")
+	}
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		renderPage(false)
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_fonts_open.png"))
+	}
+	sw.fontSearch = "consolas"
+	renderPage(false)
+	var pickedOption *uiControl
+	var hasBackdrop bool
+	for i := range sw.controls {
+		c := &sw.controls[i]
+		if c.action == actFontOption {
+			pickedOption = c
+		} else if c.action == actFontDropdownDismiss {
+			hasBackdrop = true
+		}
+	}
+	if !hasBackdrop || pickedOption == nil {
+		t.Fatalf("expected font picker backdrop and filtered option (backdrop=%v, option=%v)", hasBackdrop, pickedOption != nil)
+	}
+	sw.handleControlAction(pickedOption)
+	if sw.fontPickerOpen || !strings.EqualFold(app.cfg.FontFamily, pickedOption.dataStr) {
+		t.Fatalf("expected selecting font option to close picker and apply %q, got open=%v font=%q", pickedOption.dataStr, sw.fontPickerOpen, app.cfg.FontFamily)
+	}
+
+	sw.handleAction(actFontDropdown)
+	sw.handleAction(actFontDropdownDismiss)
+	if sw.fontPickerOpen {
+		t.Fatal("expected actFontDropdownDismiss to close font picker")
+	}
+
+	// Scroll down Customize page to reveal Opacity, Pill BG, Spacing, Color, and Footer controls.
+	if sw.pageMaxScroll[tabCustomize] <= 0 {
+		t.Fatalf("expected scrollable Customize content (maxScroll=%d)", sw.pageMaxScroll[tabCustomize])
+	}
+	sw.stepPageScroll(sw.pageMaxScroll[tabCustomize])
+	renderPage(false)
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_scrolled_dark.png"))
+	}
+	assertControlsHitTest([]controlAction{
+		actSliderItemSpacing, actItemSpacingReset,
+		actSliderLabelGap, actLabelGapReset,
+		actColorTargetIcon, actColorTargetValue, actColorTargetBoth,
+		actDownloadColorOption, actDownloadColorPicker,
+		actUploadColorOption, actUploadColorPicker,
+		actAutoStart, actGitHub, actSponsor, actLinkedIn,
+	}, "customize_bottom")
+
+	// Also verify Opacity + PillBG when scrolled mid-way.
+	sw.stepPageScroll(-sw.pageScroll[tabCustomize] + 240)
+	renderPage(false)
+	var opBounds rect
+	for _, c := range sw.controls {
+		if c.action == actSliderOpacity {
+			opBounds = c.bounds
+			break
+		}
+	}
+	if opBounds.Empty() {
+		t.Fatal("expected actSliderOpacity visible when scrolled to Typography & Surface")
+	}
+	sw.applySliderAtX(actSliderOpacity, opBounds, (opBounds.Left+opBounds.Right)/2, true)
+	if app.cfg.WidgetOpacity < 55 || app.cfg.WidgetOpacity > 65 {
+		t.Fatalf("expected midpoint of opacity slider [20..100] near 60%%, got %d%%", app.cfg.WidgetOpacity)
+	}
+
+	// Scroll to bottom again for Spacing and Colors interactions.
+	sw.stepPageScroll(sw.pageMaxScroll[tabCustomize])
+	renderPage(false)
+	var itemGapBounds, labelGapBounds rect
+	var dlCyanCtrl, ulRoseCtrl *uiControl
+	for i := range sw.controls {
+		c := &sw.controls[i]
+		switch c.action {
+		case actSliderItemSpacing:
+			itemGapBounds = c.bounds
+		case actSliderLabelGap:
+			labelGapBounds = c.bounds
+		case actDownloadColorOption:
+			if strings.EqualFold(c.dataStr, "#22D3EE") {
+				dlCyanCtrl = c
+			}
+		case actUploadColorOption:
+			if strings.EqualFold(c.dataStr, "#FB7185") {
+				ulRoseCtrl = c
+			}
+		}
+	}
+	sw.applySliderAtX(actSliderItemSpacing, itemGapBounds, itemGapBounds.Right-8, true)
+	if app.cfg.ItemSpacing < 18 {
+		t.Fatalf("expected right-side item spacing slider >= 18, got %d", app.cfg.ItemSpacing)
+	}
+	sw.applySliderAtX(actSliderLabelGap, labelGapBounds, labelGapBounds.Right-8, true)
+	if app.cfg.LabelGap < 12 {
+		t.Fatalf("expected right-side label gap slider >= 12, got %d", app.cfg.LabelGap)
+	}
+	if dlCyanCtrl == nil || ulRoseCtrl == nil {
+		t.Fatalf("expected Download Cyan & Upload Rose swatches (dl=%v ul=%v)", dlCyanCtrl != nil, ulRoseCtrl != nil)
+	}
+	sw.handleControlAction(dlCyanCtrl)
+	sw.handleControlAction(ulRoseCtrl)
+
+	for _, a := range []controlAction{
+		actFontSizeReset,
+		actWeightRegular,
+		actFontItalic,
+		actPillToggle,
+		actColorTargetValue,
+	} {
+		sw.handleAction(a)
+	}
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		sw.stepPageScroll(-sw.pageScroll[tabCustomize])
+		renderPage(true)
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_light.png"))
+	}
+	loaded, err := config.LoadFrom(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFrom failed: %v", err)
+	}
+	if loaded != app.cfg || loaded.FontWeight != config.WeightRegular || !loaded.FontItalic ||
+		loaded.WidgetStyle != config.StylePill || loaded.ColorTarget != config.ColorTargetValue ||
+		loaded.DownloadColor != "#22D3EE" || loaded.UploadColor != "#FB7185" ||
+		loaded.ArrowStyle != config.ArrowFatFill {
+		t.Fatalf("unexpected persisted customize config: %+v", loaded)
+	}
+
+	sw.handleAction(actColorTargetIcon)
+	if app.cfg.ColorTarget != config.ColorTargetIcon {
+		t.Fatalf("expected actColorTargetIcon to set ColorTargetIcon, got %q", app.cfg.ColorTarget)
+	}
+	sw.handleAction(actColorTargetBoth)
+	if app.cfg.ColorTarget != config.ColorTargetBoth {
+		t.Fatalf("expected actColorTargetBoth to set ColorTargetBoth, got %q", app.cfg.ColorTarget)
+	}
+
+	// Selecting Download-only disables the Upload/Download gap slider and Upload color row cleanly.
+	sw.handleAction(actModeDownload)
+	sw.stepPageScroll(sw.pageMaxScroll[tabCustomize])
+	renderPage(false)
+	for _, c := range sw.controls {
+		if c.action == actSliderItemSpacing {
+			t.Fatal("expected actSliderItemSpacing to be disabled when DisplayMode == ModeDownload")
+		}
+		if c.action == actUploadColorPicker {
+			t.Fatal("expected actUploadColorPicker to be disabled when DisplayMode == ModeDownload")
+		}
+	}
+
+	// Switch to Position tab and verify all position controls hit-test and persist cleanly.
+	sw.handleAction(actTabPosition)
+	if sw.activeTab != tabPosition {
+		t.Fatalf("expected activeTab=tabPosition, got %d", sw.activeTab)
+	}
+	renderPage(false)
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "position_dark.png"))
+		renderPage(true)
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "position_light.png"))
+		renderPage(false)
+	}
+	assertControlsHitTest([]controlAction{
+		actPosTray, actPosLeft, actPosCustom,
+		actOffsetMinus, actOffsetReset, actOffsetPlus,
+		actLockPosition, actResetPosition,
+		actAutoStart, actGitHub, actSponsor, actLinkedIn,
+	}, "position")
+
+	for _, a := range []controlAction{actPosLeft, actOffsetPlus, actOffsetPlus, actLockPosition} {
+		sw.handleAction(a)
+	}
+	if app.cfg.WidgetPosition != config.PositionLeft || app.cfg.PositionOffsetX != 16 || !app.cfg.LockPosition {
+		t.Fatalf("unexpected position config: %+v", app.cfg)
+	}
+
+	app.hasPos = true
+	app.currentDPI = 96
+	app.lastTaskbarRect = rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080}
+	app.lastX = 4
+	app.lastY = 1037
+	app.hasLastCustomOffset = false
+	sw.handleAction(actPosCustom)
+	if app.cfg.PositionOffsetX != 0 {
+		t.Fatalf("expected Left Side edge margin (x=4) to normalize to 0px on Custom, got %+v", app.cfg)
+	}
+	sw.handleAction(actResetPosition)
+
+	app.lastX = 1120
+	sw.handleAction(actPosCustom)
+	if app.cfg.WidgetPosition != config.PositionCustom || app.cfg.PositionOffsetX != 1120 {
+		t.Fatalf("expected actPosCustom to pin offset 1120, got %+v", app.cfg)
+	}
+	// Nudging or dragging updates lastCustomOffset; leaving to Near Tray resets offset to 0, and returning to Custom restores last position.
+	sw.handleAction(actOffsetMinus)
+	wantLast := app.cfg.PositionOffsetX
+	sw.handleAction(actPosTray)
+	if app.cfg.WidgetPosition != config.PositionNearTray || app.cfg.PositionOffsetX != 0 {
+		t.Fatalf("expected leaving PositionCustom to reset offset to 0, got %+v", app.cfg)
+	}
+	app.lastX = 4
+	sw.handleAction(actPosCustom)
+	if app.cfg.WidgetPosition != config.PositionCustom || app.cfg.PositionOffsetX != wantLast {
+		t.Fatalf("expected returning to Custom to restore last custom position %d, got %+v", wantLast, app.cfg)
+	}
+	sw.handleAction(actResetPosition)
+	if app.hasLastCustomOffset {
+		t.Fatal("expected actResetPosition to clear stored lastCustomOffset")
+	}
+
+	sw.handleAction(actTabCustomize)
+	sw.handleAction(actResetCustom)
+	if app.cfg != config.Default() {
+		t.Fatalf("expected reset actions to restore defaults, got %+v", app.cfg)
+	}
+}
+
+func TestEnumInstalledOverlayFontFamiliesAndFilter(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	families := AvailableOverlayFontFamilies()
+	if len(families) < 5 || families[0] != "Auto" {
+		t.Fatalf("expected Auto plus system installed fonts, got %v", families)
+	}
+	for i := 1; i < len(families); i++ {
+		if strings.HasPrefix(families[i], "@") {
+			t.Fatalf("vertical font %q should be excluded", families[i])
+		}
+		if i > 1 && strings.ToLower(families[i]) < strings.ToLower(families[i-1]) {
+			t.Fatalf("expected alphabetical font sorting: %q before %q", families[i-1], families[i])
+		}
+	}
+
+	filtered := FilterFontFamilies(families, "segoe")
+	if len(filtered) == 0 {
+		t.Fatalf("expected FilterFontFamilies('segoe') to find Windows Segoe fonts")
+	}
+	for _, f := range filtered {
+		if !strings.Contains(strings.ToLower(f), "segoe") {
+			t.Fatalf("unexpected non-matching font %q in filtered list", f)
+		}
+	}
+	autoMatch := FilterFontFamilies(families, "system")
+	if len(autoMatch) == 0 || autoMatch[0] != "Auto" {
+		t.Fatalf("expected 'system' query to match Auto, got %v", autoMatch)
+	}
+
+	ordered := OrderedFontPickerChoices(families, "")
+	if len(ordered) != len(families) || ordered[0] != "Auto" {
+		t.Fatalf("expected OrderedFontPickerChoices to preserve all %d unique families with Auto first, got len=%d", len(families), len(ordered))
+	}
+	if len(ordered) > 2 && !strings.Contains(strings.ToLower(ordered[1]), "segoe") {
+		t.Fatalf("expected Windows Segoe UI family prioritized near top of picker, got %q", ordered[1])
+	}
+}
+
+func saveSettingsPreviewPNG(sw *SettingsWindow, path string) {
+	if sw == nil || sw.pBits == nil || sw.dibW <= 0 || sw.dibH <= 0 {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	pix := unsafe.Slice((*byte)(sw.pBits), int(sw.dibW)*int(sw.dibH)*4)
+	img := image.NewNRGBA(image.Rect(0, 0, int(sw.dibW), int(sw.dibH)))
+	for i := 0; i < len(pix); i += 4 {
+		img.Pix[i+0] = pix[i+2]
+		img.Pix[i+1] = pix[i+1]
+		img.Pix[i+2] = pix[i+0]
+		img.Pix[i+3] = 255
+	}
+	if f, err := os.Create(path); err == nil {
+		_ = png.Encode(f, img)
+		_ = f.Close()
+	}
+}
+
+func TestWidgetOpacityAndColorAppearance(t *testing.T) {
+	darkBase := ColorsForTheme(false)
+	brand := ApplyWidgetAppearanceColors(darkBase, config.StyleSeamless, config.ColorBrand, 100, false)
+	if brand.TextARGB != darkBase.TextARGB || brand.DownARGB == darkBase.IconARGB || brand.UpARGB == darkBase.IconARGB {
+		t.Fatalf("expected ColorBrand to preserve crisp text and differentiate up/down accents: %+v", brand)
+	}
+
+	halfOpacity := ApplyWidgetAppearanceColors(darkBase, config.StylePill, config.ColorCyan, 50, false)
+	alpha := (halfOpacity.TextARGB >> 24) & 0xFF
+	if alpha < 120 || alpha > 135 {
+		t.Fatalf("expected ~50%% alpha (~128) at opacity 50, got %d", alpha)
+	}
+	if halfOpacity.TrayIconARGB != darkBase.TrayIconARGB {
+		t.Fatalf("expected tray icon alpha to stay crisp when widget opacity is 50%%")
+	}
+
+	hcColors := ApplyWidgetAppearanceColors(darkBase, config.StyleSoft, config.ColorRose, 60, true)
+	if (hcColors.TextARGB & 0x00FFFFFF) != (darkBase.TextARGB & 0x00FFFFFF) {
+		t.Fatalf("expected High Contrast mode to override ColorRose tint: got 0x%08X", hcColors.TextARGB)
+	}
+
+	sepBoth := ApplyWidgetAppearanceColorsEx(darkBase, config.StyleSeamless, config.ColorAuto, "#60A5FA", "#FB7185", config.ColorTargetBoth, 100, false)
+	if sepBoth.DownARGB != 0xFF60A5FA || sepBoth.DownValueARGB != 0xFF60A5FA ||
+		sepBoth.UpARGB != 0xFFFB7185 || sepBoth.UpValueARGB != 0xFFFB7185 {
+		t.Fatalf("expected ColorTargetBoth to colorize both icon and value: %+v", sepBoth)
+	}
+
+	sepIcon := ApplyWidgetAppearanceColorsEx(darkBase, config.StyleSeamless, config.ColorAuto, "#60A5FA", "#FB7185", config.ColorTargetIcon, 100, false)
+	if sepIcon.DownARGB != 0xFF60A5FA || sepIcon.UpARGB != 0xFFFB7185 ||
+		sepIcon.DownValueARGB != darkBase.TextARGB || sepIcon.UpValueARGB != darkBase.TextARGB {
+		t.Fatalf("expected ColorTargetIcon to keep value default and colorize icons only: %+v", sepIcon)
+	}
+
+	sepVal := ApplyWidgetAppearanceColorsEx(darkBase, config.StyleSeamless, config.ColorAuto, "#60A5FA", "#FB7185", config.ColorTargetValue, 100, false)
+	if sepVal.DownValueARGB != 0xFF60A5FA || sepVal.UpValueARGB != 0xFFFB7185 ||
+		sepVal.DownARGB != darkBase.IconARGB || sepVal.UpARGB != darkBase.IconARGB {
+		t.Fatalf("expected ColorTargetValue to keep labels/icons default and colorize values only: %+v", sepVal)
 	}
 }

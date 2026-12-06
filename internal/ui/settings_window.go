@@ -21,18 +21,44 @@ const (
 	repoURL           = "https://github.com/theshubh77/WhatsMySpeed"
 	linkedinURL       = "https://www.linkedin.com/in/theshubh77"
 
-	baseWindowW        = 626
-	baseWindowH        = 756
+	baseWindowW        = 636
+	baseWindowH        = 668
 	timerAnimID        = 10
 	animIntervalMs     = 16
 	switchAnimDuration = 0.16
 )
+
+type settingsTab int
+
+const (
+	tabGeneral settingsTab = iota
+	tabCustomize
+	tabPosition
+)
+
+type labelArrowBitmapPair struct {
+	style      config.ArrowStyle
+	upBmp      uintptr
+	upBuf      []byte
+	downBmp    uintptr
+	downBuf    []byte
+	selUpBmp   uintptr
+	selUpBuf   []byte
+	selDownBmp uintptr
+	selDownBuf []byte
+}
 
 type controlAction int
 
 const (
 	actNone controlAction = iota
 	actSpeedTestToggle
+	actTabGeneral
+	actTabCustomize
+	actTabPosition
+	actPreviewDarkBg
+	actPreviewLightBg
+	actPageScrollbar
 	actThemeLight
 	actThemeDark
 	actThemeSystem
@@ -40,6 +66,9 @@ const (
 	actModeDownload
 	actModeUpload
 	actModeHide
+	actLabelDropdown
+	actLabelOption
+	actLabelDropdownDismiss
 	actLabelArrows
 	actLabelUD
 	actLabelWords
@@ -49,6 +78,56 @@ const (
 	actLayoutCompact
 	actUnitBytes
 	actUnitBits
+	actPosTray
+	actPosLeft
+	actPosCustom
+	actLockPosition
+	actOffsetMinus
+	actOffsetReset
+	actOffsetPlus
+	actResetPosition
+	actFontPrev
+	actFontNext
+	actFontDropdown
+	actFontOption
+	actFontDropdownDismiss
+	actFontSearchFocus
+	actFontSearchClear
+	actFontScrollbar
+	actFontSizeMinus
+	actFontSizeReset
+	actFontSizePlus
+	actSliderFontSize
+	actSliderOpacity
+	actSliderItemSpacing
+	actItemSpacingReset
+	actSliderLabelGap
+	actLabelGapReset
+	actWeightRegular
+	actWeightMedium
+	actWeightBold
+	actFontItalic
+	actPillToggle
+	actPadTight
+	actPadNormal
+	actPadWide
+	actStyleSeamless
+	actStyleSoft
+	actStylePill
+	actColorTargetBoth
+	actColorTargetIcon
+	actColorTargetValue
+	actDownloadColorOption
+	actDownloadColorPicker
+	actUploadColorOption
+	actUploadColorPicker
+	actColorAuto
+	actColorBrand
+	actColorCyan
+	actColorLime
+	actColorAmber
+	actColorRose
+	actResetCustom
 	actAutoStart
 	actGitHub
 	actSponsor
@@ -59,6 +138,8 @@ type uiControl struct {
 	action   controlAction
 	bounds   rect
 	label    string
+	dataStr  string
+	dataInt  int
 	selected bool
 	isSwitch bool
 	isButton bool
@@ -139,17 +220,43 @@ func getDashboardPalette(isLight bool) dashboardPalette {
 // SettingsWindow implements the minimal, brand-styled WhatsMySpeed window with
 // a speedometer gauge, theme switcher, GitHub link, and taskbar configuration pills.
 type SettingsWindow struct {
-	app        *App
-	hwnd       uintptr
-	classReg   bool
-	hIconSmall uintptr
-	hIconBig   uintptr
-	dpi        uint32
-	clientW    int32
-	clientH    int32
-	hoveredAct controlAction
-	tracking   bool
-	controls   []uiControl
+	app            *App
+	hwnd           uintptr
+	classReg       bool
+	hIconSmall     uintptr
+	hIconBig       uintptr
+	dpi            uint32
+	clientW        int32
+	clientH        int32
+	hoveredAct     controlAction
+	hoveredDataStr string
+	tracking       bool
+	activeTab      settingsTab
+	fontFamilies   []string
+	controls       []uiControl
+
+	activeSlider       controlAction
+	activeSliderBounds rect
+	fontPickerOpen     bool
+	fontSearch         string
+	fontPickerScroll   int
+	hoveredFontIdx     int
+	fontTriggerBounds  rect
+	fontScrollTrack    rect
+	fontScrollDragging bool
+	fontPickerVisible  int
+	fontPickerTotal    int
+
+	labelPickerOpen    bool
+	hoveredLabelIdx    int
+	labelTriggerBounds rect
+	previewBgOverride  int
+	labelArrowCache    []labelArrowBitmapPair
+
+	pageScroll         [3]int32
+	pageMaxScroll      [3]int32
+	pageScrollTrack    rect
+	pageScrollDragging bool
 
 	// Offscreen DIB for flicker-free WM_PAINT.
 	memDC     uintptr
@@ -197,6 +304,10 @@ type SettingsWindow struct {
 	dlMetricBuf       []byte
 	ulMetricBmp       uintptr
 	ulMetricBuf       []byte
+	caretLeftBmp      uintptr
+	caretLeftBuf      []byte
+	caretRightBmp     uintptr
+	caretRightBuf     []byte
 	switchOnBmp       uintptr
 	switchOnBuf       []byte
 	switchOffBmp      uintptr
@@ -249,6 +360,8 @@ func NewSettingsWindow(app *App) *SettingsWindow {
 		stProgress: speedtest.Progress{
 			Phase: speedtest.PhaseIdle,
 		},
+		hoveredFontIdx:  -1,
+		hoveredLabelIdx: -1,
 		stGaugeScaleMax: 1000,
 		switchPos:       initPos,
 		switchFrom:      initPos,
@@ -265,6 +378,21 @@ func (w *SettingsWindow) isWindowLightTheme() bool {
 
 // Show displays and focuses the WhatsMySpeed window.
 func (w *SettingsWindow) Show(startSpeedTest bool) {
+	w.showWithTab(startSpeedTest, w.activeTab)
+}
+
+// ShowCustomize opens and focuses the WhatsMySpeed window directly on the Customize tab.
+func (w *SettingsWindow) ShowCustomize() {
+	w.showWithTab(false, tabCustomize)
+}
+
+// ShowPosition opens and focuses the WhatsMySpeed window directly on the Position tab.
+func (w *SettingsWindow) ShowPosition() {
+	w.showWithTab(false, tabPosition)
+}
+
+func (w *SettingsWindow) showWithTab(startSpeedTest bool, tab settingsTab) {
+	w.activeTab = tab
 	if w.hwnd == 0 {
 		if err := w.create(); err != nil {
 			return
@@ -661,9 +789,38 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 	case wmMouseMove:
 		x := int32(int16(lParam & 0xFFFF))
 		y := int32(int16((lParam >> 16) & 0xFFFF))
-		act := w.hitTest(x, y)
-		if act != w.hoveredAct {
+		if w.activeSlider != actNone {
+			w.applySliderAtX(w.activeSlider, w.activeSliderBounds, x, false)
+			return 0
+		}
+		if w.fontScrollDragging {
+			w.scrollFontPickerToY(y)
+			return 0
+		}
+		if w.pageScrollDragging {
+			w.scrollPageToY(y)
+			return 0
+		}
+		ctrl := w.hitTestControl(x, y)
+		act := actNone
+		dataStr := ""
+		hoverFontIdx := -1
+		hoverLabelIdx := -1
+		if ctrl != nil {
+			act = ctrl.action
+			dataStr = ctrl.dataStr
+			switch act {
+			case actFontOption:
+				hoverFontIdx = ctrl.dataInt
+			case actLabelOption:
+				hoverLabelIdx = ctrl.dataInt
+			}
+		}
+		if act != w.hoveredAct || !strings.EqualFold(dataStr, w.hoveredDataStr) || hoverFontIdx != w.hoveredFontIdx || hoverLabelIdx != w.hoveredLabelIdx {
 			w.hoveredAct = act
+			w.hoveredDataStr = dataStr
+			w.hoveredFontIdx = hoverFontIdx
+			w.hoveredLabelIdx = hoverLabelIdx
 			w.invalidate()
 		}
 		if !w.tracking {
@@ -679,14 +836,17 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 
 	case wmMouseLeave:
 		w.tracking = false
-		if w.hoveredAct != actNone {
+		if w.hoveredAct != actNone || w.hoveredDataStr != "" || w.hoveredFontIdx != -1 || w.hoveredLabelIdx != -1 {
 			w.hoveredAct = actNone
+			w.hoveredDataStr = ""
+			w.hoveredFontIdx = -1
+			w.hoveredLabelIdx = -1
 			w.invalidate()
 		}
 		return 0
 
 	case wmSetCursor:
-		if loWord(lParam) == 1 && w.hoveredAct != actNone {
+		if loWord(lParam) == 1 && (w.hoveredAct != actNone || w.activeSlider != actNone || w.fontScrollDragging || w.pageScrollDragging) {
 			hHand, _, _ := procLoadCursorW.Call(0, idcHand)
 			if hHand != 0 {
 				_, _, _ = procSetCursor.Call(hHand)
@@ -694,14 +854,134 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			}
 		}
 
+	case wmLButtonDown:
+		x := int32(int16(lParam & 0xFFFF))
+		y := int32(int16((lParam >> 16) & 0xFFFF))
+		if ctrl := w.hitTestControl(x, y); ctrl != nil {
+			if ctrl.action == actSliderFontSize || ctrl.action == actSliderOpacity || ctrl.action == actSliderItemSpacing || ctrl.action == actSliderLabelGap {
+				w.activeSlider = ctrl.action
+				w.activeSliderBounds = ctrl.bounds
+				_, _, _ = procSetCapture.Call(w.hwnd)
+				w.applySliderAtX(ctrl.action, ctrl.bounds, x, false)
+				return 0
+			}
+			if ctrl.action == actFontScrollbar {
+				w.fontScrollDragging = true
+				w.fontScrollTrack = ctrl.bounds
+				_, _, _ = procSetCapture.Call(w.hwnd)
+				w.scrollFontPickerToY(y)
+				return 0
+			}
+			if ctrl.action == actPageScrollbar {
+				w.pageScrollDragging = true
+				w.pageScrollTrack = ctrl.bounds
+				_, _, _ = procSetCapture.Call(w.hwnd)
+				w.scrollPageToY(y)
+				return 0
+			}
+		}
+		return 0
+
 	case wmLButtonUp:
 		x := int32(int16(lParam & 0xFFFF))
 		y := int32(int16((lParam >> 16) & 0xFFFF))
-		act := w.hitTest(x, y)
-		if act != actNone {
-			w.handleAction(act)
+		if w.activeSlider != actNone {
+			act := w.activeSlider
+			bounds := w.activeSliderBounds
+			w.activeSlider = actNone
+			_, _, _ = procReleaseCapture.Call()
+			w.applySliderAtX(act, bounds, x, true)
+			return 0
+		}
+		if w.fontScrollDragging {
+			w.fontScrollDragging = false
+			_, _, _ = procReleaseCapture.Call()
+			return 0
+		}
+		if w.pageScrollDragging {
+			w.pageScrollDragging = false
+			_, _, _ = procReleaseCapture.Call()
+			return 0
+		}
+		if ctrl := w.hitTestControl(x, y); ctrl != nil {
+			w.handleControlAction(ctrl)
 		}
 		return 0
+
+	case wmCaptureChanged, wmCancelMode:
+		if w.activeSlider != actNone {
+			w.activeSlider = actNone
+			if w.app != nil {
+				w.app.ApplyConfig(w.app.cfg)
+			}
+		}
+		w.fontScrollDragging = false
+		w.pageScrollDragging = false
+		return 0
+
+	case wmMouseWheel:
+		delta := int16((wParam >> 16) & 0xFFFF)
+		if delta != 0 {
+			step := 1
+			if delta < 0 {
+				step = -1
+			}
+			if w.activeTab == tabCustomize && w.fontPickerOpen {
+				w.stepFontPickerScroll(-step * 2)
+				return 0
+			}
+			if w.activeTab == tabCustomize && w.labelPickerOpen {
+				return 0
+			}
+			dpi := layoutDPIForClient(w.clientW, w.clientH, w.dpi)
+			scrollStep := scaleDPIInt(44, dpi)
+			if w.stepPageScroll(-int32(step) * scrollStep) {
+				return 0
+			}
+		}
+
+	case wmKeyDown:
+		if w.labelPickerOpen && uint32(wParam) == vkEscape {
+			w.labelPickerOpen = false
+			w.hoveredLabelIdx = -1
+			w.invalidate()
+			return 0
+		}
+		if w.fontPickerOpen {
+			switch uint32(wParam) {
+			case vkEscape:
+				w.fontPickerOpen = false
+				w.invalidate()
+				return 0
+			case vkBack:
+				if len(w.fontSearch) > 0 {
+					runes := []rune(w.fontSearch)
+					w.fontSearch = string(runes[:len(runes)-1])
+					w.fontPickerScroll = 0
+					w.invalidate()
+				}
+				return 0
+			case vkDown:
+				w.stepFontPickerScroll(1)
+				return 0
+			case vkUp:
+				w.stepFontPickerScroll(-1)
+				return 0
+			}
+		}
+
+	case wmChar:
+		if w.fontPickerOpen {
+			ch := rune(wParam)
+			if ch >= 32 && ch != 127 {
+				if len([]rune(w.fontSearch)) < 32 {
+					w.fontSearch += string(ch)
+					w.fontPickerScroll = 0
+					w.invalidate()
+				}
+				return 0
+			}
+		}
 
 	case wmSpeedTestUpdate:
 		if !w.isVisible() {
@@ -737,7 +1017,16 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 
 	case wmClose:
 		w.hoveredAct = actNone
+		w.hoveredDataStr = ""
+		w.hoveredFontIdx = -1
+		w.hoveredLabelIdx = -1
 		w.tracking = false
+		w.activeSlider = actNone
+		w.fontPickerOpen = false
+		w.fontSearch = ""
+		w.fontScrollDragging = false
+		w.labelPickerOpen = false
+		w.pageScrollDragging = false
 		w.syncSwitchState(false)
 		w.syncThemeState(false)
 		w.stopAnimTimer()
@@ -764,18 +1053,296 @@ func themeTooltipText(act controlAction) string {
 	}
 }
 
-func (w *SettingsWindow) hitTest(x, y int32) controlAction {
-	for _, c := range w.controls {
-		if c.bounds.Contains(x, y) {
-			return c.action
+func (w *SettingsWindow) hitTestControl(x, y int32) *uiControl {
+	// Reverse scan ensures topmost floating popovers win hit-testing over underlying card controls.
+	for i := len(w.controls) - 1; i >= 0; i-- {
+		if w.controls[i].bounds.Contains(x, y) {
+			return &w.controls[i]
 		}
 	}
+	return nil
+}
+
+func (w *SettingsWindow) hitTest(x, y int32) controlAction {
+	if c := w.hitTestControl(x, y); c != nil {
+		return c.action
+	}
 	return actNone
+}
+
+func (w *SettingsWindow) applySliderAtX(act controlAction, b rect, x int32, save bool) {
+	if w.app == nil {
+		return
+	}
+	dpi := layoutDPIForClient(w.clientW, w.clientH, w.dpi)
+	knobR := scaleDPIInt(9, dpi)
+	next := w.app.cfg
+	switch act {
+	case actSliderFontSize:
+		next.FontSize = sliderValueFromX(b, knobR, config.MinFontSize, config.MaxFontSize, x)
+	case actSliderOpacity:
+		next.WidgetOpacity = sliderValueFromX(b, knobR, config.MinWidgetOpacity, config.MaxWidgetOpacity, x)
+	case actSliderItemSpacing:
+		next.ItemSpacing = sliderValueFromX(b, knobR, 0, config.MaxItemSpacing, x)
+	case actSliderLabelGap:
+		next.LabelGap = sliderValueFromX(b, knobR, 0, config.MaxLabelGap, x)
+	default:
+		return
+	}
+	if save {
+		w.app.ApplyConfig(next)
+	} else {
+		w.app.ApplyConfigPreview(next)
+		w.invalidate()
+	}
+}
+
+func (w *SettingsWindow) stepPageScroll(delta int32) bool {
+	tab := int(w.activeTab)
+	if tab < 0 || tab >= len(w.pageScroll) {
+		return false
+	}
+	maxScroll := w.pageMaxScroll[tab]
+	if maxScroll <= 0 {
+		if w.pageScroll[tab] != 0 {
+			w.pageScroll[tab] = 0
+			w.invalidate()
+			return true
+		}
+		return false
+	}
+	next := w.pageScroll[tab] + delta
+	if next < 0 {
+		next = 0
+	} else if next > maxScroll {
+		next = maxScroll
+	}
+	if next != w.pageScroll[tab] {
+		w.pageScroll[tab] = next
+		w.invalidate()
+	}
+	return true
+}
+
+func (w *SettingsWindow) scrollPageToY(y int32) {
+	tab := int(w.activeTab)
+	if tab < 0 || tab >= len(w.pageScroll) || w.pageScrollTrack.Empty() {
+		return
+	}
+	maxScroll := w.pageMaxScroll[tab]
+	if maxScroll <= 0 {
+		return
+	}
+	t := float64(y-w.pageScrollTrack.Top) / float64(w.pageScrollTrack.Height())
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	next := int32(math.Round(t * float64(maxScroll)))
+	if next < 0 {
+		next = 0
+	} else if next > maxScroll {
+		next = maxScroll
+	}
+	if next != w.pageScroll[tab] {
+		w.pageScroll[tab] = next
+		w.invalidate()
+	}
+}
+
+func (w *SettingsWindow) stepFontPickerScroll(delta int) {
+	maxScroll := fontPickerMaxScroll(w.fontPickerTotal, w.fontPickerVisible)
+	next := clampFontPickerScroll(w.fontPickerScroll+delta, w.fontPickerTotal, w.fontPickerVisible)
+	if next != w.fontPickerScroll || next > maxScroll {
+		w.fontPickerScroll = next
+		w.invalidate()
+	}
+}
+
+func (w *SettingsWindow) scrollFontPickerToY(y int32) {
+	if w.fontScrollTrack.Empty() {
+		return
+	}
+	maxScroll := fontPickerMaxScroll(w.fontPickerTotal, w.fontPickerVisible)
+	if maxScroll <= 0 {
+		return
+	}
+	t := float64(y-w.fontScrollTrack.Top) / float64(w.fontScrollTrack.Height())
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	next := clampFontPickerScroll(int(math.Round(t*float64(maxScroll))), w.fontPickerTotal, w.fontPickerVisible)
+	if next != w.fontPickerScroll {
+		w.fontPickerScroll = next
+		w.invalidate()
+	}
+}
+
+func fontPickerMaxScroll(totalRows, visibleRows int) int {
+	if visibleRows <= 0 || totalRows <= visibleRows {
+		return 0
+	}
+	return totalRows - visibleRows
+}
+
+func clampFontPickerScroll(scroll, totalRows, visibleRows int) int {
+	maxScroll := fontPickerMaxScroll(totalRows, visibleRows)
+	if scroll < 0 {
+		return 0
+	}
+	if scroll > maxScroll {
+		return maxScroll
+	}
+	return scroll
+}
+
+func resolveInitialColorARGB(val string, isUpload, isLight bool) uint32 {
+	if argb, ok := ParseHexColorARGB(config.NormalizeColorValue(val)); ok {
+		return argb
+	}
+	if isUpload {
+		if isLight {
+			return 0xFF4D7C0F
+		}
+		return 0xFFA3E635
+	}
+	if isLight {
+		return 0xFF0E7490
+	}
+	return 0xFF22D3EE
+}
+
+func (w *SettingsWindow) handleControlAction(c *uiControl) {
+	if c == nil {
+		return
+	}
+	if w.app != nil {
+		switch c.action {
+		case actFontOption:
+			cfg := w.app.cfg
+			cfg.FontFamily = config.NormalizeFontFamily(c.dataStr)
+			w.fontPickerOpen = false
+			w.fontSearch = ""
+			w.app.ApplyConfig(cfg)
+			w.invalidate()
+			return
+		case actLabelOption:
+			cfg := w.app.cfg
+			parts := strings.SplitN(c.dataStr, ":", 2)
+			if len(parts) >= 1 && config.ValidLabelStyle(config.LabelStyle(parts[0])) {
+				cfg.LabelStyle = config.LabelStyle(parts[0])
+			}
+			if cfg.LabelStyle == config.LabelArrows && len(parts) == 2 && config.ValidArrowStyle(config.ArrowStyle(parts[1])) {
+				cfg.ArrowStyle = config.ArrowStyle(parts[1])
+			}
+			w.labelPickerOpen = false
+			w.hoveredLabelIdx = -1
+			w.app.ApplyConfig(cfg)
+			w.invalidate()
+			return
+		case actDownloadColorOption:
+			cfg := w.app.cfg
+			cfg.DownloadColor = config.NormalizeColorValue(c.dataStr)
+			w.app.ApplyConfig(cfg)
+			w.invalidate()
+			return
+		case actUploadColorOption:
+			cfg := w.app.cfg
+			cfg.UploadColor = config.NormalizeColorValue(c.dataStr)
+			w.app.ApplyConfig(cfg)
+			w.invalidate()
+			return
+		}
+	}
+	w.handleAction(c.action)
 }
 
 func (w *SettingsWindow) handleAction(act controlAction) {
 	cfg := w.app.cfg
 	switch act {
+	case actTabGeneral:
+		w.fontPickerOpen = false
+		w.labelPickerOpen = false
+		if w.activeTab != tabGeneral {
+			w.activeTab = tabGeneral
+			w.invalidate()
+		}
+		return
+	case actTabCustomize:
+		w.labelPickerOpen = false
+		if w.activeTab != tabCustomize {
+			w.activeTab = tabCustomize
+			w.invalidate()
+		}
+		return
+	case actTabPosition:
+		w.fontPickerOpen = false
+		w.labelPickerOpen = false
+		if w.activeTab != tabPosition {
+			w.activeTab = tabPosition
+			w.invalidate()
+		}
+		return
+	case actPreviewDarkBg:
+		w.previewBgOverride = 1
+		w.invalidate()
+		return
+	case actPreviewLightBg:
+		w.previewBgOverride = 2
+		w.invalidate()
+		return
+	case actLabelDropdown:
+		w.labelPickerOpen = !w.labelPickerOpen
+		if w.labelPickerOpen {
+			w.fontPickerOpen = false
+		}
+		w.hoveredLabelIdx = -1
+		w.invalidate()
+		return
+	case actLabelDropdownDismiss:
+		if w.labelPickerOpen {
+			w.labelPickerOpen = false
+			w.hoveredLabelIdx = -1
+			w.invalidate()
+		}
+		return
+	case actFontDropdown:
+		w.fontPickerOpen = !w.fontPickerOpen
+		if w.fontPickerOpen {
+			w.labelPickerOpen = false
+			w.fontFamilies = AvailableOverlayFontFamilies()
+			w.fontSearch = ""
+			w.fontPickerScroll = 0
+			normCur := config.NormalizeFontFamily(cfg.FontFamily)
+			if normCur != "" {
+				choices := OrderedFontPickerChoices(w.fontFamilies, "")
+				for idx, f := range choices {
+					if strings.EqualFold(f, normCur) && idx > 3 {
+						w.fontPickerScroll = idx - 2
+						break
+					}
+				}
+			}
+		}
+		w.invalidate()
+		return
+	case actFontDropdownDismiss:
+		if w.fontPickerOpen {
+			w.fontPickerOpen = false
+			w.fontSearch = ""
+			w.invalidate()
+		}
+		return
+	case actFontSearchFocus:
+		return
+	case actFontSearchClear:
+		w.fontSearch = ""
+		w.fontPickerScroll = 0
+		w.invalidate()
+		return
 	case actSpeedTestToggle:
 		w.stMu.Lock()
 		running := w.stRunning
@@ -818,6 +1385,153 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		cfg.SpeedUnit = config.UnitBytes
 	case actUnitBits:
 		cfg.SpeedUnit = config.UnitBits
+	case actPosTray:
+		if cfg.WidgetPosition == config.PositionCustom {
+			cfg.PositionOffsetX = 0
+		}
+		cfg.WidgetPosition = config.PositionNearTray
+	case actPosLeft:
+		if cfg.WidgetPosition == config.PositionCustom {
+			cfg.PositionOffsetX = 0
+		}
+		cfg.WidgetPosition = config.PositionLeft
+	case actPosCustom:
+		if cfg.WidgetPosition != config.PositionCustom && w.app != nil {
+			if w.app.hasLastCustomOffset {
+				cfg.PositionOffsetX = config.ClampPositionOffsetX(w.app.lastCustomOffset)
+			} else {
+				cfg.PositionOffsetX = w.app.captureCurrentCustomOffset()
+			}
+		}
+		cfg.WidgetPosition = config.PositionCustom
+		if w.app != nil {
+			w.app.lastCustomOffset = cfg.PositionOffsetX
+			w.app.hasLastCustomOffset = true
+		}
+	case actLockPosition:
+		cfg.LockPosition = !cfg.LockPosition
+	case actOffsetMinus:
+		cfg.PositionOffsetX = config.ClampPositionOffsetX(cfg.PositionOffsetX - 8)
+		if cfg.WidgetPosition == config.PositionCustom && w.app != nil {
+			w.app.lastCustomOffset = cfg.PositionOffsetX
+			w.app.hasLastCustomOffset = true
+		}
+	case actOffsetPlus:
+		cfg.PositionOffsetX = config.ClampPositionOffsetX(cfg.PositionOffsetX + 8)
+		if cfg.WidgetPosition == config.PositionCustom && w.app != nil {
+			w.app.lastCustomOffset = cfg.PositionOffsetX
+			w.app.hasLastCustomOffset = true
+		}
+	case actOffsetReset:
+		cfg.PositionOffsetX = 0
+		if cfg.WidgetPosition == config.PositionCustom && w.app != nil {
+			w.app.lastCustomOffset = 0
+			w.app.hasLastCustomOffset = true
+		}
+	case actResetPosition:
+		def := config.Default()
+		cfg.WidgetPosition = def.WidgetPosition
+		cfg.LockPosition = def.LockPosition
+		cfg.PositionOffsetX = def.PositionOffsetX
+		if w.app != nil {
+			w.app.lastCustomOffset = 0
+			w.app.hasLastCustomOffset = false
+		}
+	case actFontPrev:
+		cfg.FontFamily = cycleFontFamily(w.cachedFontFamilies(), cfg.FontFamily, -1)
+	case actFontNext:
+		cfg.FontFamily = cycleFontFamily(w.cachedFontFamilies(), cfg.FontFamily, 1)
+	case actFontSizeMinus:
+		cfg.FontSize = stepOverlayFontSize(cfg.FontSize, -1)
+	case actFontSizePlus:
+		cfg.FontSize = stepOverlayFontSize(cfg.FontSize, 1)
+	case actFontSizeReset:
+		cfg.FontSize = 0
+	case actItemSpacingReset:
+		cfg.ItemSpacing = config.AutoSpacing
+	case actLabelGapReset:
+		cfg.LabelGap = config.AutoSpacing
+	case actWeightRegular:
+		cfg.FontWeight = config.WeightRegular
+	case actWeightMedium:
+		cfg.FontWeight = config.WeightMedium
+	case actWeightBold:
+		cfg.FontWeight = config.WeightBold
+	case actFontItalic:
+		cfg.FontItalic = !cfg.FontItalic
+	case actPillToggle:
+		if cfg.WidgetStyle == config.StylePill {
+			cfg.WidgetStyle = config.StyleSeamless
+		} else {
+			cfg.WidgetStyle = config.StylePill
+		}
+	case actPadTight:
+		cfg.WidgetPadding = config.PaddingTight
+	case actPadNormal:
+		cfg.WidgetPadding = config.PaddingNormal
+	case actPadWide:
+		cfg.WidgetPadding = config.PaddingWide
+	case actStyleSeamless:
+		cfg.WidgetStyle = config.StyleSeamless
+	case actStyleSoft:
+		cfg.WidgetStyle = config.StyleSoft
+	case actStylePill:
+		cfg.WidgetStyle = config.StylePill
+	case actColorTargetBoth:
+		cfg.ColorTarget = config.ColorTargetBoth
+	case actColorTargetIcon:
+		cfg.ColorTarget = config.ColorTargetIcon
+	case actColorTargetValue:
+		cfg.ColorTarget = config.ColorTargetValue
+	case actDownloadColorPicker:
+		initARGB := resolveInitialColorARGB(cfg.DownloadColor, false, w.previewSurfaceIsLight(w.isWindowLightTheme()))
+		if hex, ok := pickCustomColorDialog(w.hwnd, initARGB); ok {
+			cfg.DownloadColor = config.NormalizeColorValue(hex)
+			w.app.ApplyConfig(cfg)
+		}
+		return
+	case actUploadColorPicker:
+		initARGB := resolveInitialColorARGB(cfg.UploadColor, true, w.previewSurfaceIsLight(w.isWindowLightTheme()))
+		if hex, ok := pickCustomColorDialog(w.hwnd, initARGB); ok {
+			cfg.UploadColor = config.NormalizeColorValue(hex)
+			w.app.ApplyConfig(cfg)
+		}
+		return
+	case actColorAuto:
+		cfg.WidgetColor = config.ColorAuto
+	case actColorBrand:
+		cfg.WidgetColor = config.ColorBrand
+	case actColorCyan:
+		cfg.WidgetColor = config.ColorCyan
+	case actColorLime:
+		cfg.WidgetColor = config.ColorLime
+	case actColorAmber:
+		cfg.WidgetColor = config.ColorAmber
+	case actColorRose:
+		cfg.WidgetColor = config.ColorRose
+	case actResetCustom:
+		def := config.Default()
+		cfg.DisplayMode = def.DisplayMode
+		cfg.LabelStyle = def.LabelStyle
+		cfg.ArrowStyle = def.ArrowStyle
+		cfg.Layout = def.Layout
+		cfg.SpeedUnit = def.SpeedUnit
+		cfg.FontFamily = def.FontFamily
+		cfg.FontWeight = def.FontWeight
+		cfg.FontItalic = def.FontItalic
+		cfg.FontSize = def.FontSize
+		cfg.WidgetPadding = def.WidgetPadding
+		cfg.WidgetStyle = def.WidgetStyle
+		cfg.WidgetOpacity = def.WidgetOpacity
+		cfg.ItemSpacing = def.ItemSpacing
+		cfg.LabelGap = def.LabelGap
+		cfg.WidgetColor = def.WidgetColor
+		cfg.DownloadColor = def.DownloadColor
+		cfg.UploadColor = def.UploadColor
+		cfg.ColorTarget = def.ColorTarget
+		w.fontPickerOpen = false
+		w.fontSearch = ""
+		w.labelPickerOpen = false
 	case actAutoStart:
 		cfg.StartWithWindows = !cfg.StartWithWindows
 	case actGitHub:
@@ -833,6 +1547,77 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		return
 	}
 	w.app.ApplyConfig(cfg)
+}
+
+func (w *SettingsWindow) cachedFontFamilies() []string {
+	if len(w.fontFamilies) == 0 {
+		w.fontFamilies = AvailableOverlayFontFamilies()
+	}
+	return w.fontFamilies
+}
+
+func cycleFontFamily(families []string, current string, delta int) string {
+	if len(families) == 0 {
+		return ""
+	}
+	normCur := config.NormalizeFontFamily(current)
+	curIdx := 0
+	if normCur != "" {
+		for i, f := range families {
+			if strings.EqualFold(f, normCur) {
+				curIdx = i
+				break
+			}
+		}
+	}
+	nextIdx := (curIdx + delta) % len(families)
+	if nextIdx < 0 {
+		nextIdx += len(families)
+	}
+	return config.NormalizeFontFamily(families[nextIdx])
+}
+
+func stepOverlayFontSize(cur int, delta int) int {
+	base := cur
+	if base <= 0 {
+		base = 14
+	}
+	next := base + delta
+	if next < config.MinFontSize {
+		return config.MinFontSize
+	}
+	if next > config.MaxFontSize {
+		return config.MaxFontSize
+	}
+	return next
+}
+
+func formatOffsetLabel(offset int) string {
+	if offset == 0 {
+		return "0 px"
+	}
+	if offset > 0 {
+		return fmt.Sprintf("+%d px", offset)
+	}
+	return fmt.Sprintf("%d px", offset)
+}
+
+func formatFontFamilyLabel(family string) string {
+	norm := config.NormalizeFontFamily(family)
+	if norm == "" {
+		return "Auto"
+	}
+	if norm == "Segoe UI Variable Text" {
+		return "Segoe UI Var"
+	}
+	return norm
+}
+
+func formatFontSizeLabel(sz int) string {
+	if sz <= 0 {
+		return "Auto"
+	}
+	return fmt.Sprintf("%d px", sz)
 }
 
 func openExternalURL(hwnd uintptr, rawURL string) {
@@ -1174,24 +1959,24 @@ func (w *SettingsWindow) ensureDrawResources(dpi uint32, isLight bool) {
 		if fam == "" {
 			fam = ResolveTaskbarFontName()
 		}
-		w.fontTitle, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(24, dpi), 700)
-		w.fontBody, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(15, dpi), 600)
-		w.fontSmall, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(14, dpi), 600)
+		w.fontTitle, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(25, dpi), 700)
+		w.fontBody, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(16, dpi), 600)
+		w.fontSmall, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(15, dpi), 600)
 		w.fontCaption, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(15, dpi), 500)
 		w.fontCaps, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(13, dpi), 700)
-		w.fontGaugeHero, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(52, dpi), 700)
-		w.fontGaugeUnit, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(16, dpi), 600)
-		w.fontPillMetric, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(15, dpi), 700)
+		w.fontGaugeHero, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(54, dpi), 700)
+		w.fontGaugeUnit, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(17, dpi), 600)
+		w.fontPillMetric, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(16, dpi), 700)
 
 		pal := getDashboardPalette(isLight)
 
-		logoPx := scaleDPIInt(42, dpi)
+		logoPx := scaleDPIInt(44, dpi)
 		w.logoBmp, w.logoBuf, _ = DecodePNGToBitmap(assets.AppLogoPNG, logoPx, logoPx)
 		if w.logoBmp == 0 {
 			w.logoBmp, w.logoBuf, _ = RasterizeSVGToBitmap(assets.IconGaugeBold, logoPx, logoPx, pal.brandCyan)
 		}
 
-		thPx := scaleDPIInt(18, dpi)
+		thPx := scaleDPIInt(20, dpi)
 		w.thIconPx = thPx
 		w.sunBmp, w.sunBuf, _ = RasterizeSVGToBitmap(assets.IconSunBold, thPx, thPx, pal.textMuted)
 		w.sunSelBmp, w.sunSelBuf, _ = RasterizeSVGToBitmap(assets.IconSunBold, thPx, thPx, pal.accentText)
@@ -1200,20 +1985,44 @@ func (w *SettingsWindow) ensureDrawResources(dpi uint32, isLight bool) {
 		w.monBmp, w.monBuf, _ = RasterizeSVGToBitmap(assets.IconMonitorBold, thPx, thPx, pal.textMuted)
 		w.monSelBmp, w.monSelBuf, _ = RasterizeSVGToBitmap(assets.IconMonitorBold, thPx, thPx, pal.accentText)
 
-		ghPx := scaleDPIInt(18, dpi)
+		ghPx := scaleDPIInt(19, dpi)
 		w.githubBmp, w.githubBuf, _ = RasterizeSVGToBitmap(assets.IconGitHubLogoBold, ghPx, ghPx, pal.textPrimary)
-		htPx := scaleDPIInt(17, dpi)
+		htPx := scaleDPIInt(18, dpi)
 		w.heartBmp, w.heartBuf, _ = RasterizeSVGToBitmap(assets.IconHeartBold, htPx, htPx, pal.heartPink)
-		mhPx := scaleDPIInt(19, dpi)
+		mhPx := scaleDPIInt(20, dpi)
 		w.madeHeartBmp, w.madeHeartBuf, _ = RasterizeSVGToGradientBitmap(assets.IconHeartFill, mhPx, mhPx, pal.brandCyan, pal.brandLime)
 
-		smallArrowPx := scaleDPIInt(15, dpi)
+		smallArrowPx := scaleDPIInt(16, dpi)
 		w.dlSmallBmp, w.dlSmallBuf, _ = RasterizeSVGToBitmap(assets.IconArrowDownBold, smallArrowPx, smallArrowPx, pal.brandCyan)
 		w.ulSmallBmp, w.ulSmallBuf, _ = RasterizeSVGToBitmap(assets.IconArrowUpBold, smallArrowPx, smallArrowPx, pal.brandLime)
 
-		metricArrowPx := scaleDPIInt(18, dpi)
+		metricArrowPx := scaleDPIInt(19, dpi)
 		w.dlMetricBmp, w.dlMetricBuf, _ = RasterizeSVGToBitmap(assets.IconArrowDownBold, metricArrowPx, metricArrowPx, pal.brandCyan)
 		w.ulMetricBmp, w.ulMetricBuf, _ = RasterizeSVGToBitmap(assets.IconArrowUpBold, metricArrowPx, metricArrowPx, pal.brandLime)
+
+		caretPx := scaleDPIInt(16, dpi)
+		w.caretLeftBmp, w.caretLeftBuf, _ = RasterizeSVGToBitmap(assets.IconCaretLeftBold, caretPx, caretPx, pal.textPrimary)
+		w.caretRightBmp, w.caretRightBuf, _ = RasterizeSVGToBitmap(assets.IconCaretRightBold, caretPx, caretPx, pal.textPrimary)
+
+		labelArrowPx := scaleDPIInt(15, dpi)
+		for _, spec := range AllArrowStyleSpecs() {
+			upSVG, downSVG := PhosphorArrowAssetPaths(spec.Style)
+			upBmp, upBuf, _ := RasterizeSVGToBitmap(upSVG, labelArrowPx, labelArrowPx, pal.brandLime)
+			downBmp, downBuf, _ := RasterizeSVGToBitmap(downSVG, labelArrowPx, labelArrowPx, pal.brandCyan)
+			selUpBmp, selUpBuf, _ := RasterizeSVGToBitmap(upSVG, labelArrowPx, labelArrowPx, pal.accentText)
+			selDownBmp, selDownBuf, _ := RasterizeSVGToBitmap(downSVG, labelArrowPx, labelArrowPx, pal.accentText)
+			w.labelArrowCache = append(w.labelArrowCache, labelArrowBitmapPair{
+				style:      spec.Style,
+				upBmp:      upBmp,
+				upBuf:      upBuf,
+				downBmp:    downBmp,
+				downBuf:    downBuf,
+				selUpBmp:   selUpBmp,
+				selUpBuf:   selUpBuf,
+				selDownBmp: selDownBmp,
+				selDownBuf: selDownBuf,
+			})
+		}
 
 		swW, swH, swPad := toggleSwitchGeometry(dpi)
 		w.switchOnBmp, w.switchOnBuf, _ = renderToggleSwitchBitmap(swW, swH, swPad, pal.brandCyan, pal.knobARGB, true)
@@ -1667,16 +2476,13 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 
 	// 1. Minimal Header (Big Logo + App Name + Live Speed Pill + Light/Dark/System Theme Capsule)
 	hdrY := s(14)
-	iconSz := s(42)
+	iconSz := s(44)
 	if w.logoBmp != 0 {
 		_, _, _ = procGdipDrawImageRectI.Call(gfx, w.logoBmp, uintptr(marginX), uintptr(hdrY), uintptr(iconSz), uintptr(iconSz))
 	}
-	gpDrawString(gfx, w.fontTitle, fmtNear, bText, config.AppName, gpRectF{
-		X: float32(marginX + iconSz + s(12)), Y: float32(hdrY), Width: float32(s(190)), Height: float32(iconSz),
-	})
 
 	// Theme 3-icon capsule on far right
-	themeSegW := s(34)
+	themeSegW := s(32)
 	themeCapPad := s(4)
 	themeCapW := themeSegW*3 + themeCapPad*2
 	themeCapH := s(38)
@@ -1684,7 +2490,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	themeCapY := hdrY + (iconSz-themeCapH)/2
 	gpFillRoundedRect(gfx, bBadge, themeCapX, themeCapY, themeCapW, themeCapH, themeCapH/2)
 
-	thIconSz := s(18)
+	thIconSz := s(19)
 	themeItems := []struct {
 		mode   config.ThemeMode
 		action controlAction
@@ -1812,23 +2618,22 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		})
 	}
 
-	liveBadgeW := s(228)
+	liveBadgeW := s(206)
 	liveBadgeH := s(38)
-	liveBadgeX := themeCapX - s(10) - liveBadgeW
+	liveBadgeX := themeCapX - s(8) - liveBadgeW
 	liveBadgeY := themeCapY
+	titleX := marginX + iconSz + s(10)
+	gpDrawString(gfx, w.fontTitle, fmtTypo, bText, config.AppName, gpRectF{
+		X: float32(titleX), Y: float32(hdrY), Width: float32(liveBadgeX - titleX - s(4)), Height: float32(iconSz),
+	})
 	gpFillRoundedRect(gfx, bBadge, liveBadgeX, liveBadgeY, liveBadgeW, liveBadgeH, liveBadgeH/2)
 
 	dlLive := w.app.formatRate(w.app.currentSample.DownloadBytesPerSec).String()
 	ulLive := w.app.formatRate(w.app.currentSample.UploadBytesPerSec).String()
 	halfBadgeW := (liveBadgeW - s(12)) / 2
-	smallArrowSz := s(15)
+	smallArrowSz := s(16)
 	drawCenteredIconText(liveBadgeX+s(6), liveBadgeY, halfBadgeW, liveBadgeH, w.dlSmallBmp, smallArrowSz, s(4), w.fontSmall, bCyan, dlLive)
 	drawCenteredIconText(liveBadgeX+s(6)+halfBadgeW, liveBadgeY, halfBadgeW, liveBadgeH, w.ulSmallBmp, smallArrowSz, s(4), w.fontSmall, bLime, ulLive)
-
-	// 2. Big Speedometer Gauge Card
-	stCardY := s(68)
-	stCardH := s(330)
-	drawCard(marginX, stCardY, cardW, stCardH, s(16))
 
 	w.stMu.Lock()
 	stProg := w.stProgress
@@ -1836,231 +2641,278 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	stScaleMax := w.syncGaugeScaleLocked(stProg)
 	w.stMu.Unlock()
 
-	gaugeCX := float64(width) / 2.0
-	gaugeCY := float64(stCardY + s(118))
-	rOuter := float64(s(106))
-	rInner := float64(s(89))
+	cfg := w.app.cfg
 
-	if trackPath, err := buildGaugeArcPath(gaugeCX, gaugeCY, rOuter, rInner, 135.0, 270.0); err == nil && trackPath != 0 {
-		_, _, _ = procGdipFillPath.Call(gfx, bTrack, trackPath)
-		_, _, _ = procGdipDeletePath.Call(trackPath)
+	// 2. Minimal Top Navigation Capsule ([General | Customize | Position] + contextual Reset)
+	navY := s(66)
+	navH := s(38)
+	navCapPad := s(3)
+	navTabW := s(106)
+	navTabGap := s(4)
+	navCapW := navTabW*3 + navTabGap*2 + navCapPad*2
+	gpFillRoundedRect(gfx, bBadge, marginX, navY, navCapW, navH, navH/2)
+
+	navTabH := navH - navCapPad*2
+	navTabs := []uiControl{
+		{action: actTabGeneral, label: "Home", selected: w.activeTab == tabGeneral},
+		{action: actTabCustomize, label: "Customize", selected: w.activeTab == tabCustomize},
+		{action: actTabPosition, label: "Position", selected: w.activeTab == tabPosition},
+	}
+	for i := range navTabs {
+		tx := marginX + navCapPad + int32(i)*(navTabW+navTabGap)
+		navTabs[i].bounds = rect{Left: tx, Top: navY + navCapPad, Right: tx + navTabW, Bottom: navY + navCapPad + navTabH}
+		w.controls = append(w.controls, navTabs[i])
+		drawPill(navTabs[i])
+	}
+	if stRunning && w.activeTab != tabGeneral {
+		dotSz := s(6)
+		dotX := marginX + navCapPad + navTabW - s(14)
+		dotY := navY + (navH-dotSz)/2
+		gpFillRoundedRect(gfx, bCyan, dotX, dotY, dotSz, dotSz, dotSz/2)
 	}
 
-	tickR := rInner - float64(s(10))
-	tickSize := s(4)
-	for i := 0; i <= 8; i++ {
-		ang := (135.0 + float64(i)*270.0/8.0) * math.Pi / 180.0
-		tx := int32(math.Round(gaugeCX+tickR*math.Cos(ang))) - tickSize/2
-		ty := int32(math.Round(gaugeCY+tickR*math.Sin(ang))) - tickSize/2
-		gpFillRoundedRect(gfx, bTick, tx, ty, tickSize, tickSize, tickSize/2)
-	}
-
-	rawFrac, rawVal := targetGaugeStateScaled(stProg, stScaleMax)
-	gaugeFrac := rawFrac
-	displayVal := rawVal
-	if w.animTimerOn {
-		gaugeFrac = w.animGaugeFrac
-		displayVal = w.animDisplay
-	}
-	if gaugeFrac < 0 {
-		gaugeFrac = 0
-	} else if gaugeFrac > 1 {
-		gaugeFrac = 1
-	}
-
-	phaseLabel := "READY"
-	heroValue := "--"
-	heroUnit := "Mbps"
-
-	switch stProg.Phase {
-	case speedtest.PhasePing:
-		phaseLabel = "PING"
-		if displayVal > 0 {
-			heroValue = fmt.Sprintf("%.0f", displayVal)
+	if w.activeTab == tabCustomize || w.activeTab == tabPosition {
+		actH := s(34)
+		actY := navY + (navH-actH)/2
+		resetW := s(86)
+		resetX := marginX + cardW - resetW
+		resetAct := actResetCustom
+		if w.activeTab == tabPosition {
+			resetAct = actResetPosition
 		}
-		heroUnit = "ms"
-	case speedtest.PhasePause:
-		switch stProg.CompletedPhase {
+		resetCtrl := uiControl{
+			action: resetAct,
+			bounds: rect{Left: resetX, Top: actY, Right: resetX + resetW, Bottom: actY + actH},
+			label:  "Reset",
+		}
+		w.controls = append(w.controls, resetCtrl)
+		drawPill(resetCtrl)
+	}
+
+	contentY := s(112)
+	scrollViewTop := contentY
+	if w.activeTab == tabCustomize {
+		// Sticky Live Widget Preview (renders ONLY the styled widget + Dark/Light BG toggle)
+		prevY := contentY
+		prevH := s(100)
+		drawCard(marginX, prevY, cardW, prevH, s(16))
+		w.drawCustomizePreviewCard(gfx, pal, dpi, marginX, prevY, cardW, prevH, cfg, bBorder, bPill, bPillHover, bCyan, bText, bMuted, bAccentTxt, fmtNear, fmtCenter, fmtTypo)
+		scrollViewTop = prevY + prevH + s(10)
+	}
+
+	scrollViewBottom := height - s(14)
+	if scrollViewBottom < scrollViewTop+s(60) {
+		scrollViewBottom = scrollViewTop + s(60)
+	}
+	scrollClip := rect{Left: 0, Top: scrollViewTop, Right: width, Bottom: scrollViewBottom}
+
+	scrollY := w.pageScroll[w.activeTab]
+	if scrollY < 0 {
+		scrollY = 0
+		w.pageScroll[w.activeTab] = 0
+	}
+	contentStartY := scrollViewTop - scrollY
+
+	gpSetClipRect(gfx, scrollClip)
+
+	var bottomCardEnd int32
+	switch w.activeTab {
+	case tabCustomize:
+		bottomCardEnd = w.drawCustomizeScrollableContent(
+			gfx, pal, dpi, marginX, cardW, contentStartY, scrollClip, cfg,
+			bBorder, bCard, bPill, bPillHover, bCyan, bTrack, bSwitchOff, bKnob, bText, bMuted, bAccentTxt,
+			fmtNear, fmtCenter, fmtTypo,
+		)
+	case tabPosition:
+		bottomCardEnd = w.drawPositionScrollableContent(
+			gfx, pal, dpi, marginX, cardW, contentStartY, scrollClip, cfg,
+			bBorder, bCard, bPill, bPillHover, bCyan, bSwitchOff, bKnob, bText, bMuted, bAccentTxt,
+			fmtNear, fmtCenter, fmtTypo,
+		)
+	default:
+		// Main Screen (General): Clean Speedometer Gauge Card
+		stCardY := contentStartY
+		stCardH := s(336)
+		drawCard(marginX, stCardY, cardW, stCardH, s(16))
+
+		gaugeCX := float64(width) / 2.0
+		gaugeCY := float64(stCardY + s(118))
+		rOuter := float64(s(108))
+		rInner := float64(s(90))
+
+		if trackPath, err := buildGaugeArcPath(gaugeCX, gaugeCY, rOuter, rInner, 135.0, 270.0); err == nil && trackPath != 0 {
+			_, _, _ = procGdipFillPath.Call(gfx, bTrack, trackPath)
+			_, _, _ = procGdipDeletePath.Call(trackPath)
+		}
+
+		tickR := rInner - float64(s(10))
+		tickSize := s(4)
+		for i := 0; i <= 8; i++ {
+			ang := (135.0 + float64(i)*270.0/8.0) * math.Pi / 180.0
+			tx := int32(math.Round(gaugeCX+tickR*math.Cos(ang))) - tickSize/2
+			ty := int32(math.Round(gaugeCY+tickR*math.Sin(ang))) - tickSize/2
+			gpFillRoundedRect(gfx, bTick, tx, ty, tickSize, tickSize, tickSize/2)
+		}
+
+		rawFrac, rawVal := targetGaugeStateScaled(stProg, stScaleMax)
+		gaugeFrac := rawFrac
+		displayVal := rawVal
+		if w.animTimerOn {
+			gaugeFrac = w.animGaugeFrac
+			displayVal = w.animDisplay
+		}
+		if gaugeFrac < 0 {
+			gaugeFrac = 0
+		} else if gaugeFrac > 1 {
+			gaugeFrac = 1
+		}
+
+		phaseLabel := "READY"
+		heroValue := "--"
+		heroUnit := "Mbps"
+
+		switch stProg.Phase {
 		case speedtest.PhasePing:
 			phaseLabel = "PING"
 			if displayVal > 0 {
 				heroValue = fmt.Sprintf("%.0f", displayVal)
 			}
 			heroUnit = "ms"
+		case speedtest.PhasePause:
+			switch stProg.CompletedPhase {
+			case speedtest.PhasePing:
+				phaseLabel = "PING"
+				if displayVal > 0 {
+					heroValue = fmt.Sprintf("%.0f", displayVal)
+				}
+				heroUnit = "ms"
+			case speedtest.PhaseDownload:
+				phaseLabel = "PREPARING"
+				heroValue = "--"
+				heroUnit = "Mbps"
+			case speedtest.PhaseUpload:
+				phaseLabel = "UPLOAD"
+				heroValue, heroUnit = formatSpeedtestRate(displayVal)
+			default:
+				phaseLabel = "PREPARING"
+			}
 		case speedtest.PhaseDownload:
-			phaseLabel = "PREPARING"
-			heroValue = "--"
-			heroUnit = "Mbps"
+			phaseLabel = "DOWNLOAD"
+			heroValue, heroUnit = formatSpeedtestRate(displayVal)
 		case speedtest.PhaseUpload:
 			phaseLabel = "UPLOAD"
 			heroValue, heroUnit = formatSpeedtestRate(displayVal)
-		default:
-			phaseLabel = "PREPARING"
+		case speedtest.PhaseDone:
+			phaseLabel = "COMPLETED"
+			heroValue = "--"
+			heroUnit = "Mbps"
+		case speedtest.PhaseCancelled:
+			phaseLabel = "CANCELLED"
+			heroUnit = ""
+		case speedtest.PhaseError:
+			phaseLabel = "FAILED"
+			heroUnit = friendlySpeedtestError(stProg.Error)
 		}
-	case speedtest.PhaseDownload:
-		phaseLabel = "DOWNLOAD"
-		heroValue, heroUnit = formatSpeedtestRate(displayVal)
-	case speedtest.PhaseUpload:
-		phaseLabel = "UPLOAD"
-		heroValue, heroUnit = formatSpeedtestRate(displayVal)
-	case speedtest.PhaseDone:
-		phaseLabel = "COMPLETED"
-		heroValue = "--"
-		heroUnit = "Mbps"
-	case speedtest.PhaseCancelled:
-		phaseLabel = "CANCELLED"
-		heroUnit = ""
-	case speedtest.PhaseError:
-		phaseLabel = "FAILED"
-		heroUnit = friendlySpeedtestError(stProg.Error)
-	}
 
-	if gaugeFrac > 0.002 {
-		if activePath, err := buildGaugeArcPath(gaugeCX, gaugeCY, rOuter, rInner, 135.0, gaugeFrac*270.0); err == nil && activePath != 0 {
-			x0 := int32(math.Round(gaugeCX - rOuter))
-			y0 := int32(math.Round(gaugeCY - rOuter))
-			x1 := int32(math.Round(gaugeCX + rOuter))
-			y1 := int32(math.Round(gaugeCY + rOuter))
-			gradBrush, gErr := gpCreateLinearBrushI(x0, y0, x1, y1, pal.brandCyan, pal.brandLime)
-			if gErr == nil {
-				_, _, _ = procGdipFillPath.Call(gfx, gradBrush, activePath)
-				_, _, _ = procGdipDeleteBrush.Call(gradBrush)
-			} else {
-				_, _, _ = procGdipFillPath.Call(gfx, bCyan, activePath)
+		if gaugeFrac > 0.002 {
+			if activePath, err := buildGaugeArcPath(gaugeCX, gaugeCY, rOuter, rInner, 135.0, gaugeFrac*270.0); err == nil && activePath != 0 {
+				x0 := int32(math.Round(gaugeCX - rOuter))
+				y0 := int32(math.Round(gaugeCY - rOuter))
+				x1 := int32(math.Round(gaugeCX + rOuter))
+				y1 := int32(math.Round(gaugeCY + rOuter))
+				gradBrush, gErr := gpCreateLinearBrushI(x0, y0, x1, y1, pal.brandCyan, pal.brandLime)
+				if gErr == nil {
+					_, _, _ = procGdipFillPath.Call(gfx, gradBrush, activePath)
+					_, _, _ = procGdipDeleteBrush.Call(gradBrush)
+				} else {
+					_, _, _ = procGdipFillPath.Call(gfx, bCyan, activePath)
+				}
+				_, _, _ = procGdipDeletePath.Call(activePath)
 			}
-			_, _, _ = procGdipDeletePath.Call(activePath)
 		}
-	}
 
-	gpDrawString(gfx, w.fontCaps, fmtCenter, bMuted, phaseLabel, gpRectF{
-		X: float32(gaugeCX) - float32(s(80)), Y: float32(gaugeCY) - float32(s(54)),
-		Width: float32(s(160)), Height: float32(s(20)),
-	})
-	gpDrawString(gfx, w.fontGaugeHero, fmtCenter, bText, heroValue, gpRectF{
-		X: float32(gaugeCX) - float32(s(100)), Y: float32(gaugeCY) - float32(s(28)),
-		Width: float32(s(200)), Height: float32(s(56)),
-	})
-	if heroUnit != "" {
-		gpDrawString(gfx, w.fontGaugeUnit, fmtCenter, bMuted, heroUnit, gpRectF{
-			X: float32(gaugeCX) - float32(s(92)), Y: float32(gaugeCY) + float32(s(30)),
-			Width: float32(s(184)), Height: float32(s(22)),
+		gpDrawString(gfx, w.fontCaps, fmtCenter, bMuted, phaseLabel, gpRectF{
+			X: float32(gaugeCX) - float32(s(80)), Y: float32(gaugeCY) - float32(s(54)),
+			Width: float32(s(160)), Height: float32(s(20)),
 		})
-	}
-
-	metricY := stCardY + s(220)
-	metricH := s(38)
-	metricGap := s(10)
-	metricPad := s(20)
-	metricW := (cardW - metricPad*2 - metricGap*2) / 3
-
-	pingTxt := "Ping  --"
-	if stProg.PingMs > 0 {
-		pingTxt = fmt.Sprintf("Ping  %.0f ms", stProg.PingMs)
-	}
-	dlTxt := "--"
-	if stProg.DownloadMbps > 0 || stProg.Phase == speedtest.PhaseDone || stProg.Phase == speedtest.PhaseUpload || (stProg.Phase == speedtest.PhasePause && stProg.CompletedPhase != speedtest.PhasePing) {
-		dlTxt = formatSpeedtestMetric(stProg.DownloadMbps)
-	}
-	ulTxt := "--"
-	if stProg.UploadMbps > 0 || stProg.Phase == speedtest.PhaseDone {
-		ulTxt = formatSpeedtestMetric(stProg.UploadMbps)
-	}
-
-	metricArrowSz := s(18)
-	metricPills := []struct {
-		text    string
-		brush   uintptr
-		iconBmp uintptr
-	}{
-		{pingTxt, bMint, 0},
-		{dlTxt, bCyan, w.dlMetricBmp},
-		{ulTxt, bLime, w.ulMetricBmp},
-	}
-	for i, mp := range metricPills {
-		px := marginX + metricPad + int32(i)*(metricW+metricGap)
-		gpFillRoundedRect(gfx, bPill, px, metricY, metricW, metricH, metricH/2)
-		if mp.iconBmp != 0 {
-			drawCenteredIconText(px, metricY, metricW, metricH, mp.iconBmp, metricArrowSz, s(6), w.fontPillMetric, mp.brush, mp.text)
-		} else {
-			gpDrawString(gfx, w.fontPillMetric, fmtCenter, mp.brush, mp.text, gpRectF{
-				X: float32(px + s(4)), Y: float32(metricY), Width: float32(metricW - s(8)), Height: float32(metricH),
+		gpDrawString(gfx, w.fontGaugeHero, fmtCenter, bText, heroValue, gpRectF{
+			X: float32(gaugeCX) - float32(s(104)), Y: float32(gaugeCY) - float32(s(29)),
+			Width: float32(s(208)), Height: float32(s(58)),
+		})
+		if heroUnit != "" {
+			gpDrawString(gfx, w.fontGaugeUnit, fmtCenter, bMuted, heroUnit, gpRectF{
+				X: float32(gaugeCX) - float32(s(92)), Y: float32(gaugeCY) + float32(s(30)),
+				Width: float32(s(184)), Height: float32(s(24)),
 			})
 		}
-	}
 
-	btnW := s(200)
-	btnH := s(44)
-	btnX := (width - btnW) / 2
-	btnY := stCardY + s(270)
-	btnLabel := "Run Speed Test"
-	if stRunning {
-		btnLabel = "Cancel"
-	} else if stProg.Phase == speedtest.PhaseDone {
-		btnLabel = "Test Again"
-	}
-	stBtn := uiControl{
-		action:   actSpeedTestToggle,
-		bounds:   rect{Left: btnX, Top: btnY, Right: btnX + btnW, Bottom: btnY + btnH},
-		label:    btnLabel,
-		selected: !stRunning,
-		isButton: true,
-	}
-	w.controls = append(w.controls, stBtn)
-	drawPill(stBtn)
+		metricY := stCardY + s(222)
+		metricH := s(38)
+		metricGap := s(10)
+		metricPad := s(20)
+		metricW := (cardW - metricPad*2 - metricGap*2) / 3
 
-	// 3. Minimal Settings Card (4 horizontal label + capsule pill rows)
-	appCardY := stCardY + stCardH + s(12)
-	appCardH := s(224)
-	drawCard(marginX, appCardY, cardW, appCardH, s(16))
-
-	cfg := w.app.cfg
-	labelColW := s(68)
-	pillStartX := marginX + s(16) + labelColW
-	pillAreaW := cardW - s(32) - labelColW
-	pillH := s(38)
-
-	drawInlinePillRow := func(y int32, title string, items []uiControl) {
-		gpDrawString(gfx, w.fontSmall, fmtNear, bMuted, title, gpRectF{
-			X: float32(marginX + s(16)), Y: float32(y), Width: float32(labelColW - s(4)), Height: float32(pillH),
-		})
-		gap := s(8)
-		n := int32(len(items))
-		pw := (pillAreaW - gap*(n-1)) / n
-		for i := range items {
-			px := pillStartX + int32(i)*(pw+gap)
-			items[i].bounds = rect{Left: px, Top: y, Right: px + pw, Bottom: y + pillH}
-			w.controls = append(w.controls, items[i])
-			drawPill(items[i])
+		pingTxt := "Ping  --"
+		if stProg.PingMs > 0 {
+			pingTxt = fmt.Sprintf("Ping  %.0f ms", stProg.PingMs)
 		}
+		dlTxt := "--"
+		if stProg.DownloadMbps > 0 || stProg.Phase == speedtest.PhaseDone || stProg.Phase == speedtest.PhaseUpload || (stProg.Phase == speedtest.PhasePause && stProg.CompletedPhase != speedtest.PhasePing) {
+			dlTxt = formatSpeedtestMetric(stProg.DownloadMbps)
+		}
+		ulTxt := "--"
+		if stProg.UploadMbps > 0 || stProg.Phase == speedtest.PhaseDone {
+			ulTxt = formatSpeedtestMetric(stProg.UploadMbps)
+		}
+
+		metricArrowSz := s(19)
+		metricPills := []struct {
+			text    string
+			brush   uintptr
+			iconBmp uintptr
+		}{
+			{pingTxt, bMint, 0},
+			{dlTxt, bCyan, w.dlMetricBmp},
+			{ulTxt, bLime, w.ulMetricBmp},
+		}
+		for i, mp := range metricPills {
+			px := marginX + metricPad + int32(i)*(metricW+metricGap)
+			gpFillRoundedRect(gfx, bPill, px, metricY, metricW, metricH, metricH/2)
+			if mp.iconBmp != 0 {
+				drawCenteredIconText(px, metricY, metricW, metricH, mp.iconBmp, metricArrowSz, s(6), w.fontPillMetric, mp.brush, mp.text)
+			} else {
+				gpDrawString(gfx, w.fontPillMetric, fmtCenter, mp.brush, mp.text, gpRectF{
+					X: float32(px + s(4)), Y: float32(metricY), Width: float32(metricW - s(8)), Height: float32(metricH),
+				})
+			}
+		}
+
+		btnW := s(204)
+		btnH := s(44)
+		btnX := (width - btnW) / 2
+		btnY := stCardY + s(274)
+		btnLabel := "Run Speed Test"
+		if stRunning {
+			btnLabel = "Cancel"
+		} else if stProg.Phase == speedtest.PhaseDone {
+			btnLabel = "Test Again"
+		}
+		stBtn := uiControl{
+			action:   actSpeedTestToggle,
+			bounds:   rect{Left: btnX, Top: btnY, Right: btnX + btnW, Bottom: btnY + btnH},
+			label:    btnLabel,
+			selected: !stRunning,
+			isButton: true,
+		}
+		w.appendControlInView(stBtn, &scrollClip)
+		drawPill(stBtn)
+
+		bottomCardEnd = stCardY + stCardH
 	}
 
-	rowStep := s(50)
-	row0Y := appCardY + s(18)
-	drawInlinePillRow(row0Y, "Show", []uiControl{
-		{action: actModeBoth, label: "Both", selected: cfg.DisplayMode == config.ModeBoth},
-		{action: actModeDownload, label: "Download", selected: cfg.DisplayMode == config.ModeDownload},
-		{action: actModeUpload, label: "Upload", selected: cfg.DisplayMode == config.ModeUpload},
-		{action: actModeHide, label: "Hide", selected: cfg.DisplayMode == config.ModeHide},
-	})
-	drawInlinePillRow(row0Y+rowStep, "Label", []uiControl{
-		{action: actLabelArrows, label: "Arrows", selected: cfg.LabelStyle == config.LabelArrows},
-		{action: actLabelUD, label: "U / D", selected: cfg.LabelStyle == config.LabelUD},
-		{action: actLabelWords, label: "Up / Down", selected: cfg.LabelStyle == config.LabelWords},
-	})
-	drawInlinePillRow(row0Y+rowStep*2, "Layout", []uiControl{
-		{action: actLayoutStackU, label: "Up / Down", selected: cfg.Layout == config.LayoutStackedUp},
-		{action: actLayoutStackD, label: "Down / Up", selected: cfg.Layout == config.LayoutStackedDown},
-		{action: actLayoutInline, label: "Inline", selected: cfg.Layout == config.LayoutInline},
-		{action: actLayoutCompact, label: "Compact", selected: cfg.Layout == config.LayoutCompact},
-	})
-	drawInlinePillRow(row0Y+rowStep*3, "Unit", []uiControl{
-		{action: actUnitBytes, label: "Bytes/s (MB/s)", selected: cfg.SpeedUnit == config.UnitBytes},
-		{action: actUnitBits, label: "Bits/s (Mbps)", selected: cfg.SpeedUnit == config.UnitBits},
-	})
-
-	// 4. Clean Footer Row (Start with Windows + GitHub + Sponsor, faint divider, and Made with <heart> by Shubham Bhamare)
-	footY := appCardY + appCardH + s(12)
-	footTopH := s(56)
+	// 4. Clean Footer Row (inside scrollable viewport so lower controls never feel stuffed)
+	footY := bottomCardEnd + s(12)
+	footTopH := s(54)
 	footBotH := s(38)
 	footH := footTopH + footBotH
 	drawCard(marginX, footY, cardW, footH, s(16))
@@ -2070,12 +2922,12 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	swX := marginX + s(16)
 	swY := footY + (footTopH-swH)/2
 
-	w.controls = append(w.controls, uiControl{
+	w.appendControlInView(uiControl{
 		action:   actAutoStart,
-		bounds:   rect{Left: swX, Top: swY, Right: swX + s(220), Bottom: swY + swH},
+		bounds:   rect{Left: swX, Top: swY, Right: swX + s(230), Bottom: swY + swH},
 		isSwitch: true,
 		selected: autoStart,
-	})
+	}, &scrollClip)
 
 	if w.switchAnimating {
 		animPos := w.switchPos
@@ -2140,9 +2992,9 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		bounds:   rect{Left: spX, Top: pillFootY, Right: spX + spW, Bottom: pillFootY + pillFootH},
 		label:    "Sponsor",
 		iconBmp:  w.heartBmp,
-		iconSize: s(17),
+		iconSize: s(18),
 	}
-	w.controls = append(w.controls, spCtrl)
+	w.appendControlInView(spCtrl, &scrollClip)
 	drawPill(spCtrl)
 
 	ghW := s(116)
@@ -2152,9 +3004,9 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		bounds:   rect{Left: ghX, Top: pillFootY, Right: ghX + ghW, Bottom: pillFootY + pillFootH},
 		label:    "GitHub",
 		iconBmp:  w.githubBmp,
-		iconSize: s(18),
+		iconSize: s(19),
 	}
-	w.controls = append(w.controls, ghCtrl)
+	w.appendControlInView(ghCtrl, &scrollClip)
 	drawPill(ghCtrl)
 
 	autoLabelX := swX + swW + s(12)
@@ -2182,7 +3034,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	wMade := int32(math.Ceil(float64(wMadeF)))
 	wBy := int32(math.Ceil(float64(wByF)))
 	wAuth := int32(math.Ceil(float64(wAuthF)))
-	mhSz := s(19)
+	mhSz := s(20)
 	spGap := s(6)
 
 	totalCreditW := wMade + spGap + mhSz + spGap + wBy + spGap + wAuth
@@ -2207,11 +3059,11 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	curX += wBy + spGap
 
 	linkBounds := rect{Left: curX, Top: creditY, Right: curX + wAuth + s(2), Bottom: creditY + creditH}
-	w.controls = append(w.controls, uiControl{
+	w.appendControlInView(uiControl{
 		action: actLinkedIn,
 		bounds: linkBounds,
 		label:  partAuthor,
-	})
+	}, &scrollClip)
 	gpDrawString(gfx, w.fontCaption, fmtTypo, bCyan, partAuthor, gpRectF{
 		X: float32(curX), Y: float32(creditY), Width: float32(wAuth + s(4)), Height: float32(creditH),
 	})
@@ -2221,6 +3073,55 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	} else {
 		ulY := creditY + creditH - s(9)
 		gpFillRoundedRect(gfx, bFaintBorder, curX, ulY, wAuth, 1, 0)
+	}
+
+	gpResetClip(gfx)
+
+	totalContentH := (footY + footH) - contentStartY + s(4)
+	viewH := scrollClip.Height()
+	maxScroll := totalContentH - viewH
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	w.pageMaxScroll[w.activeTab] = maxScroll
+	if w.pageScroll[w.activeTab] > maxScroll {
+		w.pageScroll[w.activeTab] = maxScroll
+		w.invalidate()
+	}
+	if maxScroll > 0 && viewH > s(24) {
+		sbTop := scrollClip.Top + s(4)
+		sbBot := scrollClip.Bottom - s(4)
+		sbH := sbBot - sbTop
+		sbVisW := s(5)
+		sbVisX := width - s(11)
+		hitTrack := rect{Left: width - s(16), Top: sbTop, Right: width - s(2), Bottom: sbBot}
+		w.pageScrollTrack = hitTrack
+		w.controls = append(w.controls, uiControl{action: actPageScrollbar, bounds: hitTrack})
+		gpFillRoundedRect(gfx, bBadge, sbVisX, sbTop, sbVisW, sbH, sbVisW/2)
+
+		thumbH := sbH * viewH / totalContentH
+		if thumbH < s(32) {
+			thumbH = s(32)
+		}
+		if thumbH > sbH {
+			thumbH = sbH
+		}
+		thumbTravel := sbH - thumbH
+		thumbY := sbTop
+		if thumbTravel > 0 {
+			curScroll := scrollY
+			if curScroll > maxScroll {
+				curScroll = maxScroll
+			}
+			thumbY += thumbTravel * curScroll / maxScroll
+		}
+		thumbBrush := bMuted
+		if w.pageScrollDragging || w.hoveredAct == actPageScrollbar {
+			thumbBrush = bCyan
+		}
+		gpFillRoundedRect(gfx, thumbBrush, sbVisX, thumbY, sbVisW, thumbH, sbVisW/2)
+	} else {
+		w.pageScrollTrack = rect{}
 	}
 
 	if tipText := themeTooltipText(w.hoveredAct); tipText != "" {
@@ -2258,6 +3159,13 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 				break
 			}
 		}
+	}
+
+	if w.activeTab == tabCustomize && w.labelPickerOpen {
+		w.drawLabelPickerPopover(gfx, pal, width, height, dpi, cfg, bCard, bCyan, bBorder, bPillHover, bText, bAccentTxt, fmtNear, fmtTypo)
+	}
+	if w.activeTab == tabCustomize && w.fontPickerOpen {
+		w.drawFontPickerPopover(gfx, pal, width, height, dpi, bCard, bCyan, bBorder, bBadge, bPillHover, bText, bMuted, bAccentTxt, fmtNear, fmtCenter, fmtTypo)
 	}
 }
 
@@ -2298,6 +3206,7 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 		&w.moonBmp, &w.moonSelBmp, &w.monBmp, &w.monSelBmp,
 		&w.githubBmp, &w.heartBmp, &w.madeHeartBmp,
 		&w.dlSmallBmp, &w.ulSmallBmp, &w.dlMetricBmp, &w.ulMetricBmp,
+		&w.caretLeftBmp, &w.caretRightBmp,
 		&w.switchOnBmp, &w.switchOffBmp, &w.switchOffHoverBmp,
 	} {
 		if *b != 0 {
@@ -2312,9 +3221,24 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 	w.githubBuf, w.heartBuf, w.madeHeartBuf = nil, nil, nil
 	w.dlSmallBuf, w.ulSmallBuf = nil, nil
 	w.dlMetricBuf, w.ulMetricBuf = nil, nil
+	w.caretLeftBuf, w.caretRightBuf = nil, nil
 	w.switchOnBuf, w.switchOffBuf, w.switchOffHoverBuf = nil, nil, nil
 	w.switchAnimBuf = nil
 	w.themeSlideBuf, w.themeIconBlendBuf = nil, nil
+	for i := range w.labelArrowCache {
+		for _, b := range []*uintptr{
+			&w.labelArrowCache[i].upBmp,
+			&w.labelArrowCache[i].downBmp,
+			&w.labelArrowCache[i].selUpBmp,
+			&w.labelArrowCache[i].selDownBmp,
+		} {
+			if *b != 0 {
+				_, _, _ = procGdipDisposeImage.Call(*b)
+				*b = 0
+			}
+		}
+	}
+	w.labelArrowCache = nil
 	w.thIconPx = 0
 	w.resDPI = 0
 }

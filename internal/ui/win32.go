@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"unsafe"
 
@@ -52,6 +53,7 @@ const (
 	wmWindowPosChanged      = 0x0047
 	wmNotify                = 0x004E
 	wmKeyDown               = 0x0100
+	wmChar                  = 0x0102
 	wmTimer                 = 0x0113
 	wmMouseMove             = 0x0200
 	wmLButtonDown           = 0x0201
@@ -60,6 +62,8 @@ const (
 	wmRButtonDown           = 0x0204
 	wmRButtonUp             = 0x0205
 	wmMButtonDown           = 0x0207
+	wmMouseWheel            = 0x020A
+	wmCaptureChanged        = 0x0215
 	wmPowerBroadcast        = 0x0218
 	wmMouseLeave            = 0x02A3
 	wmDpiChanged            = 0x02E0
@@ -92,6 +96,7 @@ const (
 
 	waInactive = 0
 
+	vkBack   = 0x08
 	vkReturn = 0x0D
 	vkEscape = 0x1B
 	vkSpace  = 0x20
@@ -99,6 +104,10 @@ const (
 	vkUp     = 0x26
 	vkRight  = 0x27
 	vkDown   = 0x28
+
+	defaultCharset   = 1
+	symbolCharset    = 2
+	trueTypeFontType = 0x0004
 
 	maNoActivate = 3
 
@@ -227,10 +236,14 @@ const (
 	dpiAwarenessPerMonitorAwareV2 = ^uintptr(3) // -4
 	dpiAwarenessPerMonitorAware   = ^uintptr(2) // -3
 
-	idcArrow = 32512
-	idcHand  = 32649
+	idcArrow   = 32512
+	idcSizeAll = 32646
+	idcHand    = 32649
 
 	lfFaceSize = 32
+
+	ccRgbInit  = 0x00000001
+	ccFullOpen = 0x00000002
 )
 
 var (
@@ -242,6 +255,7 @@ var (
 	modOle32    = windows.NewLazySystemDLL("ole32.dll")
 	modOleAut32 = windows.NewLazySystemDLL("oleaut32.dll")
 	modComctl32 = windows.NewLazySystemDLL("comctl32.dll")
+	modComdlg32 = windows.NewLazySystemDLL("comdlg32.dll")
 	modUxtheme  = windows.NewLazySystemDLL("uxtheme.dll")
 
 	procGetModuleHandleW              = modKernel32.NewProc("GetModuleHandleW")
@@ -306,6 +320,8 @@ var (
 	procInvalidateRect                = modUser32.NewProc("InvalidateRect")
 	procUpdateLayeredWindow           = modUser32.NewProc("UpdateLayeredWindow")
 	procTrackMouseEvent               = modUser32.NewProc("TrackMouseEvent")
+	procSetCapture                    = modUser32.NewProc("SetCapture")
+	procReleaseCapture                = modUser32.NewProc("ReleaseCapture")
 	procGetCursorPos                  = modUser32.NewProc("GetCursorPos")
 	procDestroyIcon                   = modUser32.NewProc("DestroyIcon")
 	procSendMessageW                  = modUser32.NewProc("SendMessageW")
@@ -324,6 +340,7 @@ var (
 	procBitBlt              = modGdi32.NewProc("BitBlt")
 	procCreateRectRgn       = modGdi32.NewProc("CreateRectRgn")
 	procRectInRegion        = modGdi32.NewProc("RectInRegion")
+	procEnumFontFamiliesExW = modGdi32.NewProc("EnumFontFamiliesExW")
 
 	procShellNotifyIconW             = modShell32.NewProc("Shell_NotifyIconW")
 	procSHAppBarMessage              = modShell32.NewProc("SHAppBarMessage")
@@ -339,6 +356,7 @@ var (
 	procSysFreeString        = modOleAut32.NewProc("SysFreeString")
 	procSysStringLen         = modOleAut32.NewProc("SysStringLen")
 	procInitCommonControlsEx = modComctl32.NewProc("InitCommonControlsEx")
+	procChooseColorW         = modComdlg32.NewProc("ChooseColorW")
 	procSetWindowTheme       = modUxtheme.NewProc("SetWindowTheme")
 	procOpenThemeData        = modUxtheme.NewProc("OpenThemeData")
 	procCloseThemeData       = modUxtheme.NewProc("CloseThemeData")
@@ -558,6 +576,57 @@ type logFontW struct {
 	LfQuality        byte
 	LfPitchAndFamily byte
 	LfFaceName       [lfFaceSize]uint16
+}
+
+type enumLogFontExW struct {
+	ElfLogFont  logFontW
+	ElfFullName [64]uint16
+	ElfStyle    [32]uint16
+	ElfScript   [32]uint16
+}
+
+type chooseColorW struct {
+	LStructSize    uint32
+	HwndOwner      uintptr
+	HInstance      uintptr
+	RgbResult      uint32
+	LpCustColors   *[16]uint32
+	Flags          uint32
+	LCustData      uintptr
+	LpfnHook       uintptr
+	LpTemplateName *uint16
+}
+
+var chooseColorCustom [16]uint32 = [16]uint32{
+	0x00EEEE22, 0x0035E6A3, 0x00F6823B, 0x008571FB,
+	0x0024BFBB, 0x00FC84C0, 0x00D4ED5E, 0x00FFFFFF,
+	0x0090740E, 0x000F7C4D, 0x00D84E1D, 0x003C12BE,
+	0x000953B4, 0x00A8216B, 0x00A9B4C0, 0x001A1A1A,
+}
+
+func pickCustomColorDialog(hwnd uintptr, initialARGB uint32) (string, bool) {
+	if procChooseColorW.Find() != nil {
+		return "", false
+	}
+	r := (initialARGB >> 16) & 0xFF
+	g := (initialARGB >> 8) & 0xFF
+	b := initialARGB & 0xFF
+	cc := chooseColorW{
+		LStructSize:  uint32(unsafe.Sizeof(chooseColorW{})),
+		HwndOwner:    hwnd,
+		RgbResult:    r | (g << 8) | (b << 16),
+		LpCustColors: &chooseColorCustom,
+		Flags:        ccRgbInit | ccFullOpen,
+	}
+	ok, _, _ := procChooseColorW.Call(uintptr(unsafe.Pointer(&cc)))
+	if ok == 0 {
+		return "", false
+	}
+	cr := cc.RgbResult
+	rr := cr & 0xFF
+	gg := (cr >> 8) & 0xFF
+	bb := (cr >> 16) & 0xFF
+	return fmt.Sprintf("#%02X%02X%02X", rr, gg, bb), true
 }
 
 // EnableDPIAwareness configures Per-Monitor V2 DPI scaling for crisp rendering across monitors.
@@ -916,10 +985,9 @@ func queryUserNotificationState() (uint32, bool) {
 	return state, true
 }
 
-// isShellOrFlyoutWindow reports whether a window belongs to the Windows desktop,
-// taskbar, Alt+Tab switcher, Start/Search, tray overflow, or shell flyouts that
-// should never hide the taskbar speed meter.
-func isShellOrFlyoutWindow(className, exeName string) bool {
+// isTaskbarChromeClass reports whether className is a Windows shell/IME/tooltip window class
+// that is never an application window or standalone third-party widget.
+func isTaskbarChromeClass(className string) bool {
 	switch className {
 	case "Progman",
 		"WorkerW",
@@ -938,10 +1006,27 @@ func isShellOrFlyoutWindow(className, exeName string) bool {
 		"TaskListThumbnailWnd",
 		"WinUIDesktopWin32WindowClass",
 		"Windows.UI.Composition.DesktopWindowContentBridge",
-		"Windows.UI.Input.InputSite.WindowClass":
+		"Windows.UI.Input.InputSite.WindowClass",
+		"Xaml_WindowedPopupClass",
+		"TaskbarFrame",
+		"PopupHost",
+		"tooltips_class32",
+		"SysShadow",
+		"IME",
+		"MSCTFIME UI":
+		return true
+	default:
+		low := strings.ToLower(className)
+		return strings.Contains(low, "tooltip") || strings.Contains(low, "popup") || strings.Contains(low, "shadow")
+	}
+}
+
+// isTaskbarWidgetExcludedWindow reports whether a top-level window is Windows taskbar/shell chrome
+// or a taskbar-wide styling overlay (such as TranslucentTB/RoundedTB) rather than a third-party widget.
+func isTaskbarWidgetExcludedWindow(className, exeName string) bool {
+	if isTaskbarChromeClass(className) {
 		return true
 	}
-
 	switch strings.ToLower(exeName) {
 	case "explorer.exe",
 		"startmenuexperiencehost.exe",
@@ -951,16 +1036,31 @@ func isShellOrFlyoutWindow(className, exeName string) bool {
 		"shellhost.exe",
 		"textinputhost.exe",
 		"lockapp.exe",
-		"widgets.exe",
+		"translucenttb.exe",
+		"roundedtb.exe",
+		"f.lux.exe":
+		return true
+	default:
+		return false
+	}
+}
+
+// isShellOrFlyoutWindow reports whether a window belongs to the Windows desktop,
+// taskbar, Alt+Tab switcher, Start/Search, tray overflow, or shell flyouts that
+// should never hide the taskbar speed meter.
+func isShellOrFlyoutWindow(className, exeName string) bool {
+	if isTaskbarWidgetExcludedWindow(className, exeName) {
+		return true
+	}
+
+	switch strings.ToLower(exeName) {
+	case "widgets.exe",
 		"widgetboard.exe",
 		"wallpaper32.exe",
 		"wallpaper64.exe",
 		"webwallpaper32.exe",
 		"lively.exe",
 		"rainmeter.exe",
-		"translucenttb.exe",
-		"roundedtb.exe",
-		"f.lux.exe",
 		"twinkle tray.exe",
 		"monitorian.exe":
 		return true

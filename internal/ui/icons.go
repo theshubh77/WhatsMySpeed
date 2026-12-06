@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/WhatsMySpeed/WhatsMySpeed/assets"
+	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
 )
 
 const svgSubpixelScale = 64.0
@@ -873,4 +874,32 @@ func CreatePNGHICON(pngData []byte, width, height int32) (uintptr, error) {
 		return 0, fmt.Errorf("GdipCreateHICONFromBitmap(PNG) failed with status %d", st)
 	}
 	return hIcon, nil
+}
+
+// ArrowStyleSpec describes a Phosphor directional arrow pair selectable in the Label dropdown.
+type ArrowStyleSpec struct {
+	Style     config.ArrowStyle
+	Label     string
+	UpAsset   string
+	DownAsset string
+}
+
+// AllArrowStyleSpecs returns all embedded Phosphor icon arrow pairs in dropdown display order.
+func AllArrowStyleSpecs() []ArrowStyleSpec {
+	return []ArrowStyleSpec{
+		{Style: config.ArrowClassic, Label: "Line Arrows", UpAsset: assets.IconArrowUpBold, DownAsset: assets.IconArrowDownBold},
+		{Style: config.ArrowCaret, Label: "Angle Chevrons", UpAsset: assets.IconCaretUpBold, DownAsset: assets.IconCaretDownBold},
+		{Style: config.ArrowTriangle, Label: "Solid Triangles", UpAsset: assets.IconCaretUpFill, DownAsset: assets.IconCaretDownFill},
+		{Style: config.ArrowFatFill, Label: "Bold Arrows", UpAsset: assets.IconArrowFatUpFill, DownAsset: assets.IconArrowFatDownFill},
+	}
+}
+
+// PhosphorArrowAssetPaths resolves the embedded up/down Phosphor SVG asset paths for style.
+func PhosphorArrowAssetPaths(style config.ArrowStyle) (upAsset, downAsset string) {
+	for _, spec := range AllArrowStyleSpecs() {
+		if spec.Style == style {
+			return spec.UpAsset, spec.DownAsset
+		}
+	}
+	return assets.IconArrowUpBold, assets.IconArrowDownBold
 }
