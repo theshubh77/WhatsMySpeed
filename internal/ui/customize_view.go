@@ -32,6 +32,14 @@ var (
 		{X: 50, Y: 86},
 		{X: 4, Y: 38},
 	}
+	checkMarkGlyphPoly = []gpPointI{
+		{X: 14, Y: 54},
+		{X: 24, Y: 44},
+		{X: 42, Y: 62},
+		{X: 78, Y: 24},
+		{X: 88, Y: 34},
+		{X: 42, Y: 82},
+	}
 )
 
 type labelPickerItem struct {
@@ -52,8 +60,8 @@ func allLabelPickerItems() []labelPickerItem {
 		})
 	}
 	items = append(items,
-		labelPickerItem{style: config.LabelUD, arrowStyle: config.ArrowClassic, title: "U / D Letters", shortText: "U / D"},
-		labelPickerItem{style: config.LabelWords, arrowStyle: config.ArrowClassic, title: "Up / Down Words", shortText: "Up / Down"},
+		labelPickerItem{style: config.LabelUD, arrowStyle: config.ArrowClassic, title: "Short Letters", shortText: "U / D"},
+		labelPickerItem{style: config.LabelWords, arrowStyle: config.ArrowClassic, title: "Full Words", shortText: "Up / Down"},
 	)
 	return items
 }
@@ -70,7 +78,7 @@ func formatActiveLabelSummary(cfg config.Config) string {
 				return spec.Label
 			}
 		}
-		return "Arrows (Classic)"
+		return "Line Arrows"
 	}
 }
 
@@ -263,32 +271,49 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 	dpi uint32,
 	marginX, cardY, cardW, cardH int32,
 	cfg config.Config,
-	bPill, bPillHover, bText, bMuted, fmtNear, fmtCenter, fmtTypo uintptr,
+	bBorder, bPill, bPillHover, bCyan, bText, bMuted, bAccentTxt, fmtNear, fmtCenter, fmtTypo uintptr,
 ) {
 	s := func(px int32) int32 { return scaleDPIInt(px, dpi) }
 	gpDrawString(gfx, w.fontCaps, fmtNear, bMuted, "LIVE PREVIEW", gpRectF{
-		X: float32(marginX + s(16)), Y: float32(cardY + s(10)), Width: float32(s(140)), Height: float32(s(22)),
+		X: float32(marginX + s(16)), Y: float32(cardY + s(10)), Width: float32(s(128)), Height: float32(s(22)),
 	})
 
 	prevLight := w.previewSurfaceIsLight(pal.isLight)
-	bgLbl := "Dark BG"
-	if prevLight {
-		bgLbl = "Light BG"
+	drawBGCheck := func(rightX int32, act controlAction, lbl string, checked bool) int32 {
+		twF, _ := gpMeasureString(gfx, w.fontSmall, fmtTypo, lbl)
+		tw := int32(math.Ceil(float64(twF)))
+		boxSz := s(16)
+		gap := s(7)
+		leftX := rightX - (boxSz + gap + tw)
+		ctrlRect := rect{Left: leftX - s(4), Top: cardY + s(7), Right: rightX + s(4), Bottom: cardY + s(32)}
+		w.controls = append(w.controls, uiControl{action: act, bounds: ctrlRect, label: lbl, selected: checked})
+
+		boxX := leftX
+		boxY := cardY + s(19) - boxSz/2
+		rad := s(4)
+		if checked {
+			gpFillRoundedRect(gfx, bCyan, boxX, boxY, boxSz, boxSz, rad)
+			gpFillScaledPolygon(gfx, bAccentTxt, checkMarkGlyphPoly, 100, boxX+s(2), boxY+s(2), boxSz-s(4), boxSz-s(4))
+		} else {
+			boxBG := bPill
+			if w.hoveredAct == act {
+				boxBG = bPillHover
+			}
+			gpFillRoundedRect(gfx, bBorder, boxX, boxY, boxSz, boxSz, rad)
+			gpFillRoundedRect(gfx, boxBG, boxX+1, boxY+1, boxSz-2, boxSz-2, rad-1)
+		}
+		txtBr := bMuted
+		if checked || w.hoveredAct == act {
+			txtBr = bText
+		}
+		gpDrawString(gfx, w.fontSmall, fmtTypo, txtBr, lbl, gpRectF{
+			X: float32(boxX + boxSz + gap), Y: float32(cardY + s(9)), Width: float32(tw + s(4)), Height: float32(s(20)),
+		})
+		return leftX - s(16)
 	}
-	bgBtnW := s(88)
-	bgBtnH := s(24)
-	bgBtnX := marginX + cardW - s(14) - bgBtnW
-	bgBtnY := cardY + s(9)
-	bgBounds := rect{Left: bgBtnX, Top: bgBtnY, Right: bgBtnX + bgBtnW, Bottom: bgBtnY + bgBtnH}
-	w.controls = append(w.controls, uiControl{action: actPreviewBgToggle, bounds: bgBounds, label: bgLbl})
-	pillB := bPill
-	if w.hoveredAct == actPreviewBgToggle {
-		pillB = bPillHover
-	}
-	gpFillRoundedRect(gfx, pillB, bgBounds.Left, bgBounds.Top, bgBounds.Width(), bgBounds.Height(), bgBtnH/2)
-	gpDrawString(gfx, w.fontCaption, fmtCenter, bText, bgLbl, gpRectF{
-		X: float32(bgBounds.Left), Y: float32(bgBounds.Top), Width: float32(bgBounds.Width()), Height: float32(bgBounds.Height()),
-	})
+	nextRight := drawBGCheck(marginX+cardW-s(16), actPreviewLightBg, "Show on Light BG", prevLight)
+	_ = drawBGCheck(nextRight, actPreviewDarkBg, "Show on Dark BG", !prevLight)
+	_ = fmtCenter
 
 	stageX := marginX + s(16)
 	stageY := cardY + s(38)
@@ -1042,6 +1067,16 @@ func (w *SettingsWindow) drawPositionScrollableContent(
 			brush = bPillHover
 		}
 		gpFillRoundedRect(gfx, brush, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
+		if c.iconBmp != 0 {
+			isz := c.iconSize
+			if isz <= 0 {
+				isz = s(16)
+			}
+			ix := c.bounds.Left + (c.bounds.Width()-isz)/2
+			iy := c.bounds.Top + (c.bounds.Height()-isz)/2
+			_, _, _ = procGdipDrawImageRectI.Call(gfx, c.iconBmp, uintptr(ix), uintptr(iy), uintptr(isz), uintptr(isz))
+			return
+		}
 		gpDrawString(gfx, w.fontSmall, fmtCenter, txtBrush, c.label, gpRectF{
 			X: float32(c.bounds.Left), Y: float32(c.bounds.Top),
 			Width: float32(c.bounds.Width()), Height: float32(c.bounds.Height()),
@@ -1078,12 +1113,10 @@ func (w *SettingsWindow) drawPositionScrollableContent(
 	stepW := s(54)
 	resetW := s(90)
 	midW := ctrlW - stepW*2 - resetW - s(24)
-	offMinus := uiControl{action: actOffsetMinus, label: "<  -8 px", bounds: rect{Left: ctrlX, Top: y, Right: ctrlX + stepW, Bottom: y + rowH}}
+	offMinus := uiControl{action: actOffsetMinus, iconBmp: w.caretLeftBmp, iconSize: s(16), label: "<", bounds: rect{Left: ctrlX, Top: y, Right: ctrlX + stepW, Bottom: y + rowH}}
 	offVal := uiControl{action: actOffsetReset, label: formatOffsetLabel(cfg.PositionOffsetX), bounds: rect{Left: ctrlX + stepW + s(8), Top: y, Right: ctrlX + stepW + s(8) + midW, Bottom: y + rowH}}
-	offPlus := uiControl{action: actOffsetPlus, label: "+8 px  >", bounds: rect{Left: offVal.bounds.Right + s(8), Top: y, Right: offVal.bounds.Right + s(8) + stepW, Bottom: y + rowH}}
+	offPlus := uiControl{action: actOffsetPlus, iconBmp: w.caretRightBmp, iconSize: s(16), label: ">", bounds: rect{Left: offVal.bounds.Right + s(8), Top: y, Right: offVal.bounds.Right + s(8) + stepW, Bottom: y + rowH}}
 	offZero := uiControl{action: actOffsetReset, label: "Zero", bounds: rect{Left: offPlus.bounds.Right + s(8), Top: y, Right: ctrlX + ctrlW, Bottom: y + rowH}}
-	offMinus.label = "<"
-	offPlus.label = ">"
 	drawPillInView(offMinus)
 	drawPillInView(offVal)
 	drawPillInView(offPlus)

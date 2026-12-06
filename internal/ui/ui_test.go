@@ -79,16 +79,12 @@ func TestEmbeddedPhosphorIconsParseAndRasterize(t *testing.T) {
 		assets.IconArrowDownBold,
 		assets.IconCaretUpBold,
 		assets.IconCaretDownBold,
+		assets.IconCaretLeftBold,
+		assets.IconCaretRightBold,
 		assets.IconCaretUpFill,
 		assets.IconCaretDownFill,
-		assets.IconArrowFatUpBold,
-		assets.IconArrowFatDownBold,
 		assets.IconArrowFatUpFill,
 		assets.IconArrowFatDownFill,
-		assets.IconCaretDoubleUpBold,
-		assets.IconCaretDoubleDownBold,
-		assets.IconArrowCircleUpFill,
-		assets.IconArrowCircleDownFill,
 		assets.IconGaugeBold,
 		assets.IconSunBold,
 		assets.IconMoonBold,
@@ -856,7 +852,7 @@ func TestDashboardControlsAndConfigPersistence(t *testing.T) {
 	_, _, _ = procGdipDeleteGraphics.Call(cGfx)
 	checkControlsHitTest(
 		[]controlAction{
-			actPreviewBgToggle,
+			actPreviewDarkBg, actPreviewLightBg,
 			actModeBoth, actModeDownload, actModeUpload, actModeHide,
 			actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
 			actLabelDropdown,
@@ -2425,7 +2421,7 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	}
 	assertControlsHitTest([]controlAction{
 		actTabGeneral, actTabCustomize, actTabPosition, actResetCustom,
-		actPreviewBgToggle,
+		actPreviewDarkBg, actPreviewLightBg,
 		actModeBoth, actModeDownload, actModeUpload, actModeHide,
 		actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
 		actLabelDropdown,
@@ -2434,7 +2430,17 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 		actPageScrollbar,
 	}, "customize_top")
 
-	// Verify Label dropdown opens with all 7 Phosphor arrow styles + U/D + Up/Down and commits selection.
+	sw.handleAction(actPreviewLightBg)
+	if !sw.previewSurfaceIsLight(false) {
+		t.Fatal("expected actPreviewLightBg to switch preview background to Light")
+	}
+	sw.handleAction(actPreviewDarkBg)
+	if sw.previewSurfaceIsLight(true) {
+		t.Fatal("expected actPreviewDarkBg to switch preview background to Dark")
+	}
+	sw.previewBgOverride = 0
+
+	// Verify Label dropdown opens with the 4 Phosphor arrow styles + U/D + Up/Down and commits selection.
 	sw.handleAction(actLabelDropdown)
 	if !sw.labelPickerOpen {
 		t.Fatal("expected actLabelDropdown to open label style picker")
@@ -2443,27 +2449,27 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
 		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "customize_labels_open.png"))
 	}
-	var circleOpt *uiControl
+	var fatFillOpt *uiControl
 	var hasLabelBackdrop bool
 	labelOptCount := 0
 	for i := range sw.controls {
 		c := &sw.controls[i]
 		if c.action == actLabelOption {
 			labelOptCount++
-			if c.dataStr == "arrows:circle" {
-				circleOpt = c
+			if c.dataStr == "arrows:fat_fill" {
+				fatFillOpt = c
 			}
 		} else if c.action == actLabelDropdownDismiss {
 			hasLabelBackdrop = true
 		}
 	}
-	if !hasLabelBackdrop || labelOptCount != len(allLabelPickerItems()) || circleOpt == nil {
-		t.Fatalf("unexpected label dropdown state (backdrop=%v count=%d want=%d circle=%v)",
-			hasLabelBackdrop, labelOptCount, len(allLabelPickerItems()), circleOpt != nil)
+	if !hasLabelBackdrop || labelOptCount != 6 || labelOptCount != len(allLabelPickerItems()) || fatFillOpt == nil {
+		t.Fatalf("unexpected label dropdown state (backdrop=%v count=%d want=%d fatFill=%v)",
+			hasLabelBackdrop, labelOptCount, len(allLabelPickerItems()), fatFillOpt != nil)
 	}
-	sw.handleControlAction(circleOpt)
-	if sw.labelPickerOpen || app.cfg.LabelStyle != config.LabelArrows || app.cfg.ArrowStyle != config.ArrowCircle {
-		t.Fatalf("expected arrows:circle selection, got open=%v style=%s arrow=%s",
+	sw.handleControlAction(fatFillOpt)
+	if sw.labelPickerOpen || app.cfg.LabelStyle != config.LabelArrows || app.cfg.ArrowStyle != config.ArrowFatFill {
+		t.Fatalf("expected arrows:fat_fill selection, got open=%v style=%s arrow=%s",
 			sw.labelPickerOpen, app.cfg.LabelStyle, app.cfg.ArrowStyle)
 	}
 
@@ -2617,7 +2623,7 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	if loaded != app.cfg || loaded.FontWeight != config.WeightRegular || !loaded.FontItalic ||
 		loaded.WidgetStyle != config.StylePill || loaded.ColorTarget != config.ColorTargetValue ||
 		loaded.DownloadColor != "#22D3EE" || loaded.UploadColor != "#FB7185" ||
-		loaded.ArrowStyle != config.ArrowCircle {
+		loaded.ArrowStyle != config.ArrowFatFill {
 		t.Fatalf("unexpected persisted customize config: %+v", loaded)
 	}
 
@@ -2672,17 +2678,36 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 	app.hasPos = true
 	app.currentDPI = 96
 	app.lastTaskbarRect = rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080}
-	app.lastX = 1120
+	app.lastX = 4
 	app.lastY = 1037
+	app.hasLastCustomOffset = false
+	sw.handleAction(actPosCustom)
+	if app.cfg.PositionOffsetX != 0 {
+		t.Fatalf("expected Left Side edge margin (x=4) to normalize to 0px on Custom, got %+v", app.cfg)
+	}
+	sw.handleAction(actResetPosition)
+
+	app.lastX = 1120
 	sw.handleAction(actPosCustom)
 	if app.cfg.WidgetPosition != config.PositionCustom || app.cfg.PositionOffsetX != 1120 {
 		t.Fatalf("expected actPosCustom to pin offset 1120, got %+v", app.cfg)
 	}
+	// Nudging or dragging updates lastCustomOffset; leaving to Near Tray resets offset to 0, and returning to Custom restores last position.
+	sw.handleAction(actOffsetMinus)
+	wantLast := app.cfg.PositionOffsetX
 	sw.handleAction(actPosTray)
 	if app.cfg.WidgetPosition != config.PositionNearTray || app.cfg.PositionOffsetX != 0 {
 		t.Fatalf("expected leaving PositionCustom to reset offset to 0, got %+v", app.cfg)
 	}
+	app.lastX = 4
+	sw.handleAction(actPosCustom)
+	if app.cfg.WidgetPosition != config.PositionCustom || app.cfg.PositionOffsetX != wantLast {
+		t.Fatalf("expected returning to Custom to restore last custom position %d, got %+v", wantLast, app.cfg)
+	}
 	sw.handleAction(actResetPosition)
+	if app.hasLastCustomOffset {
+		t.Fatal("expected actResetPosition to clear stored lastCustomOffset")
+	}
 
 	sw.handleAction(actTabCustomize)
 	sw.handleAction(actResetCustom)

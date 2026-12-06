@@ -887,13 +887,10 @@ type ArrowStyleSpec struct {
 // AllArrowStyleSpecs returns all embedded Phosphor icon arrow pairs in dropdown display order.
 func AllArrowStyleSpecs() []ArrowStyleSpec {
 	return []ArrowStyleSpec{
-		{Style: config.ArrowClassic, Label: "Arrows (Classic)", UpAsset: assets.IconArrowUpBold, DownAsset: assets.IconArrowDownBold},
-		{Style: config.ArrowCaret, Label: "Chevrons", UpAsset: assets.IconCaretUpBold, DownAsset: assets.IconCaretDownBold},
-		{Style: config.ArrowTriangle, Label: "Triangles", UpAsset: assets.IconCaretUpFill, DownAsset: assets.IconCaretDownFill},
-		{Style: config.ArrowFat, Label: "Block Outline", UpAsset: assets.IconArrowFatUpBold, DownAsset: assets.IconArrowFatDownBold},
-		{Style: config.ArrowFatFill, Label: "Block Solid", UpAsset: assets.IconArrowFatUpFill, DownAsset: assets.IconArrowFatDownFill},
-		{Style: config.ArrowDoubleCaret, Label: "Double Chevrons", UpAsset: assets.IconCaretDoubleUpBold, DownAsset: assets.IconCaretDoubleDownBold},
-		{Style: config.ArrowCircle, Label: "Circle Badges", UpAsset: assets.IconArrowCircleUpFill, DownAsset: assets.IconArrowCircleDownFill},
+		{Style: config.ArrowClassic, Label: "Line Arrows", UpAsset: assets.IconArrowUpBold, DownAsset: assets.IconArrowDownBold},
+		{Style: config.ArrowCaret, Label: "Angle Chevrons", UpAsset: assets.IconCaretUpBold, DownAsset: assets.IconCaretDownBold},
+		{Style: config.ArrowTriangle, Label: "Solid Triangles", UpAsset: assets.IconCaretUpFill, DownAsset: assets.IconCaretDownFill},
+		{Style: config.ArrowFatFill, Label: "Bold Arrows", UpAsset: assets.IconArrowFatUpFill, DownAsset: assets.IconArrowFatDownFill},
 	}
 }
 

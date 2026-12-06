@@ -115,13 +115,10 @@ const (
 type ArrowStyle string
 
 const (
-	ArrowClassic     ArrowStyle = "classic"      // Phosphor bold line arrows
-	ArrowCaret       ArrowStyle = "caret"        // Phosphor bold chevrons
-	ArrowTriangle    ArrowStyle = "triangle"     // Phosphor filled solid carets
-	ArrowFat         ArrowStyle = "fat"          // Phosphor outline block arrows
-	ArrowFatFill     ArrowStyle = "fat_fill"     // Phosphor solid block arrows
-	ArrowDoubleCaret ArrowStyle = "double_caret" // Phosphor double chevrons
-	ArrowCircle      ArrowStyle = "circle"       // Phosphor filled circular arrows
+	ArrowClassic  ArrowStyle = "classic"  // Phosphor bold line arrows
+	ArrowCaret    ArrowStyle = "caret"    // Phosphor bold chevrons
+	ArrowTriangle ArrowStyle = "triangle" // Phosphor filled solid triangles
+	ArrowFatFill  ArrowStyle = "fat_fill" // Phosphor solid bold arrows
 )
 
 // ColorTarget controls whether custom Download/Upload colors apply to labels/icons, speed values, or both.
@@ -305,7 +302,7 @@ func ValidWidgetColor(c WidgetColor) bool {
 // ValidArrowStyle reports whether s is one of the supported Phosphor arrow icon styles.
 func ValidArrowStyle(s ArrowStyle) bool {
 	switch s {
-	case ArrowClassic, ArrowCaret, ArrowTriangle, ArrowFat, ArrowFatFill, ArrowDoubleCaret, ArrowCircle:
+	case ArrowClassic, ArrowCaret, ArrowTriangle, ArrowFatFill:
 		return true
 	default:
 		return false

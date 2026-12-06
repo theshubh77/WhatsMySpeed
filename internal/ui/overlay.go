@@ -57,44 +57,46 @@ type App struct {
 	monitor     *network.Monitor
 	openOnStart bool
 
-	gdipToken         uintptr
-	fontFamily        string
-	hostHWND          uintptr
-	hwnd              uintptr
-	attachedParent    uintptr
-	userClosing       bool
-	wndProcCB         uintptr
-	wmTaskbarCreated  uint32
-	tray              *TrayManager
-	settings          *SettingsWindow
-	tooltip           *overlayTooltip
-	tooltipTimerOn    bool
-	menuOpen          bool
-	currentSample     network.SpeedSample
-	currentColors     ThemeColors
-	isLightTheme      bool
-	isAppLightTheme   bool
-	currentDPI        uint32
-	lastTaskbarWidth  int32
-	lastTaskbarHeight int32
-	isHovered         bool
-	trackingLeave     bool
-	isVisible         bool
-	lastX             int32
-	lastY             int32
-	lastPaintX        int32
-	lastPaintY        int32
-	lastW             int32
-	lastH             int32
-	hasPos            bool
-	dragPressed       bool
-	dragging          bool
-	dragVertical      bool
-	dragStartCursor   point
-	dragStartOriginX  int32
-	dragStartOriginY  int32
-	dragTaskbarRect   rect
-	dragDPI           uint32
+	gdipToken           uintptr
+	fontFamily          string
+	hostHWND            uintptr
+	hwnd                uintptr
+	attachedParent      uintptr
+	userClosing         bool
+	wndProcCB           uintptr
+	wmTaskbarCreated    uint32
+	tray                *TrayManager
+	settings            *SettingsWindow
+	tooltip             *overlayTooltip
+	tooltipTimerOn      bool
+	menuOpen            bool
+	currentSample       network.SpeedSample
+	currentColors       ThemeColors
+	isLightTheme        bool
+	isAppLightTheme     bool
+	currentDPI          uint32
+	lastTaskbarWidth    int32
+	lastTaskbarHeight   int32
+	isHovered           bool
+	trackingLeave       bool
+	isVisible           bool
+	lastX               int32
+	lastY               int32
+	lastPaintX          int32
+	lastPaintY          int32
+	lastW               int32
+	lastH               int32
+	hasPos              bool
+	lastCustomOffset    int
+	hasLastCustomOffset bool
+	dragPressed         bool
+	dragging            bool
+	dragVertical        bool
+	dragStartCursor     point
+	dragStartOriginX    int32
+	dragStartOriginY    int32
+	dragTaskbarRect     rect
+	dragDPI             uint32
 
 	winEventCB         uintptr
 	foregroundHook     uintptr
@@ -1450,7 +1452,12 @@ func (a *App) captureCurrentCustomOffset() int {
 		dpi = getSystemDPI()
 	}
 	isVertical := a.lastTaskbarRect.Height() > a.lastTaskbarRect.Width()
-	return customOffsetFromOverlayOrigin(isVertical, a.lastX, a.lastY, a.lastTaskbarRect, dpi)
+	dp := customOffsetFromOverlayOrigin(isVertical, a.lastX, a.lastY, a.lastTaskbarRect, dpi)
+	if dp <= 4 {
+		// Left Side placement rests at the 4dp safety inset; normalize it to 0px so Custom does not display +4px.
+		return 0
+	}
+	return dp
 }
 
 func (a *App) beginOverlayDrag() {
@@ -1536,6 +1543,8 @@ func (a *App) finishOverlayDrag() {
 	next := a.cfg
 	next.WidgetPosition = config.PositionCustom
 	next.PositionOffsetX = customOffsetFromOverlayOrigin(vert, x, y, tb, dpi)
+	a.lastCustomOffset = next.PositionOffsetX
+	a.hasLastCustomOffset = true
 	a.ApplyConfig(next)
 }
 
@@ -2065,9 +2074,15 @@ func (a *App) openContextMenu() {
 		next.WidgetPosition = config.PositionLeft
 	case cmdPosCustom:
 		if next.WidgetPosition != config.PositionCustom {
-			next.PositionOffsetX = a.captureCurrentCustomOffset()
+			if a.hasLastCustomOffset {
+				next.PositionOffsetX = config.ClampPositionOffsetX(a.lastCustomOffset)
+			} else {
+				next.PositionOffsetX = a.captureCurrentCustomOffset()
+			}
 		}
 		next.WidgetPosition = config.PositionCustom
+		a.lastCustomOffset = next.PositionOffsetX
+		a.hasLastCustomOffset = true
 	case cmdLockPosition:
 		next.LockPosition = !next.LockPosition
 	case cmdPosResetOffset:
@@ -2075,6 +2090,8 @@ func (a *App) openContextMenu() {
 			next.WidgetPosition = config.PositionNearTray
 		}
 		next.PositionOffsetX = 0
+		a.hasLastCustomOffset = false
+		a.lastCustomOffset = 0
 	case cmdShowBoth:
 		next.DisplayMode = config.ModeBoth
 	case cmdDownloadOnly:

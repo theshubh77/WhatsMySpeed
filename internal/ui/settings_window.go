@@ -56,7 +56,8 @@ const (
 	actTabGeneral
 	actTabCustomize
 	actTabPosition
-	actPreviewBgToggle
+	actPreviewDarkBg
+	actPreviewLightBg
 	actPageScrollbar
 	actThemeLight
 	actThemeDark
@@ -303,6 +304,10 @@ type SettingsWindow struct {
 	dlMetricBuf       []byte
 	ulMetricBmp       uintptr
 	ulMetricBuf       []byte
+	caretLeftBmp      uintptr
+	caretLeftBuf      []byte
+	caretRightBmp     uintptr
+	caretRightBuf     []byte
 	switchOnBmp       uintptr
 	switchOnBuf       []byte
 	switchOffBmp      uintptr
@@ -1281,13 +1286,12 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 			w.invalidate()
 		}
 		return
-	case actPreviewBgToggle:
-		curLight := w.previewSurfaceIsLight(w.isWindowLightTheme())
-		if curLight {
-			w.previewBgOverride = 1
-		} else {
-			w.previewBgOverride = 2
-		}
+	case actPreviewDarkBg:
+		w.previewBgOverride = 1
+		w.invalidate()
+		return
+	case actPreviewLightBg:
+		w.previewBgOverride = 2
 		w.invalidate()
 		return
 	case actLabelDropdown:
@@ -1392,23 +1396,47 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		}
 		cfg.WidgetPosition = config.PositionLeft
 	case actPosCustom:
-		if cfg.WidgetPosition != config.PositionCustom {
-			cfg.PositionOffsetX = w.app.captureCurrentCustomOffset()
+		if cfg.WidgetPosition != config.PositionCustom && w.app != nil {
+			if w.app.hasLastCustomOffset {
+				cfg.PositionOffsetX = config.ClampPositionOffsetX(w.app.lastCustomOffset)
+			} else {
+				cfg.PositionOffsetX = w.app.captureCurrentCustomOffset()
+			}
 		}
 		cfg.WidgetPosition = config.PositionCustom
+		if w.app != nil {
+			w.app.lastCustomOffset = cfg.PositionOffsetX
+			w.app.hasLastCustomOffset = true
+		}
 	case actLockPosition:
 		cfg.LockPosition = !cfg.LockPosition
 	case actOffsetMinus:
 		cfg.PositionOffsetX = config.ClampPositionOffsetX(cfg.PositionOffsetX - 8)
+		if cfg.WidgetPosition == config.PositionCustom && w.app != nil {
+			w.app.lastCustomOffset = cfg.PositionOffsetX
+			w.app.hasLastCustomOffset = true
+		}
 	case actOffsetPlus:
 		cfg.PositionOffsetX = config.ClampPositionOffsetX(cfg.PositionOffsetX + 8)
+		if cfg.WidgetPosition == config.PositionCustom && w.app != nil {
+			w.app.lastCustomOffset = cfg.PositionOffsetX
+			w.app.hasLastCustomOffset = true
+		}
 	case actOffsetReset:
 		cfg.PositionOffsetX = 0
+		if cfg.WidgetPosition == config.PositionCustom && w.app != nil {
+			w.app.lastCustomOffset = 0
+			w.app.hasLastCustomOffset = true
+		}
 	case actResetPosition:
 		def := config.Default()
 		cfg.WidgetPosition = def.WidgetPosition
 		cfg.LockPosition = def.LockPosition
 		cfg.PositionOffsetX = def.PositionOffsetX
+		if w.app != nil {
+			w.app.lastCustomOffset = 0
+			w.app.hasLastCustomOffset = false
+		}
 	case actFontPrev:
 		cfg.FontFamily = cycleFontFamily(w.cachedFontFamilies(), cfg.FontFamily, -1)
 	case actFontNext:
@@ -1971,6 +1999,10 @@ func (w *SettingsWindow) ensureDrawResources(dpi uint32, isLight bool) {
 		metricArrowPx := scaleDPIInt(19, dpi)
 		w.dlMetricBmp, w.dlMetricBuf, _ = RasterizeSVGToBitmap(assets.IconArrowDownBold, metricArrowPx, metricArrowPx, pal.brandCyan)
 		w.ulMetricBmp, w.ulMetricBuf, _ = RasterizeSVGToBitmap(assets.IconArrowUpBold, metricArrowPx, metricArrowPx, pal.brandLime)
+
+		caretPx := scaleDPIInt(16, dpi)
+		w.caretLeftBmp, w.caretLeftBuf, _ = RasterizeSVGToBitmap(assets.IconCaretLeftBold, caretPx, caretPx, pal.textPrimary)
+		w.caretRightBmp, w.caretRightBuf, _ = RasterizeSVGToBitmap(assets.IconCaretRightBold, caretPx, caretPx, pal.textPrimary)
 
 		labelArrowPx := scaleDPIInt(15, dpi)
 		for _, spec := range AllArrowStyleSpecs() {
@@ -2622,7 +2654,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 
 	navTabH := navH - navCapPad*2
 	navTabs := []uiControl{
-		{action: actTabGeneral, label: "General", selected: w.activeTab == tabGeneral},
+		{action: actTabGeneral, label: "Home", selected: w.activeTab == tabGeneral},
 		{action: actTabCustomize, label: "Customize", selected: w.activeTab == tabCustomize},
 		{action: actTabPosition, label: "Position", selected: w.activeTab == tabPosition},
 	}
@@ -2664,7 +2696,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		prevY := contentY
 		prevH := s(100)
 		drawCard(marginX, prevY, cardW, prevH, s(16))
-		w.drawCustomizePreviewCard(gfx, pal, dpi, marginX, prevY, cardW, prevH, cfg, bPill, bPillHover, bText, bMuted, fmtNear, fmtCenter, fmtTypo)
+		w.drawCustomizePreviewCard(gfx, pal, dpi, marginX, prevY, cardW, prevH, cfg, bBorder, bPill, bPillHover, bCyan, bText, bMuted, bAccentTxt, fmtNear, fmtCenter, fmtTypo)
 		scrollViewTop = prevY + prevH + s(10)
 	}
 
@@ -3174,6 +3206,7 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 		&w.moonBmp, &w.moonSelBmp, &w.monBmp, &w.monSelBmp,
 		&w.githubBmp, &w.heartBmp, &w.madeHeartBmp,
 		&w.dlSmallBmp, &w.ulSmallBmp, &w.dlMetricBmp, &w.ulMetricBmp,
+		&w.caretLeftBmp, &w.caretRightBmp,
 		&w.switchOnBmp, &w.switchOffBmp, &w.switchOffHoverBmp,
 	} {
 		if *b != 0 {
@@ -3188,6 +3221,7 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 	w.githubBuf, w.heartBuf, w.madeHeartBuf = nil, nil, nil
 	w.dlSmallBuf, w.ulSmallBuf = nil, nil
 	w.dlMetricBuf, w.ulMetricBuf = nil, nil
+	w.caretLeftBuf, w.caretRightBuf = nil, nil
 	w.switchOnBuf, w.switchOffBuf, w.switchOffHoverBuf = nil, nil, nil
 	w.switchAnimBuf = nil
 	w.themeSlideBuf, w.themeIconBlendBuf = nil, nil

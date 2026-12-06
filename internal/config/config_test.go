@@ -158,6 +158,11 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 	if valOnly.ColorTarget != ColorTargetValue {
 		t.Fatalf("expected Normalize to preserve ColorTargetValue, got %q", valOnly.ColorTarget)
 	}
+	for _, legacy := range []ArrowStyle{"fat", "double_caret", "circle"} {
+		if got := Normalize(Config{ArrowStyle: legacy}); got.ArrowStyle != ArrowClassic {
+			t.Fatalf("expected removed arrow style %q to fallback to ArrowClassic, got %q", legacy, got.ArrowStyle)
+		}
+	}
 }
 
 func TestLoadFromInvalidModeFallsBackToBoth(t *testing.T) {
