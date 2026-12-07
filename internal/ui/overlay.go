@@ -649,7 +649,7 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 func (a *App) onSampleTick() {
 	if s, err := a.monitor.Sample(); err == nil {
 		a.currentSample = s
-		if a.history != nil {
+		if a.cfg.HistoryEnabled && a.history != nil {
 			a.history.RecordSample(s)
 			_ = a.history.FlushIfDue(s.Timestamp)
 		}

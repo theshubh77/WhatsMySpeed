@@ -62,6 +62,18 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 		}()
 	}
 
+	// Dummy use ensures bSwitchOff/bKnob come consistently via helper when needed.
+	bSwitchOff, _ := gpCreateSolidBrush(pal.switchOffBG)
+	bKnob, _ := gpCreateSolidBrush(pal.knobARGB)
+	defer func() {
+		if bSwitchOff != 0 {
+			_, _, _ = procGdipDeleteBrush.Call(bSwitchOff)
+		}
+		if bKnob != 0 {
+			_, _, _ = procGdipDeleteBrush.Call(bKnob)
+		}
+	}()
+
 	var snap history.HistorySnapshot
 	now := time.Now()
 	if w.app != nil && w.app.history != nil {
@@ -69,14 +81,16 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 	}
 
 	hasAnyData := len(snap.Hours) > 0 || len(snap.Days) > 0 || len(snap.Tests) > 0
+	histEnabled := cfg.HistoryEnabled
 
-	// Measure total card height up front so rounded border & card background match exact height.
 	padX := s(16)
 	innerX := marginX + padX
 	innerW := cardW - padX*2
 
-	headerH := s(32)
-	kpiH := s(56)
+	headerH := s(36)
+	ctrlH := s(36)
+	pausedBannerH := s(32)
+	kpiH := s(62)
 	bars := w.buildHistoryChartBars(now, snap, cfg.SpeedUnit, w.historyMode)
 	rows, colHeaders := w.buildHistoryRows(now, snap, cfg.SpeedUnit, w.historyMode)
 
@@ -87,96 +101,118 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 		showChart = false
 	}
 
-	chartH := s(112)
-	tableHeaderH := s(24)
-	rowH := s(30)
-	emptyBoxH := s(72)
+	chartH := s(116)
+	tableHeaderH := s(26)
+	rowH := s(34)
+	emptyBoxH := s(76)
 
 	visibleCount := len(rows)
 	if !w.historyExpanded && visibleCount > historyDefaultRows {
 		visibleCount = historyDefaultRows
 	}
 	hasMoreToggle := len(rows) > historyDefaultRows
-	moreBtnH := s(30)
+	moreBtnH := s(36)
+	showPausedBanner := !histEnabled && len(rows) > 0
 
-	cardH := s(16) + headerH + s(12) + kpiH + s(12)
+	// Compute total card height up front so rounded border & scroll metrics stay exact.
+	cardH := s(16) + headerH + s(12) + ctrlH + s(14)
+	if showPausedBanner {
+		cardH += pausedBannerH + s(10)
+	}
+	cardH += kpiH + s(16)
 	if len(rows) == 0 {
 		cardH += emptyBoxH + s(16)
 	} else {
 		if showChart {
 			cardH += chartH + s(12)
 		}
-		cardH += tableHeaderH + s(4) + int32(visibleCount)*rowH + s(8)
+		cardH += tableHeaderH + s(4) + int32(visibleCount)*rowH + s(10)
 		if hasMoreToggle {
-			cardH += s(6) + moreBtnH
+			cardH += s(4) + moreBtnH
 		}
-		cardH += s(14)
+		cardH += s(16)
 	}
 
-	// Card frame
 	gpFillRoundedRect(gfx, bBorder, marginX, cardY, cardW, cardH, s(16))
 	gpFillRoundedRect(gfx, bCard, marginX+1, cardY+1, cardW-2, cardH-2, s(15))
 
-	// 1. Header row: Title left + [Hourly | Daily | Tests] + [Clear] right
+	// 1. Card Header Row: Title left + Record History toggle switch right
 	curY := cardY + s(16)
-	clearW := s(58)
-	clearH := s(30)
-	clearX := innerX + innerW - clearW
-	clearY := curY + (headerH-clearH)/2
+	swW, swH, _ := toggleSwitchGeometry(dpi)
+	toggleLabel := "Record History"
+	if !histEnabled {
+		toggleLabel = "History Paused"
+	}
+	lblWFloat, _ := gpMeasureString(gfx, w.fontSmall, fmtTypo, toggleLabel)
+	toggleLabelW := int32(math.Ceil(float64(lblWFloat))) + s(4)
+	toggleTotalW := swW + s(10) + toggleLabelW
+	swX := innerX + innerW - toggleTotalW
+	swY := curY + (headerH-swH)/2
 
-	modeCapW := s(208)
-	modeCapH := s(30)
-	modeCapX := clearX - s(8) - modeCapW
-	modeCapY := curY + (headerH-modeCapH)/2
+	w.appendControlInView(uiControl{
+		action:   actHistoryToggle,
+		bounds:   rect{Left: swX, Top: curY, Right: innerX + innerW, Bottom: curY + headerH},
+		isSwitch: true,
+		selected: histEnabled,
+	}, &scrollClip)
 
-	titleW := modeCapX - innerX - s(8)
-	if titleW < s(120) {
-		titleW = s(120)
+	titleW := swX - innerX - s(10)
+	if titleW < s(140) {
+		titleW = s(140)
 	}
 	gpDrawString(gfx, w.fontCaps, fmtNear, bMuted, fitTextToWidth(gfx, w.fontCaps, fmtTypo, "DATA & SPEED HISTORY", float32(titleW)), gpRectF{
 		X: float32(innerX), Y: float32(curY), Width: float32(titleW), Height: float32(headerH),
 	})
 
-	gpFillRoundedRect(gfx, bBadge, modeCapX, modeCapY, modeCapW, modeCapH, modeCapH/2)
-	segPad := s(3)
-	segGap := s(3)
-	segW := (modeCapW - segPad*2 - segGap*2) / 3
-	segH := modeCapH - segPad*2
+	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, histEnabled, w.hoveredAct == actHistoryToggle, false, 0, bCyan, bPillHover, bSwitchOff, bKnob)
+	toggleTxtBrush := bText
+	if !histEnabled {
+		toggleTxtBrush = bMuted
+	}
+	gpDrawString(gfx, w.fontSmall, fmtTypo, toggleTxtBrush, toggleLabel, gpRectF{
+		X: float32(swX + swW + s(10)), Y: float32(curY), Width: float32(toggleLabelW + s(2)), Height: float32(headerH),
+	})
+
+	// 2. Mode Pills Row (Hourly | Daily | Tests + Clear) using unified 36px height and 15px fontSmall
+	curY += headerH + s(12)
+	clearW := s(86)
+	clearGap := s(12)
+	modesAreaW := innerW - clearW - clearGap
+	modeGap := s(8)
+	modeW := (modesAreaW - modeGap*2) / 3
 	modes := []uiControl{
 		{action: actHistModeHourly, label: "Hourly", selected: w.historyMode == histModeHourly},
 		{action: actHistModeDaily, label: "Daily", selected: w.historyMode == histModeDaily},
 		{action: actHistModeTests, label: "Tests", selected: w.historyMode == histModeTests},
 	}
-	segX := modeCapX + segPad
+	mx := innerX
 	for i := range modes {
-		sw := segW
+		mw := modeW
 		if i == len(modes)-1 {
-			sw = (modeCapX + modeCapW - segPad) - segX
+			mw = innerX + modesAreaW - mx
 		}
-		modes[i].bounds = rect{Left: segX, Top: modeCapY + segPad, Right: segX + sw, Bottom: modeCapY + segPad + segH}
+		modes[i].bounds = rect{Left: mx, Top: curY, Right: mx + mw, Bottom: curY + ctrlH}
 		w.appendControlInView(modes[i], &scrollClip)
-		brush := uintptr(0)
-		txtBrush := bMuted
+		brush := bPill
+		txtBrush := bText
 		if modes[i].selected {
 			brush = bCyan
 			txtBrush = bAccentTxt
 		} else if w.hoveredAct == modes[i].action {
 			brush = bPillHover
-			txtBrush = bText
 		}
-		if brush != 0 {
-			gpFillRoundedRect(gfx, brush, modes[i].bounds.Left, modes[i].bounds.Top, modes[i].bounds.Width(), modes[i].bounds.Height(), segH/2)
-		}
-		gpDrawString(gfx, w.fontCaps, fmtCenter, txtBrush, modes[i].label, gpRectF{
+		gpFillRoundedRect(gfx, brush, modes[i].bounds.Left, modes[i].bounds.Top, modes[i].bounds.Width(), ctrlH, ctrlH/2)
+		gpDrawString(gfx, w.fontSmall, fmtCenter, txtBrush, modes[i].label, gpRectF{
 			X: float32(modes[i].bounds.Left), Y: float32(modes[i].bounds.Top),
-			Width: float32(modes[i].bounds.Width()), Height: float32(modes[i].bounds.Height()),
+			Width: float32(modes[i].bounds.Width()), Height: float32(ctrlH),
 		})
-		segX += sw + segGap
+		mx += mw + modeGap
 	}
 
+	clearX := innerX + innerW - clearW
 	clearCtrl := uiControl{
 		action: actHistClear,
-		bounds: rect{Left: clearX, Top: clearY, Right: clearX + clearW, Bottom: clearY + clearH},
+		bounds: rect{Left: clearX, Top: curY, Right: clearX + clearW, Bottom: curY + ctrlH},
 		label:  "Clear",
 	}
 	clearBg := bPill
@@ -188,13 +224,23 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 			clearBg = bPillHover
 		}
 	}
-	gpFillRoundedRect(gfx, clearBg, clearX, clearY, clearW, clearH, clearH/2)
-	gpDrawString(gfx, w.fontCaps, fmtCenter, clearTxt, "Clear", gpRectF{
-		X: float32(clearX), Y: float32(clearY), Width: float32(clearW), Height: float32(clearH),
+	gpFillRoundedRect(gfx, clearBg, clearX, curY, clearW, ctrlH, ctrlH/2)
+	gpDrawString(gfx, w.fontSmall, fmtCenter, clearTxt, "Clear", gpRectF{
+		X: float32(clearX), Y: float32(curY), Width: float32(clearW), Height: float32(ctrlH),
 	})
 
-	// 2. Three KPI summary pills
-	curY += headerH + s(12)
+	// 3. Optional Paused Banner when tracking is disabled over saved records
+	curY += ctrlH + s(14)
+	if showPausedBanner {
+		gpFillRoundedRect(gfx, bBadge, innerX, curY, innerW, pausedBannerH, pausedBannerH/2)
+		bannerMsg := fitTextToWidth(gfx, w.fontSmall, fmtTypo, "Recording paused - showing saved history", float32(innerW-s(24)))
+		gpDrawString(gfx, w.fontSmall, fmtCenter, bMuted, bannerMsg, gpRectF{
+			X: float32(innerX + s(12)), Y: float32(curY), Width: float32(innerW - s(24)), Height: float32(pausedBannerH),
+		})
+		curY += pausedBannerH + s(10)
+	}
+
+	// 4. Three KPI Summary Pills
 	kpis := buildHistoryKPIs(snap, w.historyMode)
 	kpiGap := s(8)
 	kpiW := (innerW - kpiGap*2) / 3
@@ -213,19 +259,21 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 		}
 		gpFillRoundedRect(gfx, bBadge, kx, curY, kw, kpiH, s(12))
 		gpDrawString(gfx, w.fontCaps, fmtNear, bMuted, kpi.title, gpRectF{
-			X: float32(kx + s(12)), Y: float32(curY + s(8)), Width: float32(kw - s(24)), Height: float32(s(16)),
+			X: float32(kx + s(12)), Y: float32(curY + s(10)), Width: float32(kw - s(24)), Height: float32(s(16)),
 		})
 		gpDrawString(gfx, w.fontBody, fmtNear, valBrush, fitTextToWidth(gfx, w.fontBody, fmtTypo, kpi.value, float32(kw-s(24))), gpRectF{
-			X: float32(kx + s(12)), Y: float32(curY + s(24)), Width: float32(kw - s(24)), Height: float32(s(24)),
+			X: float32(kx + s(12)), Y: float32(curY + s(28)), Width: float32(kw - s(24)), Height: float32(s(24)),
 		})
 		kx += kw + kpiGap
 	}
-	curY += kpiH + s(12)
+	curY += kpiH + s(16)
 
-	// 3. Empty state when no entries exist for this mode
+	// 5. Empty State when no entries exist for this mode
 	if len(rows) == 0 {
 		msg := "Waiting for active network traffic samples..."
-		if w.historyMode == histModeDaily {
+		if !histEnabled {
+			msg = "History recording is paused. Turn on Record History to track data usage."
+		} else if w.historyMode == histModeDaily {
 			msg = "No daily traffic history recorded yet."
 		} else if w.historyMode == histModeTests {
 			msg = "No speed tests recorded yet. Click Run Speed Test above."
@@ -237,7 +285,7 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 		return cardY + cardH
 	}
 
-	// 4. Mini activity / throughput bar chart (with interactive hover bar inspection)
+	// 6. Mini activity / throughput bar chart (interactive bar hover inspection)
 	if showChart {
 		w.drawHistoryChartBox(
 			gfx, s, innerX, curY, innerW, chartH, scrollClip, bars, w.historyMode,
@@ -246,21 +294,21 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 		curY += chartH + s(12)
 	}
 
-	// 5. Scannable metrics table
+	// 7. Scannable metrics table
 	w.drawHistoryTable(
 		gfx, s, innerX, curY, innerW, tableHeaderH, rowH, scrollClip, colHeaders, rows[:visibleCount],
 		w.historyMode, bBadge, bFaintBorder, bCyan, bLime, bMint, bText, bMuted, fmtNear, fmtFar, fmtTypo,
 	)
-	curY += tableHeaderH + s(4) + int32(visibleCount)*rowH + s(8)
+	curY += tableHeaderH + s(4) + int32(visibleCount)*rowH + s(10)
 
-	// 6. Show More / Show Less pill when more than default rows exist
+	// 8. Show More / Show Less pill using unified 36px height and 15px fontSmall
 	if hasMoreToggle {
-		curY += s(6)
+		curY += s(4)
 		moreLabel := fmt.Sprintf("Show More (%d)", len(rows)-historyDefaultRows)
 		if w.historyExpanded {
 			moreLabel = "Show Less"
 		}
-		btnW := s(160)
+		btnW := s(172)
 		btnX := innerX + (innerW-btnW)/2
 		moreCtrl := uiControl{
 			action: actHistShowMore,
@@ -273,7 +321,7 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 			moreBg = bPillHover
 		}
 		gpFillRoundedRect(gfx, moreBg, btnX, curY, btnW, moreBtnH, moreBtnH/2)
-		gpDrawString(gfx, w.fontCaps, fmtCenter, bText, moreLabel, gpRectF{
+		gpDrawString(gfx, w.fontSmall, fmtCenter, bText, moreLabel, gpRectF{
 			X: float32(btnX), Y: float32(curY), Width: float32(btnW), Height: float32(moreBtnH),
 		})
 	}
@@ -430,7 +478,6 @@ func (w *SettingsWindow) buildHistoryChartBars(
 			n = historyChartTestRuns
 		}
 		bars := make([]historyChartBar, 0, n)
-		// Reverse slice of latest n so left -> right reads oldest -> newest.
 		for i := n - 1; i >= 0; i-- {
 			tr := snap.Tests[i]
 			ts := parseHistoryTime(tr.Timestamp, tr.TimestampUnix, now.Location())
@@ -568,7 +615,6 @@ func (w *SettingsWindow) drawHistoryChartBox(
 			X: float32(rightX), Y: float32(hdrY), Width: float32(rightW), Height: float32(hdrH),
 		})
 	} else if fmtTypo != 0 {
-		// Compact legend top-right: Down dot + Up dot (exact measured width prevents clipping)
 		upLabel := "Up"
 		downLabel := "Down"
 		upW, _ := gpMeasureString(gfx, w.fontCaps, fmtTypo, upLabel)
@@ -596,7 +642,7 @@ func (w *SettingsWindow) drawHistoryChartBox(
 	plotX := x + s(12)
 	plotW := cw - s(24)
 	plotY := y + s(32)
-	plotH := s(50)
+	plotH := s(54)
 	baseY := plotY + plotH
 	axisY := baseY + s(4)
 	axisH := s(18)
@@ -725,7 +771,6 @@ func (w *SettingsWindow) drawHistoryTable(
 		alignFar = fmtNear
 	}
 
-	// Column offsets within inner padding s(10) left + s(10) right
 	inL := x + s(10)
 	inW := cw - s(20)
 	var colW [5]int32

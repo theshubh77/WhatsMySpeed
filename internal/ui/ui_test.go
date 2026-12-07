@@ -835,7 +835,7 @@ func TestDashboardControlsAndConfigPersistence(t *testing.T) {
 			actThemeLight, actThemeDark, actThemeSystem,
 			actTabGeneral, actTabCustomize, actTabPosition,
 			actSpeedTestToggle,
-			actHistModeHourly, actHistModeDaily, actHistModeTests,
+			actHistoryToggle, actHistModeHourly, actHistModeDaily, actHistModeTests,
 		},
 		[]controlAction{actModeBoth, actLabelDropdown, actLayoutStackU, actUnitBytes, actPosTray},
 		"General-Top",
@@ -2975,10 +2975,29 @@ func TestHomeHistoryModesAndPreview(t *testing.T) {
 
 	// 1. Hourly mode top + history card viewport (header + KPIs + chart + rows) + bar hover + Show More toggle
 	renderAtScroll(false, 0)
+	assertHasControl(actHistoryToggle, "Hourly-Top")
 	if outDir != "" {
 		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "home_hourly_top.png"))
 	}
+
+	// Verify mouse wheel scrolling is smooth and moderate (24px per 120-delta notch at 96 DPI, proportional for fine ticks).
+	sw.pageScroll[tabGeneral] = 0
+	wheelParam := func(d int16) uintptr { return uintptr(uint16(d)) << 16 }
+	sw.handleMessage(wmMouseWheel, wheelParam(-120), 0)
+	if sw.pageScroll[tabGeneral] != 24 {
+		t.Fatalf("expected 1 wheel notch (-120) to scroll 24px, got %d", sw.pageScroll[tabGeneral])
+	}
+	sw.handleMessage(wmMouseWheel, wheelParam(-30), 0)
+	if sw.pageScroll[tabGeneral] != 30 {
+		t.Fatalf("expected fine precision tick (-30) to scroll +6px to 30px, got %d", sw.pageScroll[tabGeneral])
+	}
+	sw.handleMessage(wmMouseWheel, wheelParam(120), 0)
+	if sw.pageScroll[tabGeneral] != 6 {
+		t.Fatalf("expected reverse wheel notch (+120) to scroll -24px to 6px, got %d", sw.pageScroll[tabGeneral])
+	}
+
 	renderAtScroll(false, 336)
+	assertHasControl(actHistoryToggle, "Hourly")
 	assertHasControl(actHistClear, "Hourly")
 	barCtrl := assertHasControl(actHistBar, "Hourly")
 	sw.hoveredAct = actHistBar
@@ -3024,9 +3043,33 @@ func TestHomeHistoryModesAndPreview(t *testing.T) {
 		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "home_light_scrolled.png"))
 	}
 
-	// 4. Clear history resets disk store and UI empty state cleanly
+	// 4. Disable History toggle preserves saved entries, renders paused banner, and persists false in config.json.
+	sw.handleAction(actHistModeHourly)
+	sw.handleAction(actHistoryToggle)
+	if app.cfg.HistoryEnabled {
+		t.Fatalf("expected HistoryEnabled = false after toggling actHistoryToggle")
+	}
+	renderAtScroll(false, 336)
+	assertHasControl(actHistoryToggle, "Hourly-Paused")
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "home_paused.png"))
+	}
+	loadedCfg, err := config.LoadFrom(cfgPath)
+	if err != nil {
+		t.Fatalf("config.LoadFrom failed: %v", err)
+	}
+	if loadedCfg.HistoryEnabled {
+		t.Fatalf("expected persisted HistoryEnabled = false in config.json")
+	}
+	sw.handleAction(actHistoryToggle)
+	if !app.cfg.HistoryEnabled {
+		t.Fatalf("expected HistoryEnabled = true after second toggle")
+	}
+
+	// 5. Clear history resets disk store and UI empty state cleanly
 	sw.handleAction(actHistClear)
 	renderAtScroll(false, 0)
+	assertHasControl(actHistoryToggle, "Hourly-Cleared")
 	for _, c := range sw.controls {
 		if c.action == actHistBar || c.action == actHistShowMore || c.action == actHistClear {
 			t.Fatalf("cleared history should not render action %d", c.action)

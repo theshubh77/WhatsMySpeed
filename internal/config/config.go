@@ -169,6 +169,7 @@ type Config struct {
 	DownloadColor    string         `json:"download_color"`
 	UploadColor      string         `json:"upload_color"`
 	ColorTarget      ColorTarget    `json:"color_target"`
+	HistoryEnabled   bool           `json:"history_enabled"`
 }
 
 // Default returns the default configuration.
@@ -196,6 +197,7 @@ func Default() Config {
 		DownloadColor:    "auto",
 		UploadColor:      "auto",
 		ColorTarget:      ColorTargetBoth,
+		HistoryEnabled:   true,
 	}
 }
 

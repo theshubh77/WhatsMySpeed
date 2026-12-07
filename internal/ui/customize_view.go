@@ -842,7 +842,7 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 	y += rowStep
 	drawRowLabel(y, "Pill BG", false)
 	pillOn := cfg.WidgetStyle == config.StylePill
-	swW, swH, swPad := toggleSwitchGeometry(dpi)
+	swW, swH, _ := toggleSwitchGeometry(dpi)
 	swX := ctrlX
 	swY := y + (rowH-swH)/2
 	w.appendControlInView(uiControl{
@@ -851,17 +851,7 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 		isSwitch: true,
 		selected: pillOn,
 	}, &scrollClip)
-	trackBr := bSwitchOff
-	knobX := swX + swPad
-	if pillOn {
-		trackBr = bCyan
-		knobX = swX + swW - swPad - (swH - 2*swPad)
-	} else if w.hoveredAct == actPillToggle {
-		trackBr = bPillHover
-	}
-	gpFillRoundedRect(gfx, trackBr, swX, swY, swW, swH, swH/2)
-	knobD := swH - 2*swPad
-	gpFillRoundedRect(gfx, bKnob, knobX, swY+swPad, knobD, knobD, knobD/2)
+	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, pillOn, w.hoveredAct == actPillToggle, false, 0, bCyan, bPillHover, bSwitchOff, bKnob)
 	pillStateTxt := "Off (Transparent)"
 	if pillOn {
 		pillStateTxt = "On (Frosted Pill)"
@@ -1041,8 +1031,9 @@ func (w *SettingsWindow) drawPositionScrollableContent(
 	bBorder, bCard, bPill, bPillHover, bCyan, bSwitchOff, bKnob, bText, bMuted, bAccentTxt, fmtNear, fmtCenter, fmtTypo uintptr,
 ) int32 {
 	s := func(px int32) int32 { return scaleDPIInt(px, dpi) }
-	gpFillRoundedRect(gfx, bBorder, marginX, startY, cardW, s(238), s(16))
-	gpFillRoundedRect(gfx, bCard, marginX+1, startY+1, cardW-2, s(238)-2, s(15))
+	posCardH := s(228)
+	gpFillRoundedRect(gfx, bBorder, marginX, startY, cardW, posCardH, s(16))
+	gpFillRoundedRect(gfx, bCard, marginX+1, startY+1, cardW-2, posCardH-2, s(15))
 
 	gpDrawString(gfx, w.fontCaps, fmtNear, bMuted, "TASKBAR PLACEMENT", gpRectF{
 		X: float32(marginX + s(16)), Y: float32(startY + s(14)), Width: float32(s(220)), Height: float32(s(18)),
@@ -1051,8 +1042,8 @@ func (w *SettingsWindow) drawPositionScrollableContent(
 	labelColW := s(86)
 	ctrlX := marginX + s(16) + labelColW
 	ctrlW := cardW - s(32) - labelColW
-	rowH := s(38)
-	rowStep := s(50)
+	rowH := s(36)
+	rowStep := s(48)
 	y := startY + s(40)
 
 	drawPillInView := func(c uiControl) {
@@ -1127,7 +1118,7 @@ func (w *SettingsWindow) drawPositionScrollableContent(
 	gpDrawString(gfx, w.fontSmall, fmtNear, bMuted, "Lock Drag", gpRectF{
 		X: float32(marginX + s(16)), Y: float32(y), Width: float32(labelColW - s(4)), Height: float32(rowH),
 	})
-	swW, swH, swPad := toggleSwitchGeometry(dpi)
+	swW, swH, _ := toggleSwitchGeometry(dpi)
 	swX := ctrlX
 	swY := y + (rowH-swH)/2
 	w.appendControlInView(uiControl{
@@ -1136,17 +1127,7 @@ func (w *SettingsWindow) drawPositionScrollableContent(
 		isSwitch: true,
 		selected: cfg.LockPosition,
 	}, &scrollClip)
-	trackBr := bSwitchOff
-	knobX := swX + swPad
-	if cfg.LockPosition {
-		trackBr = bCyan
-		knobX = swX + swW - swPad - (swH - 2*swPad)
-	} else if w.hoveredAct == actLockPosition {
-		trackBr = bPillHover
-	}
-	gpFillRoundedRect(gfx, trackBr, swX, swY, swW, swH, swH/2)
-	knobD := swH - 2*swPad
-	gpFillRoundedRect(gfx, bKnob, knobX, swY+swPad, knobD, knobD, knobD/2)
+	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, cfg.LockPosition, w.hoveredAct == actLockPosition, false, 0, bCyan, bPillHover, bSwitchOff, bKnob)
 
 	lockDesc := "Unlocked - drag widget directly on taskbar"
 	if cfg.LockPosition {
@@ -1157,12 +1138,12 @@ func (w *SettingsWindow) drawPositionScrollableContent(
 	})
 
 	// Hint line at bottom of card
-	hintY := startY + s(194)
+	hintY := startY + s(186)
 	gpDrawString(gfx, w.fontCaption, fmtNear, bMuted, fitTextToWidth(gfx, w.fontCaption, fmtTypo, "Tip: Switch Place to Near Tray to auto-avoid other taskbar icons.", float32(cardW-s(32))), gpRectF{
 		X: float32(marginX + s(16)), Y: float32(hintY), Width: float32(cardW - s(32)), Height: float32(s(28)),
 	})
 
-	return startY + s(238)
+	return startY + posCardH
 }
 
 func (w *SettingsWindow) drawLabelPickerPopover(

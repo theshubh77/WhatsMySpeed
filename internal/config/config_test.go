@@ -69,7 +69,7 @@ func TestLoadFromLegacyConfigDefaultsNewFields(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if cfg.DisplayMode != ModeDownload || cfg.SpeedUnit != UnitBytes || cfg.LabelStyle != LabelArrows || cfg.ArrowStyle != ArrowClassic ||
-		cfg.Layout != LayoutStackedUp || cfg.Theme != ThemeSystem || !cfg.StartWithWindows ||
+		cfg.Layout != LayoutStackedUp || cfg.Theme != ThemeSystem || !cfg.StartWithWindows || !cfg.HistoryEnabled ||
 		cfg.WidgetPosition != PositionNearTray || cfg.PositionOffsetX != 0 || cfg.FontFamily != "" || cfg.FontWeight != WeightBold || cfg.FontItalic ||
 		cfg.FontSize != 0 || cfg.WidgetPadding != PaddingNormal || cfg.ItemSpacing != AutoSpacing || cfg.LabelGap != AutoSpacing ||
 		cfg.WidgetStyle != StyleSeamless || cfg.WidgetOpacity != DefaultWidgetOpacity || cfg.WidgetColor != ColorAuto ||
@@ -104,6 +104,7 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 		DownloadColor:    "#22D3EE",
 		UploadColor:      "#A3E635",
 		ColorTarget:      ColorTargetIcon,
+		HistoryEnabled:   false,
 	}
 	if err := SaveTo(path, want); err != nil {
 		t.Fatal(err)
