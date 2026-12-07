@@ -129,6 +129,12 @@ const (
 	actColorRose
 	actResetCustom
 	actAutoStart
+	actHistModeHourly
+	actHistModeDaily
+	actHistModeTests
+	actHistClear
+	actHistShowMore
+	actHistBar
 	actGitHub
 	actSponsor
 	actLinkedIn
@@ -252,6 +258,9 @@ type SettingsWindow struct {
 	labelTriggerBounds rect
 	previewBgOverride  int
 	labelArrowCache    []labelArrowBitmapPair
+
+	historyMode     historyViewMode
+	historyExpanded bool
 
 	pageScroll         [3]int32
 	pageMaxScroll      [3]int32
@@ -1534,6 +1543,34 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.labelPickerOpen = false
 	case actAutoStart:
 		cfg.StartWithWindows = !cfg.StartWithWindows
+	case actHistModeHourly:
+		w.historyMode = histModeHourly
+		w.historyExpanded = false
+		w.invalidate()
+		return
+	case actHistModeDaily:
+		w.historyMode = histModeDaily
+		w.historyExpanded = false
+		w.invalidate()
+		return
+	case actHistModeTests:
+		w.historyMode = histModeTests
+		w.historyExpanded = false
+		w.invalidate()
+		return
+	case actHistClear:
+		if w.app != nil && w.app.history != nil {
+			_ = w.app.history.Clear()
+		}
+		w.historyExpanded = false
+		w.invalidate()
+		return
+	case actHistShowMore:
+		w.historyExpanded = !w.historyExpanded
+		w.invalidate()
+		return
+	case actHistBar:
+		return
 	case actGitHub:
 		openExternalURL(w.hwnd, repoURL)
 		return
@@ -1938,6 +1975,10 @@ func (w *SettingsWindow) startSpeedTest() {
 		w.stCancel = nil
 		w.stProgress = res
 		w.stMu.Unlock()
+		if w.app != nil && w.app.history != nil && res.Phase == speedtest.PhaseDone {
+			w.app.history.RecordSpeedTest(time.Now(), res)
+			_ = w.app.history.Flush()
+		}
 		if w.hwnd != 0 {
 			_, _, _ = procPostMessageW.Call(w.hwnd, wmSpeedTestUpdate, 0, 0)
 		}
@@ -2907,7 +2948,12 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		w.appendControlInView(stBtn, &scrollClip)
 		drawPill(stBtn)
 
-		bottomCardEnd = stCardY + stCardH
+		histY := stCardY + stCardH + s(12)
+		bottomCardEnd = w.drawHomeHistoryCard(
+			gfx, pal, dpi, marginX, cardW, histY, scrollClip, cfg,
+			bBorder, bFaintBorder, bCard, bBadge, bPill, bPillHover, bCyan, bLime, bMint, bText, bMuted, bAccentTxt, bTrack,
+			fmtNear, fmtCenter, fmtTypo,
+		)
 	}
 
 	// 4. Clean Footer Row (inside scrollable viewport so lower controls never feel stuffed)
