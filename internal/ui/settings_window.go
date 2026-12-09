@@ -129,6 +129,13 @@ const (
 	actColorRose
 	actResetCustom
 	actAutoStart
+	actHistoryToggle
+	actHistModeHourly
+	actHistModeDaily
+	actHistModeTests
+	actHistClear
+	actHistShowMore
+	actHistBar
 	actGitHub
 	actSponsor
 	actLinkedIn
@@ -252,6 +259,9 @@ type SettingsWindow struct {
 	labelTriggerBounds rect
 	previewBgOverride  int
 	labelArrowCache    []labelArrowBitmapPair
+
+	historyMode     historyViewMode
+	historyExpanded bool
 
 	pageScroll         [3]int32
 	pageMaxScroll      [3]int32
@@ -927,15 +937,19 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				step = -1
 			}
 			if w.activeTab == tabCustomize && w.fontPickerOpen {
-				w.stepFontPickerScroll(-step * 2)
+				w.stepFontPickerScroll(-step)
 				return 0
 			}
 			if w.activeTab == tabCustomize && w.labelPickerOpen {
 				return 0
 			}
 			dpi := layoutDPIForClient(w.clientW, w.clientH, w.dpi)
-			scrollStep := scaleDPIInt(44, dpi)
-			if w.stepPageScroll(-int32(step) * scrollStep) {
+			notchPx := float64(scaleDPIInt(24, dpi))
+			movePx := int32(math.Round(-float64(delta) / 120.0 * notchPx))
+			if movePx == 0 {
+				movePx = -int32(step)
+			}
+			if w.stepPageScroll(movePx) {
 				return 0
 			}
 		}
@@ -1534,6 +1548,39 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.labelPickerOpen = false
 	case actAutoStart:
 		cfg.StartWithWindows = !cfg.StartWithWindows
+	case actHistoryToggle:
+		if cfg.HistoryEnabled && w.app != nil && w.app.history != nil {
+			_ = w.app.history.Flush()
+		}
+		cfg.HistoryEnabled = !cfg.HistoryEnabled
+	case actHistModeHourly:
+		w.historyMode = histModeHourly
+		w.historyExpanded = false
+		w.invalidate()
+		return
+	case actHistModeDaily:
+		w.historyMode = histModeDaily
+		w.historyExpanded = false
+		w.invalidate()
+		return
+	case actHistModeTests:
+		w.historyMode = histModeTests
+		w.historyExpanded = false
+		w.invalidate()
+		return
+	case actHistClear:
+		if w.app != nil && w.app.history != nil {
+			_ = w.app.history.Clear()
+		}
+		w.historyExpanded = false
+		w.invalidate()
+		return
+	case actHistShowMore:
+		w.historyExpanded = !w.historyExpanded
+		w.invalidate()
+		return
+	case actHistBar:
+		return
 	case actGitHub:
 		openExternalURL(w.hwnd, repoURL)
 		return
@@ -1938,6 +1985,10 @@ func (w *SettingsWindow) startSpeedTest() {
 		w.stCancel = nil
 		w.stProgress = res
 		w.stMu.Unlock()
+		if w.app != nil && w.app.cfg.HistoryEnabled && w.app.history != nil && res.Phase == speedtest.PhaseDone {
+			w.app.history.RecordSpeedTest(time.Now(), res)
+			_ = w.app.history.Flush()
+		}
 		if w.hwnd != 0 {
 			_, _, _ = procPostMessageW.Call(w.hwnd, wmSpeedTestUpdate, 0, 0)
 		}
@@ -1966,7 +2017,7 @@ func (w *SettingsWindow) ensureDrawResources(dpi uint32, isLight bool) {
 		w.fontCaps, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(13, dpi), 700)
 		w.fontGaugeHero, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(54, dpi), 700)
 		w.fontGaugeUnit, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(17, dpi), 600)
-		w.fontPillMetric, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(16, dpi), 700)
+		w.fontPillMetric, _ = gpCreateFontPx(screenDC, fam, scaleDPIInt(15, dpi), 700)
 
 		pal := getDashboardPalette(isLight)
 
@@ -1985,18 +2036,18 @@ func (w *SettingsWindow) ensureDrawResources(dpi uint32, isLight bool) {
 		w.monBmp, w.monBuf, _ = RasterizeSVGToBitmap(assets.IconMonitorBold, thPx, thPx, pal.textMuted)
 		w.monSelBmp, w.monSelBuf, _ = RasterizeSVGToBitmap(assets.IconMonitorBold, thPx, thPx, pal.accentText)
 
-		ghPx := scaleDPIInt(19, dpi)
+		ghPx := scaleDPIInt(18, dpi)
 		w.githubBmp, w.githubBuf, _ = RasterizeSVGToBitmap(assets.IconGitHubLogoBold, ghPx, ghPx, pal.textPrimary)
 		htPx := scaleDPIInt(18, dpi)
 		w.heartBmp, w.heartBuf, _ = RasterizeSVGToBitmap(assets.IconHeartBold, htPx, htPx, pal.heartPink)
-		mhPx := scaleDPIInt(20, dpi)
+		mhPx := scaleDPIInt(18, dpi)
 		w.madeHeartBmp, w.madeHeartBuf, _ = RasterizeSVGToGradientBitmap(assets.IconHeartFill, mhPx, mhPx, pal.brandCyan, pal.brandLime)
 
 		smallArrowPx := scaleDPIInt(16, dpi)
 		w.dlSmallBmp, w.dlSmallBuf, _ = RasterizeSVGToBitmap(assets.IconArrowDownBold, smallArrowPx, smallArrowPx, pal.brandCyan)
 		w.ulSmallBmp, w.ulSmallBuf, _ = RasterizeSVGToBitmap(assets.IconArrowUpBold, smallArrowPx, smallArrowPx, pal.brandLime)
 
-		metricArrowPx := scaleDPIInt(19, dpi)
+		metricArrowPx := scaleDPIInt(18, dpi)
 		w.dlMetricBmp, w.dlMetricBuf, _ = RasterizeSVGToBitmap(assets.IconArrowDownBold, metricArrowPx, metricArrowPx, pal.brandCyan)
 		w.ulMetricBmp, w.ulMetricBuf, _ = RasterizeSVGToBitmap(assets.IconArrowUpBold, metricArrowPx, metricArrowPx, pal.brandLime)
 
@@ -2672,7 +2723,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	}
 
 	if w.activeTab == tabCustomize || w.activeTab == tabPosition {
-		actH := s(34)
+		actH := s(36)
 		actY := navY + (navH-actH)/2
 		resetW := s(86)
 		resetX := marginX + cardW - resetW
@@ -2847,7 +2898,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		}
 
 		metricY := stCardY + s(222)
-		metricH := s(38)
+		metricH := s(36)
 		metricGap := s(10)
 		metricPad := s(20)
 		metricW := (cardW - metricPad*2 - metricGap*2) / 3
@@ -2865,7 +2916,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 			ulTxt = formatSpeedtestMetric(stProg.UploadMbps)
 		}
 
-		metricArrowSz := s(19)
+		metricArrowSz := s(18)
 		metricPills := []struct {
 			text    string
 			brush   uintptr
@@ -2907,7 +2958,12 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		w.appendControlInView(stBtn, &scrollClip)
 		drawPill(stBtn)
 
-		bottomCardEnd = stCardY + stCardH
+		histY := stCardY + stCardH + s(14)
+		bottomCardEnd = w.drawHomeHistoryCard(
+			gfx, pal, dpi, marginX, cardW, histY, scrollClip, cfg,
+			bBorder, bFaintBorder, bCard, bBadge, bPill, bPillHover, bCyan, bLime, bMint, bText, bMuted, bAccentTxt, bTrack,
+			fmtNear, fmtCenter, fmtTypo,
+		)
 	}
 
 	// 4. Clean Footer Row (inside scrollable viewport so lower controls never feel stuffed)
@@ -2918,7 +2974,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	drawCard(marginX, footY, cardW, footH, s(16))
 
 	autoStart := cfg.StartWithWindows
-	swW, swH, swPad := toggleSwitchGeometry(dpi)
+	swW, swH, _ := toggleSwitchGeometry(dpi)
 	swX := marginX + s(16)
 	swY := footY + (footTopH-swH)/2
 
@@ -2929,64 +2985,13 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		selected: autoStart,
 	}, &scrollClip)
 
-	if w.switchAnimating {
-		animPos := w.switchPos
-		if animPos < 0 {
-			animPos = 0
-		} else if animPos > 1 {
-			animPos = 1
-		}
-		offTrack := pal.switchOffBG
-		if w.hoveredAct == actAutoStart {
-			offTrack = pal.pillHoverBG
-		}
-		trackCol := lerpARGB(offTrack, pal.brandCyan, animPos)
-		needBytes := int(swW) * int(swH) * 4
-		if len(w.switchAnimBuf) != needBytes {
-			w.switchAnimBuf = make([]byte, needBytes)
-		}
-		renderToggleSwitchPixels(w.switchAnimBuf, swW, swH, swPad, trackCol, pal.knobARGB, animPos)
-		var animBmp uintptr
-		st, _, _ := procGdipCreateBitmapFromScan0.Call(
-			uintptr(swW),
-			uintptr(swH),
-			uintptr(swW*4),
-			gpPixelFormat32bppPARGB,
-			uintptr(unsafe.Pointer(&w.switchAnimBuf[0])),
-			uintptr(unsafe.Pointer(&animBmp)),
-		)
-		if st == 0 && animBmp != 0 {
-			_, _, _ = procGdipDrawImageRectI.Call(gfx, animBmp, uintptr(swX), uintptr(swY), uintptr(swW), uintptr(swH))
-			_, _, _ = procGdipDisposeImage.Call(animBmp)
-		}
-	} else {
-		swBmp := w.switchOffBmp
-		if autoStart {
-			swBmp = w.switchOnBmp
-		} else if w.hoveredAct == actAutoStart && w.switchOffHoverBmp != 0 {
-			swBmp = w.switchOffHoverBmp
-		}
-		if swBmp != 0 {
-			_, _, _ = procGdipDrawImageRectI.Call(gfx, swBmp, uintptr(swX), uintptr(swY), uintptr(swW), uintptr(swH))
-		} else {
-			trackBrush := bSwitchOff
-			knobD := swH - 2*swPad
-			knobX := swX + swPad
-			if autoStart {
-				trackBrush = bCyan
-				knobX = swX + swW - swPad - knobD
-			} else if w.hoveredAct == actAutoStart {
-				trackBrush = bPillHover
-			}
-			gpFillRoundedRect(gfx, trackBrush, swX, swY, swW, swH, swH/2)
-			gpFillRoundedRect(gfx, bKnob, knobX, swY+swPad, knobD, knobD, knobD/2)
-		}
-	}
-	pillFootH := s(38)
+	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, autoStart, w.hoveredAct == actAutoStart, w.switchAnimating, w.switchPos, bCyan, bPillHover, bSwitchOff, bKnob)
+
+	pillFootH := s(36)
 	pillFootY := footY + (footTopH-pillFootH)/2
 
 	spW := s(128)
-	spX := marginX + cardW - s(14) - spW
+	spX := marginX + cardW - s(16) - spW
 	spCtrl := uiControl{
 		action:   actSponsor,
 		bounds:   rect{Left: spX, Top: pillFootY, Right: spX + spW, Bottom: pillFootY + pillFootH},
@@ -3004,7 +3009,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		bounds:   rect{Left: ghX, Top: pillFootY, Right: ghX + ghW, Bottom: pillFootY + pillFootH},
 		label:    "GitHub",
 		iconBmp:  w.githubBmp,
-		iconSize: s(19),
+		iconSize: s(18),
 	}
 	w.appendControlInView(ghCtrl, &scrollClip)
 	drawPill(ghCtrl)
@@ -3644,4 +3649,70 @@ func renderThemeSlidePixels(buf []byte, areaW, h, segW int32, hoverIdx int, hove
 func (w *SettingsWindow) releaseDrawResources() {
 	w.releaseDIB()
 	w.releaseFontAndIconResources()
+}
+
+func (w *SettingsWindow) drawToggleSwitch(
+	gfx uintptr,
+	pal dashboardPalette,
+	dpi uint32,
+	swX, swY int32,
+	isOn, hovered, animating bool,
+	animPos float64,
+	bCyan, bPillHover, bSwitchOff, bKnob uintptr,
+) {
+	swW, swH, swPad := toggleSwitchGeometry(dpi)
+	if animating {
+		if animPos < 0 {
+			animPos = 0
+		} else if animPos > 1 {
+			animPos = 1
+		}
+		offTrack := pal.switchOffBG
+		if hovered {
+			offTrack = pal.pillHoverBG
+		}
+		trackCol := lerpARGB(offTrack, pal.brandCyan, animPos)
+		needBytes := int(swW) * int(swH) * 4
+		if len(w.switchAnimBuf) != needBytes {
+			w.switchAnimBuf = make([]byte, needBytes)
+		}
+		renderToggleSwitchPixels(w.switchAnimBuf, swW, swH, swPad, trackCol, pal.knobARGB, animPos)
+		var animBmp uintptr
+		st, _, _ := procGdipCreateBitmapFromScan0.Call(
+			uintptr(swW),
+			uintptr(swH),
+			uintptr(swW*4),
+			gpPixelFormat32bppPARGB,
+			uintptr(unsafe.Pointer(&w.switchAnimBuf[0])),
+			uintptr(unsafe.Pointer(&animBmp)),
+		)
+		if st == 0 && animBmp != 0 {
+			_, _, _ = procGdipDrawImageRectI.Call(gfx, animBmp, uintptr(swX), uintptr(swY), uintptr(swW), uintptr(swH))
+			_, _, _ = procGdipDisposeImage.Call(animBmp)
+		}
+		return
+	}
+
+	swBmp := w.switchOffBmp
+	if isOn {
+		swBmp = w.switchOnBmp
+	} else if hovered && w.switchOffHoverBmp != 0 {
+		swBmp = w.switchOffHoverBmp
+	}
+	if swBmp != 0 {
+		_, _, _ = procGdipDrawImageRectI.Call(gfx, swBmp, uintptr(swX), uintptr(swY), uintptr(swW), uintptr(swH))
+		return
+	}
+
+	trackBrush := bSwitchOff
+	knobD := swH - 2*swPad
+	knobX := swX + swPad
+	if isOn {
+		trackBrush = bCyan
+		knobX = swX + swW - swPad - knobD
+	} else if hovered {
+		trackBrush = bPillHover
+	}
+	gpFillRoundedRect(gfx, trackBrush, swX, swY, swW, swH, swH/2)
+	gpFillRoundedRect(gfx, bKnob, knobX, swY+swPad, knobD, knobD, knobD/2)
 }

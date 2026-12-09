@@ -101,6 +101,30 @@ func TestFormatSpeedBits(t *testing.T) {
 	}
 }
 
+func TestFormatBytes(t *testing.T) {
+	cases := []struct {
+		total uint64
+		val   string
+		unit  string
+	}{
+		{0, "0", "B"},
+		{950, "950", "B"},
+		{1024, "1.00", "KB"},
+		{512 * 1024, "512", "KB"},
+		{1536 * 1024, "1.50", "MB"},
+		{12 * 1024 * 1024, "12.0", "MB"},
+		{150 * 1024 * 1024, "150", "MB"},
+		{2 * 1024 * 1024 * 1024, "2.00", "GB"},
+		{3 * 1024 * 1024 * 1024 * 1024, "3.00", "TB"},
+	}
+	for _, tc := range cases {
+		got := FormatBytes(tc.total)
+		if got.Value != tc.val || got.Unit != tc.unit {
+			t.Errorf("FormatBytes(%d) = %q %q, want %q %q", tc.total, got.Value, got.Unit, tc.val, tc.unit)
+		}
+	}
+}
+
 func TestMonitorDeltaAndWrapProtection(t *testing.T) {
 	now := time.Unix(1000, 0)
 	step := 0
@@ -135,7 +159,7 @@ func TestMonitorDeltaAndWrapProtection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s1.DownloadBytesPerSec != 1000 || s1.UploadBytesPerSec != 500 {
+	if s1.DownloadBytesPerSec != 1000 || s1.UploadBytesPerSec != 500 || s1.DownloadBytes != 2000 || s1.UploadBytes != 1000 {
 		t.Fatalf("unexpected s1: %+v", s1)
 	}
 
@@ -144,7 +168,7 @@ func TestMonitorDeltaAndWrapProtection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s2.DownloadBytesPerSec != 0 || s2.UploadBytesPerSec != 0 {
+	if s2.DownloadBytesPerSec != 0 || s2.UploadBytesPerSec != 0 || s2.DownloadBytes != 0 || s2.UploadBytes != 0 {
 		t.Fatalf("counter reset/new NIC should not spike, got %+v", s2)
 	}
 
@@ -153,7 +177,7 @@ func TestMonitorDeltaAndWrapProtection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s3.DownloadBytesPerSec != 2000 || s3.UploadBytesPerSec != 1000 {
+	if s3.DownloadBytesPerSec != 2000 || s3.UploadBytesPerSec != 1000 || s3.DownloadBytes != 2000 || s3.UploadBytes != 1000 {
 		t.Fatalf("unexpected s3: %+v", s3)
 	}
 }

@@ -19,8 +19,9 @@ func (f FormattedSpeed) String() string {
 }
 
 var (
-	byteUnits = [4]string{"B/s", "KB/s", "MB/s", "GB/s"}
-	bitUnits  = [4]string{"bps", "Kbps", "Mbps", "Gbps"}
+	byteUnits     = []string{"B/s", "KB/s", "MB/s", "GB/s"}
+	bitUnits      = []string{"bps", "Kbps", "Mbps", "Gbps"}
+	dataSizeUnits = []string{"B", "KB", "MB", "GB", "TB"}
 )
 
 // FormatSpeed scales bytesPerSec across B/s, KB/s, MB/s, and GB/s (binary 1024 steps).
@@ -34,9 +35,18 @@ func FormatSpeedBits(bytesPerSec float64) FormattedSpeed {
 	return formatRate(bytesPerSec*8.0, 1000.0, bitUnits)
 }
 
-func formatRate(val, step float64, units [4]string) FormattedSpeed {
-	if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
-		return FormattedSpeed{Value: "0", Unit: units[0]}
+// FormatBytes formats an accumulated byte count cleanly across B, KB, MB, GB, and TB (binary 1024 steps).
+func FormatBytes(totalBytes uint64) FormattedSpeed {
+	return formatRate(float64(totalBytes), 1024.0, dataSizeUnits)
+}
+
+func formatRate(val, step float64, units []string) FormattedSpeed {
+	if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 || len(units) == 0 {
+		unit := "B/s"
+		if len(units) > 0 {
+			unit = units[0]
+		}
+		return FormattedSpeed{Value: "0", Unit: unit}
 	}
 
 	unitIdx := 0
@@ -48,7 +58,7 @@ func formatRate(val, step float64, units [4]string) FormattedSpeed {
 	// Handle rounding at unit boundaries (e.g., 1023.9 B/s -> 1.00 KB/s or 999.9 bps -> 1.00 Kbps).
 	if unitIdx == 0 {
 		rounded := math.Round(val)
-		if rounded >= step {
+		if rounded >= step && len(units) > 1 {
 			val /= step
 			unitIdx++
 		} else {

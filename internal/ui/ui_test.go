@@ -14,6 +14,7 @@ import (
 
 	"github.com/WhatsMySpeed/WhatsMySpeed/assets"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
+	"github.com/WhatsMySpeed/WhatsMySpeed/internal/history"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/network"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/speedtest"
 	"golang.org/x/sys/windows"
@@ -828,16 +829,32 @@ func TestDashboardControlsAndConfigPersistence(t *testing.T) {
 		}
 	}
 
-	// Verify General (Main) screen contains only Gauge + Header + Nav + Footer (no Show/Label/Layout/Unit).
+	// Verify General (Main) screen contains Gauge + Header + Nav + History top + Footer (when scrolled).
 	checkControlsHitTest(
 		[]controlAction{
 			actThemeLight, actThemeDark, actThemeSystem,
 			actTabGeneral, actTabCustomize, actTabPosition,
 			actSpeedTestToggle,
-			actAutoStart, actGitHub, actSponsor, actLinkedIn,
+			actHistoryToggle, actHistModeHourly, actHistModeDaily, actHistModeTests,
 		},
 		[]controlAction{actModeBoth, actLabelDropdown, actLayoutStackU, actUnitBytes, actPosTray},
-		"General",
+		"General-Top",
+	)
+	if win.pageMaxScroll[tabGeneral] > 0 {
+		win.pageScroll[tabGeneral] = win.pageMaxScroll[tabGeneral]
+		var fGfx uintptr
+		st, _, _ := procGdipGetImageGraphicsContext.Call(win.gpBitmap, uintptr(unsafe.Pointer(&fGfx)))
+		if st != 0 || fGfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext(General Footer) failed: %d", st)
+		}
+		win.renderScene(fGfx, win.clientW, win.clientH, 96, false)
+		_, _, _ = procGdipDeleteGraphics.Call(fGfx)
+		win.pageScroll[tabGeneral] = 0
+	}
+	checkControlsHitTest(
+		[]controlAction{actAutoStart, actGitHub, actSponsor, actLinkedIn},
+		[]controlAction{actModeBoth, actLabelDropdown, actLayoutStackU, actUnitBytes, actPosTray},
+		"General-Footer",
 	)
 
 	// Verify Customize tab top controls exist and hit-test cleanly.
@@ -1781,6 +1798,15 @@ func TestToggleSwitchConcentricityAndSymmetry(t *testing.T) {
 	}
 	sw.renderScene(gfx, sw.clientW, sw.clientH, 120, false)
 	_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	if sw.pageMaxScroll[tabGeneral] > 0 {
+		sw.pageScroll[tabGeneral] = sw.pageMaxScroll[tabGeneral]
+		st, _, _ = procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext(scrolled) failed: %d", st)
+		}
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 120, false)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	}
 
 	var swBounds rect
 	found := false
@@ -1912,6 +1938,15 @@ func TestToggleSwitchAnimationCurvesAndFrames(t *testing.T) {
 	}
 	sw.renderScene(gfx, sw.clientW, sw.clientH, 120, false)
 	_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	if sw.pageMaxScroll[tabGeneral] > 0 {
+		sw.pageScroll[tabGeneral] = sw.pageMaxScroll[tabGeneral]
+		st, _, _ = procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext(scrolled) failed: %d", st)
+		}
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 120, false)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	}
 
 	var swBounds rect
 	for _, c := range sw.controls {
@@ -2815,5 +2850,236 @@ func TestWidgetOpacityAndColorAppearance(t *testing.T) {
 	if sepVal.DownValueARGB != 0xFF60A5FA || sepVal.UpValueARGB != 0xFFFB7185 ||
 		sepVal.DownARGB != darkBase.IconARGB || sepVal.UpARGB != darkBase.IconARGB {
 		t.Fatalf("expected ColorTargetValue to keep labels/icons default and colorize values only: %+v", sepVal)
+	}
+}
+
+func TestHomeHistoryModesAndPreview(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	cfgPath := filepath.Join(t.TempDir(), "WhatsMySpeed", "config.json")
+	app := NewApp(config.Default(), cfgPath, network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	app.currentSample = network.SpeedSample{
+		DownloadBytesPerSec: 4_850_000,
+		UploadBytesPerSec:   1_420_000,
+		ActiveInterfaces:    1,
+	}
+
+	now := time.Now()
+	// Populate 14 hours of realistic traffic across today & yesterday so chart, rows, and Show More all exercise.
+	for i := 0; i < 14; i++ {
+		ts := now.Add(-time.Duration(i) * time.Hour)
+		downBytes := uint64((14-i)*45*1024*1024 + 12*1024*1024)
+		upBytes := uint64((14-i)*9*1024*1024 + 3*1024*1024)
+		app.history.RecordSample(network.SpeedSample{
+			Timestamp:           ts,
+			DownloadBytes:       downBytes,
+			UploadBytes:         upBytes,
+			DownloadBytesPerSec: float64(4+i%7) * 1024 * 1024,
+			UploadBytesPerSec:   float64(1+i%4) * 1024 * 1024,
+			ActiveInterfaces:    1,
+		})
+	}
+	// Add 7 more days so Daily chart (7d) and Show More (>6 rows) populate cleanly.
+	for d := 2; d <= 8; d++ {
+		ts := now.AddDate(0, 0, -d)
+		app.history.RecordSample(network.SpeedSample{
+			Timestamp:           ts,
+			DownloadBytes:       uint64(d) * 320 * 1024 * 1024,
+			UploadBytes:         uint64(d) * 75 * 1024 * 1024,
+			DownloadBytesPerSec: 12 * 1024 * 1024,
+			UploadBytesPerSec:   4 * 1024 * 1024,
+			ActiveInterfaces:    1,
+		})
+	}
+	// Add 8 speed test runs so Tests chart, table, and Show More render cleanly.
+	for i := 0; i < 8; i++ {
+		at := now.Add(-time.Duration(i*35) * time.Minute)
+		app.history.RecordSpeedTest(at, speedtest.Progress{
+			Phase:         speedtest.PhaseDone,
+			PingMs:        8.5 + float64(i),
+			JitterMs:      1.4,
+			DownloadMbps:  264.0 - float64(i)*14.5,
+			UploadMbps:    118.5 - float64(i)*7.2,
+			DownloadBytes: int64(36-i*2) * 1024 * 1024,
+			UploadBytes:   int64(16-i) * 1024 * 1024,
+			ServerLabel:   "Cloudflare",
+		})
+	}
+	if err := app.history.Flush(); err != nil {
+		t.Fatalf("history Flush failed: %v", err)
+	}
+
+	sw := NewSettingsWindow(app)
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	sw.stProgress = speedtest.Progress{
+		Phase:         speedtest.PhaseDone,
+		Percent:       100,
+		PingMs:        9,
+		JitterMs:      1.5,
+		DownloadMbps:  264.0,
+		UploadMbps:    118.5,
+		DownloadBytes: 36 * 1024 * 1024,
+		UploadBytes:   16 * 1024 * 1024,
+		Samples:       []float64{25, 88, 162, 224, 249, 261, 258, 264},
+	}
+	defer sw.releaseDrawResources()
+
+	renderAtScroll := func(isLight bool, scrollTarget int32) {
+		sw.ensureDrawResources(96, isLight)
+		if sw.gpBitmap == 0 {
+			t.Fatalf("ensureDrawResources(light=%v) failed", isLight)
+		}
+		renderPass := func() {
+			var gfx uintptr
+			st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+			if st != 0 || gfx == 0 {
+				t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+			}
+			sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+			_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		}
+		sw.pageScroll[tabGeneral] = scrollTarget
+		renderPass()
+		if scrollTarget < 0 && sw.pageMaxScroll[tabGeneral] > 0 {
+			sw.pageScroll[tabGeneral] = sw.pageMaxScroll[tabGeneral]
+			renderPass()
+		} else if scrollTarget > sw.pageMaxScroll[tabGeneral] {
+			sw.pageScroll[tabGeneral] = sw.pageMaxScroll[tabGeneral]
+			renderPass()
+		}
+	}
+
+	assertHasControl := func(act controlAction, name string) uiControl {
+		for _, c := range sw.controls {
+			if c.action == act {
+				cx := (c.bounds.Left + c.bounds.Right) / 2
+				cy := (c.bounds.Top + c.bounds.Bottom) / 2
+				if got := sw.hitTest(cx, cy); got != act {
+					t.Fatalf("%s hitTest(%d,%d) = %d, want %d", name, cx, cy, got, act)
+				}
+				return c
+			}
+		}
+		t.Fatalf("%s missing control action %d", name, act)
+		return uiControl{}
+	}
+
+	outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR")
+
+	// 1. Hourly mode top + history card viewport (header + KPIs + chart + rows) + bar hover + Show More toggle
+	renderAtScroll(false, 0)
+	assertHasControl(actHistoryToggle, "Hourly-Top")
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "home_hourly_top.png"))
+	}
+
+	// Verify mouse wheel scrolling is smooth and moderate (24px per 120-delta notch at 96 DPI, proportional for fine ticks).
+	sw.pageScroll[tabGeneral] = 0
+	wheelParam := func(d int16) uintptr { return uintptr(uint16(d)) << 16 }
+	sw.handleMessage(wmMouseWheel, wheelParam(-120), 0)
+	if sw.pageScroll[tabGeneral] != 24 {
+		t.Fatalf("expected 1 wheel notch (-120) to scroll 24px, got %d", sw.pageScroll[tabGeneral])
+	}
+	sw.handleMessage(wmMouseWheel, wheelParam(-30), 0)
+	if sw.pageScroll[tabGeneral] != 30 {
+		t.Fatalf("expected fine precision tick (-30) to scroll +6px to 30px, got %d", sw.pageScroll[tabGeneral])
+	}
+	sw.handleMessage(wmMouseWheel, wheelParam(120), 0)
+	if sw.pageScroll[tabGeneral] != 6 {
+		t.Fatalf("expected reverse wheel notch (+120) to scroll -24px to 6px, got %d", sw.pageScroll[tabGeneral])
+	}
+
+	renderAtScroll(false, 336)
+	assertHasControl(actHistoryToggle, "Hourly")
+	assertHasControl(actHistClear, "Hourly")
+	barCtrl := assertHasControl(actHistBar, "Hourly")
+	sw.hoveredAct = actHistBar
+	sw.hoveredDataStr = barCtrl.dataStr
+	renderAtScroll(false, 336)
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "home_scrolled_hourly.png"))
+	}
+	sw.hoveredAct = actNone
+	sw.hoveredDataStr = ""
+
+	renderAtScroll(false, -1) // bottom of card reveals Show More toggle + Footer
+	moreCtrl := assertHasControl(actHistShowMore, "Hourly collapsed")
+	if !strings.HasPrefix(moreCtrl.label, "Show More") {
+		t.Fatalf("collapsed toggle label = %q, want Show More (...)", moreCtrl.label)
+	}
+	sw.handleAction(actHistShowMore)
+	renderAtScroll(false, -1)
+	lessCtrl := assertHasControl(actHistShowMore, "Hourly expanded")
+	if lessCtrl.label != "Show Less" {
+		t.Fatalf("expanded toggle label = %q, want Show Less", lessCtrl.label)
+	}
+
+	// 2. Daily mode (framed around history card header + chart + rows)
+	sw.handleAction(actHistModeDaily)
+	renderAtScroll(false, 336)
+	assertHasControl(actHistClear, "Daily")
+	assertHasControl(actHistBar, "Daily")
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "home_daily.png"))
+	}
+
+	// 3. Tests mode + Light theme preview
+	sw.handleAction(actHistModeTests)
+	renderAtScroll(false, 336)
+	assertHasControl(actHistClear, "Tests")
+	assertHasControl(actHistBar, "Tests")
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "home_tests.png"))
+	}
+	renderAtScroll(true, 336)
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "home_light_scrolled.png"))
+	}
+
+	// 4. Disable History toggle preserves saved entries, renders paused banner, and persists false in config.json.
+	sw.handleAction(actHistModeHourly)
+	sw.handleAction(actHistoryToggle)
+	if app.cfg.HistoryEnabled {
+		t.Fatalf("expected HistoryEnabled = false after toggling actHistoryToggle")
+	}
+	renderAtScroll(false, 336)
+	assertHasControl(actHistoryToggle, "Hourly-Paused")
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "home_paused.png"))
+	}
+	loadedCfg, err := config.LoadFrom(cfgPath)
+	if err != nil {
+		t.Fatalf("config.LoadFrom failed: %v", err)
+	}
+	if loadedCfg.HistoryEnabled {
+		t.Fatalf("expected persisted HistoryEnabled = false in config.json")
+	}
+	sw.handleAction(actHistoryToggle)
+	if !app.cfg.HistoryEnabled {
+		t.Fatalf("expected HistoryEnabled = true after second toggle")
+	}
+
+	// 5. Clear history resets disk store and UI empty state cleanly
+	sw.handleAction(actHistClear)
+	renderAtScroll(false, 0)
+	assertHasControl(actHistoryToggle, "Hourly-Cleared")
+	for _, c := range sw.controls {
+		if c.action == actHistBar || c.action == actHistShowMore || c.action == actHistClear {
+			t.Fatalf("cleared history should not render action %d", c.action)
+		}
+	}
+	reloaded, err := history.NewStore(history.PathFromConfig(cfgPath))
+	if err != nil {
+		t.Fatalf("reloaded history NewStore failed: %v", err)
+	}
+	if rs := reloaded.Snapshot(now); len(rs.Hours) != 0 || len(rs.Days) != 0 || len(rs.Tests) != 0 {
+		t.Fatalf("expected cleared persisted history, got %+v", rs)
 	}
 }

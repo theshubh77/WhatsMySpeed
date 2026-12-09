@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
+	"github.com/WhatsMySpeed/WhatsMySpeed/internal/history"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/network"
 	"golang.org/x/sys/windows"
 )
@@ -67,6 +68,7 @@ type App struct {
 	wmTaskbarCreated    uint32
 	tray                *TrayManager
 	settings            *SettingsWindow
+	history             *history.Store
 	tooltip             *overlayTooltip
 	tooltipTimerOn      bool
 	menuOpen            bool
@@ -146,10 +148,12 @@ var (
 
 // NewApp constructs the UI application with the provided configuration and network monitor.
 func NewApp(cfg config.Config, cfgPath string, monitor *network.Monitor, openOnStart bool) *App {
+	histStore, _ := history.NewStore(history.PathFromConfig(cfgPath))
 	return &App{
 		cfg:         config.Normalize(cfg),
 		cfgPath:     cfgPath,
 		monitor:     monitor,
+		history:     histStore,
 		openOnStart: openOnStart,
 	}
 }
@@ -588,6 +592,9 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 			if a.settings != nil {
 				a.settings.CancelSpeedTest()
 			}
+			if a.history != nil {
+				_ = a.history.Flush()
+			}
 			if a.tray != nil {
 				a.tray.Remove()
 			}
@@ -604,6 +611,9 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 		a.userClosing = true
 		if a.settings != nil {
 			a.settings.CancelSpeedTest()
+		}
+		if a.history != nil {
+			_ = a.history.Flush()
 		}
 		if a.hwnd != 0 {
 			_, _, _ = procDestroyWindow.Call(a.hwnd)
@@ -639,6 +649,10 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 func (a *App) onSampleTick() {
 	if s, err := a.monitor.Sample(); err == nil {
 		a.currentSample = s
+		if a.cfg.HistoryEnabled && a.history != nil {
+			a.history.RecordSample(s)
+			_ = a.history.FlushIfDue(s.Timestamp)
+		}
 	} else {
 		a.currentSample = network.SpeedSample{Timestamp: time.Now()}
 	}
@@ -2388,6 +2402,9 @@ func (a *App) releaseRenderResources() {
 }
 
 func (a *App) cleanupResources() {
+	if a.history != nil {
+		_ = a.history.Flush()
+	}
 	a.hideOverlayTooltip()
 	if a.tooltip != nil {
 		a.tooltip.Destroy()

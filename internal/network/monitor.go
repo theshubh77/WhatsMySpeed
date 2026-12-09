@@ -103,10 +103,12 @@ type mibIfTable2 struct {
 	Table      [1]mibIfRow2
 }
 
-// SpeedSample represents instantaneous upload and download speeds in bytes/second.
+// SpeedSample represents instantaneous upload and download speeds and exact byte deltas since the prior tick.
 type SpeedSample struct {
 	DownloadBytesPerSec float64
 	UploadBytesPerSec   float64
+	DownloadBytes       uint64
+	UploadBytes         uint64
 	ActiveInterfaces    int
 	Timestamp           time.Time
 }
@@ -231,6 +233,8 @@ func (m *Monitor) Sample() (SpeedSample, error) {
 	m.lastSample = SpeedSample{
 		DownloadBytesPerSec: float64(deltaIn) / elapsed,
 		UploadBytesPerSec:   float64(deltaOut) / elapsed,
+		DownloadBytes:       deltaIn,
+		UploadBytes:         deltaOut,
 		ActiveInterfaces:    len(current),
 		Timestamp:           now,
 	}

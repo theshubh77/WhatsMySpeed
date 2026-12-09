@@ -41,6 +41,8 @@ type Progress struct {
 	JitterMs       float64
 	DownloadMbps   float64
 	UploadMbps     float64
+	DownloadBytes  int64
+	UploadBytes    int64
 	Samples        []float64
 	ServerLabel    string
 	StatusText     string
@@ -223,9 +225,10 @@ func Run(ctx context.Context, opts Options, onProgress func(Progress)) Progress 
 	state.StatusText = fmt.Sprintf("Testing download (%d streams)...", opts.Streams)
 	emit(state)
 
-	dlMbps, dlSamples, err := measureDownload(ctx, opts, func(frac float64, curMbps float64, samples []float64) {
+	dlMbps, dlMoved, dlSamples, err := measureDownload(ctx, opts, func(frac float64, curMbps float64, curBytes int64, samples []float64) {
 		state.Percent = 10 + int(frac*45.0)
 		state.DownloadMbps = curMbps
+		state.DownloadBytes = curBytes
 		state.Samples = samples
 		emit(state)
 	})
@@ -243,6 +246,7 @@ func Run(ctx context.Context, opts Options, onProgress func(Progress)) Progress 
 		return state
 	}
 	state.DownloadMbps = dlMbps
+	state.DownloadBytes = dlMoved
 	state.Samples = dlSamples
 	state.Percent = 55
 
@@ -269,9 +273,10 @@ func Run(ctx context.Context, opts Options, onProgress func(Progress)) Progress 
 	state.StatusText = fmt.Sprintf("Testing upload (%d streams)...", opts.Streams)
 	emit(state)
 
-	ulMbps, _, err := measureUpload(ctx, opts, func(frac float64, curMbps float64, samples []float64) {
+	ulMbps, ulMoved, _, err := measureUpload(ctx, opts, func(frac float64, curMbps float64, curBytes int64, samples []float64) {
 		state.Percent = 55 + int(frac*44.0)
 		state.UploadMbps = curMbps
+		state.UploadBytes = curBytes
 		state.Samples = samples
 		emit(state)
 	})
@@ -290,6 +295,7 @@ func Run(ctx context.Context, opts Options, onProgress func(Progress)) Progress 
 	}
 
 	state.UploadMbps = ulMbps
+	state.UploadBytes = ulMoved
 	if opts.PhaseGap > 0 {
 		state.Phase = PhasePause
 		state.CompletedPhase = PhaseUpload
@@ -450,9 +456,9 @@ func runMultiStreamPhase(
 	warmup time.Duration,
 	baseStreams int,
 	emptyErrMsg string,
-	onUpdate func(frac, mbps float64, samples []float64),
+	onUpdate func(frac, mbps float64, movedBytes int64, samples []float64),
 	workerFn func(phaseCtx context.Context, totalBytes *atomic.Int64, stagger time.Duration) error,
-) (float64, []float64, error) {
+) (float64, int64, []float64, error) {
 	phaseCtx, cancel := context.WithTimeout(ctx, dur)
 	defer cancel()
 
@@ -513,20 +519,21 @@ func runMultiStreamPhase(
 
 	finalMbps, samples := trackThroughputWithScale(phaseCtx, dur, warmup, &totalBytes, onUpdate, onScale)
 	wg.Wait()
+	moved := totalBytes.Load()
 
 	if ctx.Err() != nil {
-		return finalMbps, samples, ctx.Err()
+		return finalMbps, moved, samples, ctx.Err()
 	}
-	if totalBytes.Load() == 0 || abortedEarly.Load() {
+	if moved == 0 || abortedEarly.Load() {
 		if v := firstErr.Load(); v != nil {
-			return 0, nil, v.(error)
+			return 0, moved, nil, v.(error)
 		}
-		return 0, nil, errors.New(emptyErrMsg)
+		return 0, moved, nil, errors.New(emptyErrMsg)
 	}
-	return finalMbps, samples, nil
+	return finalMbps, moved, samples, nil
 }
 
-func measureDownload(ctx context.Context, opts Options, onUpdate func(frac, mbps float64, samples []float64)) (float64, []float64, error) {
+func measureDownload(ctx context.Context, opts Options, onUpdate func(frac, mbps float64, movedBytes int64, samples []float64)) (float64, int64, []float64, error) {
 	url := fmt.Sprintf("%s/__down?bytes=%d", opts.BaseURL, opts.DownloadBytes)
 	return runMultiStreamPhase(
 		ctx,
@@ -636,7 +643,7 @@ func (r *uploadPayloadReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func measureUpload(ctx context.Context, opts Options, onUpdate func(frac, mbps float64, samples []float64)) (float64, []float64, error) {
+func measureUpload(ctx context.Context, opts Options, onUpdate func(frac, mbps float64, movedBytes int64, samples []float64)) (float64, int64, []float64, error) {
 	url := fmt.Sprintf("%s/__up", opts.BaseURL)
 	return runMultiStreamPhase(
 		ctx,
@@ -730,7 +737,13 @@ func trackThroughput(
 	totalBytes *atomic.Int64,
 	onUpdate func(frac, mbps float64, samples []float64),
 ) (float64, []float64) {
-	return trackThroughputWithScale(phaseCtx, totalDur, warmup, totalBytes, onUpdate, nil)
+	var wrapped func(frac, mbps float64, movedBytes int64, samples []float64)
+	if onUpdate != nil {
+		wrapped = func(frac, mbps float64, _ int64, samples []float64) {
+			onUpdate(frac, mbps, samples)
+		}
+	}
+	return trackThroughputWithScale(phaseCtx, totalDur, warmup, totalBytes, wrapped, nil)
 }
 
 func trackThroughputWithScale(
@@ -738,7 +751,7 @@ func trackThroughputWithScale(
 	totalDur time.Duration,
 	warmup time.Duration,
 	totalBytes *atomic.Int64,
-	onUpdate func(frac, mbps float64, samples []float64),
+	onUpdate func(frac, mbps float64, movedBytes int64, samples []float64),
 	onScale func(elapsed time.Duration, mbps float64),
 ) (float64, []float64) {
 	start := time.Now()
@@ -797,7 +810,7 @@ func trackThroughputWithScale(
 			}
 			wfCopy := append([]float64(nil), waveform...)
 			if onUpdate != nil {
-				onUpdate(1.0, finalVal, wfCopy)
+				onUpdate(1.0, finalVal, curBytes, wfCopy)
 			}
 			return finalVal, wfCopy
 		case now := <-ticker.C:
@@ -849,7 +862,7 @@ func trackThroughputWithScale(
 			}
 			if onUpdate != nil {
 				wfCopy := append([]float64(nil), waveform...)
-				onUpdate(frac, displayMbps, wfCopy)
+				onUpdate(frac, displayMbps, curBytes, wfCopy)
 			}
 		}
 	}

@@ -64,11 +64,11 @@ func TestRunAgainstLocalServer(t *testing.T) {
 	if res.PingMs <= 0 {
 		t.Fatalf("expected positive PingMs, got %v", res.PingMs)
 	}
-	if res.DownloadMbps <= 0 {
-		t.Fatalf("expected positive DownloadMbps, got %v", res.DownloadMbps)
+	if res.DownloadMbps <= 0 || res.DownloadBytes <= 0 {
+		t.Fatalf("expected positive DownloadMbps and downloaded bytes, got %v (%d bytes)", res.DownloadMbps, res.DownloadBytes)
 	}
-	if res.UploadMbps <= 0 || upTotal.Load() == 0 {
-		t.Fatalf("expected positive UploadMbps and uploaded bytes, got %v (%d bytes)", res.UploadMbps, upTotal.Load())
+	if res.UploadMbps <= 0 || upTotal.Load() == 0 || res.UploadBytes <= 0 {
+		t.Fatalf("expected positive UploadMbps and uploaded bytes, got %v (srv=%d progress=%d bytes)", res.UploadMbps, upTotal.Load(), res.UploadBytes)
 	}
 	if res.Percent != 100 {
 		t.Fatalf("expected 100%% completion, got %d%%", res.Percent)
