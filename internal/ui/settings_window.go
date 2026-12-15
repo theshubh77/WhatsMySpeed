@@ -2651,9 +2651,14 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	drawCenteredIconText := func(bx, by, bw, bh int32, iconBmp uintptr, iconSz, gap int32, font, brush uintptr, text string) {
 		tw, _ := gpMeasureString(gfx, font, fmtTypo, text)
 		textW := int32(math.Ceil(float64(tw)))
+		trimMeta := cachedArrowTrimMetrics(config.ArrowClassic, iconSz)
+		visIconW := trimMeta.tightW
+		if visIconW <= 0 {
+			visIconW = iconSz
+		}
 		totalW := textW
 		if iconBmp != 0 {
-			totalW += iconSz + gap
+			totalW += visIconW + gap
 		}
 		startX := bx + (bw-totalW)/2
 		if startX < bx+s(4) {
@@ -2661,8 +2666,9 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		}
 		if iconBmp != 0 {
 			iy := by + (bh-iconSz)/2
-			_, _, _ = procGdipDrawImageRectI.Call(gfx, iconBmp, uintptr(startX), uintptr(iy), uintptr(iconSz), uintptr(iconSz))
-			startX += iconSz + gap
+			ix := startX - trimMeta.downTrimL + (visIconW-trimMeta.downVisW)/2
+			_, _, _ = procGdipDrawImageRectI.Call(gfx, iconBmp, uintptr(ix), uintptr(iy), uintptr(iconSz), uintptr(iconSz))
+			startX += visIconW + gap
 		}
 		gpDrawString(gfx, font, fmtTypo, brush, text, gpRectF{
 			X: float32(startX), Y: float32(by), Width: float32(textW + s(4)), Height: float32(bh),
@@ -2683,8 +2689,8 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	ulLive := w.app.formatRate(w.app.currentSample.UploadBytesPerSec).String()
 	halfBadgeW := (liveBadgeW - s(12)) / 2
 	smallArrowSz := s(16)
-	drawCenteredIconText(liveBadgeX+s(6), liveBadgeY, halfBadgeW, liveBadgeH, w.dlSmallBmp, smallArrowSz, s(4), w.fontSmall, bCyan, dlLive)
-	drawCenteredIconText(liveBadgeX+s(6)+halfBadgeW, liveBadgeY, halfBadgeW, liveBadgeH, w.ulSmallBmp, smallArrowSz, s(4), w.fontSmall, bLime, ulLive)
+	drawCenteredIconText(liveBadgeX+s(6), liveBadgeY, halfBadgeW, liveBadgeH, w.dlSmallBmp, smallArrowSz, s(3), w.fontSmall, bCyan, dlLive)
+	drawCenteredIconText(liveBadgeX+s(6)+halfBadgeW, liveBadgeY, halfBadgeW, liveBadgeH, w.ulSmallBmp, smallArrowSz, s(3), w.fontSmall, bLime, ulLive)
 
 	w.stMu.Lock()
 	stProg := w.stProgress
@@ -2903,9 +2909,9 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		metricPad := s(20)
 		metricW := (cardW - metricPad*2 - metricGap*2) / 3
 
-		pingTxt := "Ping  --"
+		pingTxt := "Ping --"
 		if stProg.PingMs > 0 {
-			pingTxt = fmt.Sprintf("Ping  %.0f ms", stProg.PingMs)
+			pingTxt = fmt.Sprintf("Ping %.0f ms", stProg.PingMs)
 		}
 		dlTxt := "--"
 		if stProg.DownloadMbps > 0 || stProg.Phase == speedtest.PhaseDone || stProg.Phase == speedtest.PhaseUpload || (stProg.Phase == speedtest.PhasePause && stProg.CompletedPhase != speedtest.PhasePing) {
@@ -2930,7 +2936,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 			px := marginX + metricPad + int32(i)*(metricW+metricGap)
 			gpFillRoundedRect(gfx, bPill, px, metricY, metricW, metricH, metricH/2)
 			if mp.iconBmp != 0 {
-				drawCenteredIconText(px, metricY, metricW, metricH, mp.iconBmp, metricArrowSz, s(6), w.fontPillMetric, mp.brush, mp.text)
+				drawCenteredIconText(px, metricY, metricW, metricH, mp.iconBmp, metricArrowSz, s(4), w.fontPillMetric, mp.brush, mp.text)
 			} else {
 				gpDrawString(gfx, w.fontPillMetric, fmtCenter, mp.brush, mp.text, gpRectF{
 					X: float32(px + s(4)), Y: float32(metricY), Width: float32(metricW - s(8)), Height: float32(metricH),

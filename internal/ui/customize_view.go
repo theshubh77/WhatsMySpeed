@@ -428,11 +428,21 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 	ulRate := w.app.formatRate(ulBps)
 
 	padX := s(8)
-	iconGap := s(5)
+	iconGap := s(2)
 	inlineGap := s(12)
+	if isCompact || cfg.WidgetPadding == config.PaddingTight {
+		iconGap = s(1)
+	}
 	if isCompact {
 		padX = s(6)
-		iconGap = s(3)
+	}
+	if cfg.WidgetPadding == config.PaddingTight {
+		padX = s(4)
+	} else if cfg.WidgetPadding == config.PaddingWide {
+		padX = s(12)
+		if !isCompact {
+			iconGap = s(3)
+		}
 	}
 	if cfg.LabelGap >= 0 {
 		iconGap = scaleDPIInt(int32(cfg.LabelGap), dpi)
@@ -445,6 +455,7 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 	if iconSz > rowH {
 		iconSz = rowH
 	}
+	arrowTrim := cachedArrowTrimMetrics(cfg.ArrowStyle, iconSz)
 
 	fmtPrev, _ := gpCreateTypographicStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
 	if fmtPrev == 0 {
@@ -462,12 +473,15 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 				lbl = "U"
 			}
 			iwF, _ := gpMeasureString(gfx, prevFont, fmtPrev, lbl)
-			indW = int32(math.Ceil(float64(iwF))) + s(3)
+			indW = int32(math.Ceil(float64(iwF))) + s(1)
 		case config.LabelWords:
 			iwF, _ := gpMeasureString(gfx, prevFont, fmtPrev, "Down")
-			indW = int32(math.Ceil(float64(iwF))) + s(3)
+			indW = int32(math.Ceil(float64(iwF))) + s(1)
 		default:
-			indW = iconSz
+			indW = arrowTrim.tightW
+			if indW <= 0 {
+				indW = iconSz
+			}
 		}
 		return indW, txtW
 	}
@@ -562,7 +576,13 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 		}
 		if cfg.LabelStyle == config.LabelArrows && bmp != 0 {
 			iyBox := iy + (rowH-iconSz)/2
-			ixBox := ix + (indColW-iconSz)/2
+			trimL := arrowTrim.downTrimL
+			visW := arrowTrim.downVisW
+			if isUpload {
+				trimL = arrowTrim.upTrimL
+				visW = arrowTrim.upVisW
+			}
+			ixBox := ix - trimL + (indColW-visW)/2
 			_, _, _ = procGdipDrawImageRectI.Call(gfx, bmp, uintptr(ixBox), uintptr(iyBox), uintptr(iconSz), uintptr(iconSz))
 		} else {
 			lbl := wordLbl

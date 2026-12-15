@@ -3083,3 +3083,96 @@ func TestHomeHistoryModesAndPreview(t *testing.T) {
 		t.Fatalf("expected cleared persisted history, got %+v", rs)
 	}
 }
+
+func TestArrowToValueGapIsCompactEvenAtIdle(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	measureVisualGap := func(labelGap int, dlBps, ulBps float64, outName string) int32 {
+		cfg := config.Default()
+		cfg.WidgetColor = config.ColorBrand
+		cfg.ColorTarget = config.ColorTargetIcon
+		cfg.LabelGap = labelGap
+
+		app := NewApp(cfg, "", network.NewMonitor(), false)
+		app.fontFamily = ResolveTaskbarFontName()
+		app.currentSample = network.SpeedSample{
+			DownloadBytesPerSec: dlBps,
+			UploadBytesPerSec:   ulBps,
+		}
+		app.rebuildDrawingResources(96, false, 1920, 48)
+		defer app.cleanupResources()
+
+		var gfx uintptr
+		st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+		}
+		_, _, _ = procGdipSetSmoothingMode.Call(gfx, gpSmoothingModeHighQuality)
+		_, _, _ = procGdipSetTextRenderingHint.Call(gfx, gpTextRenderingHintAntiAliasGridFit)
+		_, _, _ = procGdipGraphicsClear.Call(gfx, 0xFF0B0F19)
+
+		app.drawOverlayContent(
+			gfx,
+			app.formatRate(app.currentSample.UploadBytesPerSec),
+			app.formatRate(app.currentSample.DownloadBytesPerSec),
+		)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+
+		if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" && outName != "" {
+			pix := unsafe.Slice((*byte)(app.pBits), int(app.dibW)*int(app.dibH)*4)
+			img := image.NewRGBA(image.Rect(0, 0, int(app.dibW), int(app.dibH)))
+			for i := 0; i < len(pix); i += 4 {
+				img.Pix[i+0] = pix[i+2]
+				img.Pix[i+1] = pix[i+1]
+				img.Pix[i+2] = pix[i+0]
+				img.Pix[i+3] = 255
+			}
+			if f, err := os.Create(filepath.Join(outDir, outName)); err == nil {
+				_ = png.Encode(f, img)
+				_ = f.Close()
+			}
+		}
+
+		// Scan bottom half (Download row: cyan arrow vs white value digits).
+		pix := unsafe.Slice((*byte)(app.pBits), int(app.dibW)*int(app.dibH)*4)
+		maxArrowX := int32(-1)
+		minTextX := int32(9999)
+		for y := app.dibH / 2; y < app.dibH; y++ {
+			for x := int32(0); x < app.dibW; x++ {
+				off := (int(y)*int(app.dibW) + int(x)) * 4
+				b, g, r := pix[off], pix[off+1], pix[off+2]
+				if r < 90 && b > 140 && g > 120 {
+					if x > maxArrowX {
+						maxArrowX = x
+					}
+				} else if r > 170 && g > 170 && b > 170 {
+					if x < minTextX {
+						minTextX = x
+					}
+				}
+			}
+		}
+		if maxArrowX < 0 || minTextX >= 9999 || minTextX <= maxArrowX {
+			t.Fatalf("failed to isolate arrow (maxX=%d) vs value text (minX=%d)", maxArrowX, minTextX)
+		}
+		return minTextX - maxArrowX - 1
+	}
+
+	autoIdleGap := measureVisualGap(config.AutoSpacing, 0, 0, "overlay_idle_auto.png")
+	if autoIdleGap < 1 || autoIdleGap > 5 {
+		t.Fatalf("idle Auto arrow-to-value visual gap = %dpx, want 1..5px", autoIdleGap)
+	}
+	zeroGap := measureVisualGap(0, 0, 0, "overlay_idle_zero_gap.png")
+	if zeroGap > 2 {
+		t.Fatalf("idle LabelGap=0 arrow-to-value visual gap = %dpx, want <= 2px", zeroGap)
+	}
+	autoActiveGap := measureVisualGap(config.AutoSpacing, 12.5*1024*1024, 2.4*1024*1024, "overlay_active_auto.png")
+	if autoActiveGap < 1 || autoActiveGap > 5 {
+		t.Fatalf("active Auto arrow-to-value visual gap = %dpx, want 1..5px", autoActiveGap)
+	}
+	t.Logf("Verified compact arrow-to-value visual gaps: idleAuto=%dpx idleZero=%dpx activeAuto=%dpx", autoIdleGap, zeroGap, autoActiveGap)
+}

@@ -124,7 +124,6 @@ type App struct {
 	dibH            int32
 	gpFont          uintptr
 	gpSubFont       uintptr
-	fmtFar          uintptr
 	fmtNear         uintptr
 	fmtCenter       uintptr
 	textBrush       uintptr
@@ -798,9 +797,8 @@ func (a *App) rebuildDrawingResourcesWithColors(dpi uint32, colors ThemeColors, 
 		}
 	}
 
-	a.fmtFar, _ = gpCreateStringFormat(gpStringAlignmentFar, gpStringAlignmentCenter)
-	a.fmtNear, _ = gpCreateStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
-	a.fmtCenter, _ = gpCreateStringFormat(gpStringAlignmentCenter, gpStringAlignmentCenter)
+	a.fmtNear, _ = gpCreateTypographicStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
+	a.fmtCenter, _ = gpCreateTypographicStringFormat(gpStringAlignmentCenter, gpStringAlignmentCenter)
 	a.textBrush, _ = gpCreateSolidBrush(colors.TextARGB)
 	a.downValBrush, _ = gpCreateSolidBrush(colors.DownValueARGB)
 	a.upValBrush, _ = gpCreateSolidBrush(colors.UpValueARGB)
@@ -836,7 +834,7 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 
 	m := layoutMetrics{
 		padX:            scaleDPIInt(8, dpi),
-		iconGap:         scaleDPIInt(4, dpi),
+		iconGap:         scaleDPIInt(2, dpi),
 		unitGap:         scaleDPIInt(3, dpi),
 		inlineGap:       scaleDPIInt(10, dpi),
 		cornerRad:       scaleDPIInt(5, dpi),
@@ -844,7 +842,7 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 	}
 	if isCompact {
 		m.padX = scaleDPIInt(6, dpi)
-		m.iconGap = scaleDPIInt(3, dpi)
+		m.iconGap = scaleDPIInt(1, dpi)
 		m.unitGap = scaleDPIInt(2, dpi)
 	}
 
@@ -855,16 +853,16 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 		m.rowHeight = scaleDPIInt(29, dpi)
 		m.rowGap = 0
 		m.height = scaleDPIInt(41, dpi)
-		m.iconGap = scaleDPIInt(5, dpi)
-		m.unitGap = scaleDPIInt(4, dpi)
+		m.iconGap = scaleDPIInt(2, dpi)
+		m.unitGap = scaleDPIInt(3, dpi)
 		m.inlineGap = scaleDPIInt(12, dpi)
 		if isCompact {
 			m.fontPx = scaleDPIInt(16, dpi)
 			m.iconSize = scaleDPIInt(17, dpi)
 			m.rowHeight = scaleDPIInt(25, dpi)
 			m.height = scaleDPIInt(36, dpi)
-			m.iconGap = scaleDPIInt(4, dpi)
-			m.unitGap = scaleDPIInt(3, dpi)
+			m.iconGap = scaleDPIInt(1, dpi)
+			m.unitGap = scaleDPIInt(2, dpi)
 		}
 	case isCompact:
 		m.fontPx = scaleDPIInt(12, dpi)
@@ -877,7 +875,7 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 		m.iconSize = scaleDPIInt(15, dpi)
 		m.rowHeight = scaleDPIInt(17, dpi)
 		m.rowGap = scaleDPIInt(1, dpi)
-		m.iconGap = scaleDPIInt(5, dpi)
+		m.iconGap = scaleDPIInt(2, dpi)
 		m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
 	}
 
@@ -913,14 +911,14 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 	switch a.cfg.WidgetPadding {
 	case config.PaddingTight:
 		m.padX = scaleDPIInt(4, dpi)
-		m.iconGap = scaleDPIInt(3, dpi)
+		m.iconGap = scaleDPIInt(1, dpi)
 		m.unitGap = scaleDPIInt(2, dpi)
 		m.rowGap = 0
 		m.inlineGap = scaleDPIInt(6, dpi)
 	case config.PaddingWide:
 		m.padX = scaleDPIInt(12, dpi)
-		m.iconGap = scaleDPIInt(6, dpi)
-		m.unitGap = scaleDPIInt(5, dpi)
+		m.iconGap = scaleDPIInt(3, dpi)
+		m.unitGap = scaleDPIInt(4, dpi)
 		m.inlineGap = scaleDPIInt(16, dpi)
 		if !isVertical && a.cfg.DisplayMode == config.ModeBoth && !isInline {
 			m.rowGap = scaleDPIInt(2, dpi)
@@ -982,7 +980,10 @@ func (a *App) computeMetrics(dpi uint32, taskbarWidth, taskbarHeight int32) layo
 				m.rowGap = scaleDPIInt(1, dpi)
 				m.height = m.rowHeight*2 + m.rowGap + scaleDPIInt(6, dpi)
 			}
-			m.iconGap = scaleDPIInt(5, dpi)
+			m.iconGap = scaleDPIInt(2, dpi)
+			if isCompact {
+				m.iconGap = scaleDPIInt(1, dpi)
+			}
 			if a.cfg.LabelGap >= 0 {
 				m.iconGap = scaleDPIInt(int32(a.cfg.LabelGap), dpi)
 			}
@@ -1023,7 +1024,7 @@ func (a *App) computeVerticalSplitMetrics(dpi uint32, maxW int32, isCompact bool
 	m := layoutMetrics{
 		padX:      scaleDPIInt(4, dpi),
 		padY:      scaleDPIInt(5, dpi),
-		iconGap:   scaleDPIInt(3, dpi),
+		iconGap:   scaleDPIInt(2, dpi),
 		cornerRad: scaleDPIInt(5, dpi),
 		splitUnit: true,
 	}
@@ -1120,13 +1121,16 @@ func (a *App) measureColumns(dpi uint32, fontPx, unitFontPx, iconSize int32) (in
 	}
 	defer procGdipDeleteFont.Call(font)
 
-	strFmt, err := gpCreateStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
+	strFmt, err := gpCreateTypographicStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
 	if err != nil {
 		return fallbackInd, fallbackVal, fallbackUnit
 	}
 	defer procGdipDeleteStringFormat.Call(strFmt)
 
-	indW := iconSize
+	indW := cachedArrowTrimMetrics(a.cfg.ArrowStyle, iconSize).tightW
+	if indW <= 0 {
+		indW = iconSize
+	}
 	switch a.cfg.LabelStyle {
 	case config.LabelUD:
 		var maxW float32
@@ -1136,7 +1140,7 @@ func (a *App) measureColumns(dpi uint32, fontPx, unitFontPx, iconSize int32) (in
 				maxW = w
 			}
 		}
-		indW = int32(math.Ceil(float64(maxW))) + scaleDPIInt(2, dpi)
+		indW = int32(math.Ceil(float64(maxW))) + scaleDPIInt(1, dpi)
 	case config.LabelWords:
 		var maxW float32
 		for _, s := range []string{"Up", "Down"} {
@@ -1145,7 +1149,7 @@ func (a *App) measureColumns(dpi uint32, fontPx, unitFontPx, iconSize int32) (in
 				maxW = w
 			}
 		}
-		indW = int32(math.Ceil(float64(maxW))) + scaleDPIInt(2, dpi)
+		indW = int32(math.Ceil(float64(maxW))) + scaleDPIInt(1, dpi)
 	}
 
 	var maxValW float32
@@ -1954,23 +1958,40 @@ func (a *App) directionLabel(isUpload bool) string {
 }
 
 func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, speed network.FormattedSpeed) {
+	actualValW := float32(0)
+	if a.fmtNear != 0 {
+		if mw, _ := gpMeasureString(gfx, a.gpFont, a.fmtNear, speed.Value); mw > 0 {
+			actualValW = float32(math.Ceil(float64(mw)))
+		}
+	}
+
 	indX := startX
 	if a.metrics.splitUnit {
-		line1W := a.metrics.indicatorW + a.metrics.iconGap + a.metrics.valueWidth
+		valSpan := int32(actualValW)
+		if valSpan <= 0 {
+			valSpan = a.metrics.valueWidth
+		}
+		line1W := a.metrics.indicatorW + a.metrics.iconGap + valSpan
 		indX = startX + (a.metrics.itemWidth-line1W)/2
 	}
 
 	if a.cfg.LabelStyle == config.LabelArrows {
 		bmp := a.downBitmap
+		trimMeta := cachedArrowTrimMetrics(a.cfg.ArrowStyle, a.metrics.iconSize)
+		trimL := trimMeta.downTrimL
+		visW := trimMeta.downVisW
 		if isUpload {
 			bmp = a.upBitmap
+			trimL = trimMeta.upTrimL
+			visW = trimMeta.upVisW
 		}
 		if bmp != 0 {
 			iconY := rowY + (a.metrics.rowHeight-a.metrics.iconSize)/2
+			drawX := indX - trimL + (a.metrics.indicatorW-visW)/2
 			_, _, _ = procGdipDrawImageRectI.Call(
 				gfx,
 				bmp,
-				uintptr(indX),
+				uintptr(drawX),
 				uintptr(iconY),
 				uintptr(a.metrics.iconSize),
 				uintptr(a.metrics.iconSize),
@@ -2000,7 +2021,6 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 	}
 
 	valX := float32(indX + a.metrics.indicatorW + a.metrics.iconGap)
-	valW := float32(a.metrics.valueWidth)
 	rowF := float32(rowY)
 	rowHF := float32(a.metrics.rowHeight)
 
@@ -2012,9 +2032,13 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 		valBrush = a.textBrush
 	}
 	if valBrush != 0 {
-		if a.fmtFar != 0 {
-			gpDrawString(gfx, a.gpFont, a.fmtFar, valBrush, speed.Value, gpRectF{
-				X: valX, Y: rowF, Width: valW, Height: rowHF,
+		if a.fmtNear != 0 {
+			maxRowW := float32(startX+a.metrics.itemWidth) - valX + 2
+			if maxRowW < 4 {
+				maxRowW = 4
+			}
+			gpDrawString(gfx, a.gpFont, a.fmtNear, valBrush, speed.Value, gpRectF{
+				X: valX, Y: rowF, Width: maxRowW, Height: rowHF,
 			})
 		}
 		if a.metrics.splitUnit {
@@ -2031,8 +2055,14 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 				})
 			}
 		} else if a.fmtNear != 0 {
-			unitX := valX + valW + float32(a.metrics.unitGap)
-			unitW := float32(a.metrics.unitWidth)
+			if actualValW <= 0 {
+				actualValW = float32(a.metrics.valueWidth)
+			}
+			unitX := valX + actualValW + float32(a.metrics.unitGap)
+			unitW := float32(startX+a.metrics.itemWidth) - unitX + 2
+			if unitW < 4 {
+				unitW = float32(a.metrics.unitWidth)
+			}
 			gpDrawString(gfx, a.gpFont, a.fmtNear, valBrush, speed.Unit, gpRectF{
 				X: unitX, Y: rowF, Width: unitW, Height: rowHF,
 			})
@@ -2344,10 +2374,6 @@ func (a *App) releaseRenderResources() {
 	if a.gpSubFont != 0 {
 		_, _, _ = procGdipDeleteFont.Call(a.gpSubFont)
 		a.gpSubFont = 0
-	}
-	if a.fmtFar != 0 {
-		_, _, _ = procGdipDeleteStringFormat.Call(a.fmtFar)
-		a.fmtFar = 0
 	}
 	if a.fmtNear != 0 {
 		_, _, _ = procGdipDeleteStringFormat.Call(a.fmtNear)

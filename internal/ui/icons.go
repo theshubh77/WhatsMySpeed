@@ -10,6 +10,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unsafe"
 
@@ -902,4 +903,113 @@ func PhosphorArrowAssetPaths(style config.ArrowStyle) (upAsset, downAsset string
 		}
 	}
 	return assets.IconArrowUpBold, assets.IconArrowDownBold
+}
+
+type arrowTrimMetrics struct {
+	upTrimL   int32
+	upVisW    int32
+	downTrimL int32
+	downVisW  int32
+	tightW    int32
+}
+
+type arrowTrimCacheKey struct {
+	style    config.ArrowStyle
+	iconSize int32
+}
+
+var (
+	arrowTrimCacheMu sync.RWMutex
+	arrowTrimCache   = make(map[arrowTrimCacheKey]arrowTrimMetrics)
+)
+
+func svgHorizontalContentBounds(assetPath string, iconSize int32) (trimLeft, visW int32) {
+	if iconSize <= 0 {
+		return 0, 0
+	}
+	svg, err := parseEmbeddedSVG(assetPath)
+	if err != nil || svg == nil || svg.viewSize <= 0 || len(svg.figures) == 0 {
+		return 0, iconSize
+	}
+
+	minCoord := int32(math.MaxInt32)
+	maxCoord := int32(math.MinInt32)
+	for _, fig := range svg.figures {
+		for _, seg := range fig {
+			nPts := 0
+			switch seg.kind {
+			case segMove:
+				nPts = 1
+			case segLine:
+				nPts = 2
+			case segCubic:
+				nPts = 3
+			}
+			for j := 0; j < nPts; j++ {
+				if seg.pts[j].X < minCoord {
+					minCoord = seg.pts[j].X
+				}
+				if seg.pts[j].X > maxCoord {
+					maxCoord = seg.pts[j].X
+				}
+			}
+		}
+	}
+	if minCoord == math.MaxInt32 || maxCoord <= minCoord {
+		return 0, iconSize
+	}
+
+	denom := svgSubpixelScale * svg.viewSize
+	minFrac := math.Max(0, float64(minCoord)/denom)
+	maxFrac := math.Min(1, float64(maxCoord)/denom)
+
+	trimLeft = int32(math.Floor(minFrac * float64(iconSize)))
+	rightEdge := int32(math.Ceil(maxFrac * float64(iconSize)))
+	if trimLeft < 0 {
+		trimLeft = 0
+	}
+	if rightEdge > iconSize {
+		rightEdge = iconSize
+	}
+	visW = rightEdge - trimLeft
+	if visW < 1 {
+		return 0, iconSize
+	}
+	return trimLeft, visW
+}
+
+func cachedArrowTrimMetrics(style config.ArrowStyle, iconSize int32) arrowTrimMetrics {
+	if iconSize <= 0 {
+		return arrowTrimMetrics{}
+	}
+	key := arrowTrimCacheKey{style: style, iconSize: iconSize}
+	arrowTrimCacheMu.RLock()
+	if m, ok := arrowTrimCache[key]; ok {
+		arrowTrimCacheMu.RUnlock()
+		return m
+	}
+	arrowTrimCacheMu.RUnlock()
+
+	upAsset, downAsset := PhosphorArrowAssetPaths(style)
+	upTrim, upVis := svgHorizontalContentBounds(upAsset, iconSize)
+	downTrim, downVis := svgHorizontalContentBounds(downAsset, iconSize)
+	tight := upVis
+	if downVis > tight {
+		tight = downVis
+	}
+	if tight < 1 {
+		tight = iconSize
+	}
+	m := arrowTrimMetrics{
+		upTrimL:   upTrim,
+		upVisW:    upVis,
+		downTrimL: downTrim,
+		downVisW:  downVis,
+		tightW:    tight,
+	}
+
+	arrowTrimCacheMu.Lock()
+	arrowTrimCache[key] = m
+	arrowTrimCacheMu.Unlock()
+	return m
 }

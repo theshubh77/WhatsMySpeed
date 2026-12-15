@@ -298,7 +298,12 @@ func (l *tooltipLayout) applyMinRateWidths(minDownW, minUpW int32) {
 	if minUpW > l.upW {
 		l.upW = minUpW
 	}
-	row2W := l.iconSz + l.iconGap + l.downW + l.pairGap + l.iconSz + l.iconGap + l.upW
+	trimMeta := cachedArrowTrimMetrics(config.ArrowClassic, l.iconSz)
+	indW := trimMeta.tightW
+	if indW <= 0 {
+		indW = l.iconSz
+	}
+	row2W := indW + l.iconGap + l.downW + l.pairGap + indW + l.iconGap + l.upW
 	innerW := l.appW
 	if row2W > innerW {
 		innerW = row2W
@@ -314,7 +319,7 @@ func computeTooltipLayoutWithFont(gfx, font, strFmt uintptr, dpi uint32, downStr
 	padX := scaleDPIInt(14, dpi)
 	padY := scaleDPIInt(10, dpi)
 	lineGap := scaleDPIInt(5, dpi)
-	iconGap := scaleDPIInt(5, dpi)
+	iconGap := scaleDPIInt(3, dpi)
 	pairGap := scaleDPIInt(14, dpi)
 
 	aW, h1F := gpMeasureString(gfx, font, strFmt, config.AppName)
@@ -821,12 +826,18 @@ func drawNativeTooltipContentWithHold(gfx uintptr, cr rect, dpi uint32, fontName
 	})
 
 	row2Y := startY + layout.h1 + layout.lineGap
+	trimMeta := cachedArrowTrimMetrics(config.ArrowClassic, layout.iconSz)
+	indW := trimMeta.tightW
+	if indW <= 0 {
+		indW = layout.iconSz
+	}
 	curX := leftX
 	if downBmp != 0 {
 		iy := row2Y + (layout.h2-layout.iconSz)/2
-		_, _, _ = procGdipDrawImageRectI.Call(gfx, downBmp, uintptr(curX), uintptr(iy), uintptr(layout.iconSz), uintptr(layout.iconSz))
+		dx := curX - trimMeta.downTrimL + (indW-trimMeta.downVisW)/2
+		_, _, _ = procGdipDrawImageRectI.Call(gfx, downBmp, uintptr(dx), uintptr(iy), uintptr(layout.iconSz), uintptr(layout.iconSz))
 	}
-	curX += layout.iconSz + layout.iconGap
+	curX += indW + layout.iconGap
 	gpDrawString(gfx, font, strFmt, txtBrush, downStr, gpRectF{
 		X:      float32(curX),
 		Y:      float32(row2Y),
@@ -837,9 +848,10 @@ func drawNativeTooltipContentWithHold(gfx uintptr, cr rect, dpi uint32, fontName
 	curX += layout.downW + layout.pairGap
 	if upBmp != 0 {
 		iy := row2Y + (layout.h2-layout.iconSz)/2
-		_, _, _ = procGdipDrawImageRectI.Call(gfx, upBmp, uintptr(curX), uintptr(iy), uintptr(layout.iconSz), uintptr(layout.iconSz))
+		ux := curX - trimMeta.upTrimL + (indW-trimMeta.upVisW)/2
+		_, _, _ = procGdipDrawImageRectI.Call(gfx, upBmp, uintptr(ux), uintptr(iy), uintptr(layout.iconSz), uintptr(layout.iconSz))
 	}
-	curX += layout.iconSz + layout.iconGap
+	curX += indW + layout.iconGap
 	gpDrawString(gfx, font, strFmt, txtBrush, upStr, gpRectF{
 		X:      float32(curX),
 		Y:      float32(row2Y),
