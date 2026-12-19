@@ -99,11 +99,17 @@ const (
 	vkBack   = 0x08
 	vkReturn = 0x0D
 	vkEscape = 0x1B
-	vkSpace  = 0x20
-	vkLeft   = 0x25
-	vkUp     = 0x26
-	vkRight  = 0x27
-	vkDown   = 0x28
+
+	mbYesNo         = 0x00000004
+	mbIconWarning   = 0x00000030
+	mbDefButton2    = 0x00000100
+	mbSetForeground = 0x00010000
+	idYes           = 6
+	vkSpace         = 0x20
+	vkLeft          = 0x25
+	vkUp            = 0x26
+	vkRight         = 0x27
+	vkDown          = 0x28
 
 	defaultCharset   = 1
 	symbolCharset    = 2
@@ -330,6 +336,7 @@ var (
 	procGetWindowRgn                  = modUser32.NewProc("GetWindowRgn")
 	procGetWindowRgnBox               = modUser32.NewProc("GetWindowRgnBox")
 	procSetWindowRgn                  = modUser32.NewProc("SetWindowRgn")
+	procMessageBoxW                   = modUser32.NewProc("MessageBoxW")
 
 	procCreateCompatibleDC  = modGdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC            = modGdi32.NewProc("DeleteDC")

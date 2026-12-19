@@ -2130,6 +2130,9 @@ func (a *App) openContextMenu() {
 	case cmdLockPosition:
 		next.LockPosition = !next.LockPosition
 	case cmdPosResetOffset:
+		if !confirmActionNative(a.hostHWND, "Reset Position?", "Widget placement, offset, and saved custom position will return to defaults.") {
+			return
+		}
 		if next.WidgetPosition == config.PositionCustom {
 			next.WidgetPosition = config.PositionNearTray
 		}

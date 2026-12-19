@@ -136,6 +136,9 @@ const (
 	actHistClear
 	actHistShowMore
 	actHistBar
+	actConfirmYes
+	actConfirmNo
+	actConfirmDismiss
 	actGitHub
 	actSponsor
 	actLinkedIn
@@ -262,6 +265,7 @@ type SettingsWindow struct {
 
 	historyMode     historyViewMode
 	historyExpanded bool
+	pendingConfirm  confirmKind
 
 	pageScroll         [3]int32
 	pageMaxScroll      [3]int32
@@ -403,6 +407,7 @@ func (w *SettingsWindow) ShowPosition() {
 
 func (w *SettingsWindow) showWithTab(startSpeedTest bool, tab settingsTab) {
 	w.activeTab = tab
+	w.pendingConfirm = confirmNone
 	if w.hwnd == 0 {
 		if err := w.create(); err != nil {
 			return
@@ -856,7 +861,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		return 0
 
 	case wmSetCursor:
-		if loWord(lParam) == 1 && (w.hoveredAct != actNone || w.activeSlider != actNone || w.fontScrollDragging || w.pageScrollDragging) {
+		if loWord(lParam) == 1 && ((w.hoveredAct != actNone && w.hoveredAct != actConfirmDismiss) || w.activeSlider != actNone || w.fontScrollDragging || w.pageScrollDragging) {
 			hHand, _, _ := procLoadCursorW.Call(0, idcHand)
 			if hHand != 0 {
 				_, _, _ = procSetCursor.Call(hHand)
@@ -930,6 +935,9 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		return 0
 
 	case wmMouseWheel:
+		if w.pendingConfirm != confirmNone {
+			return 0
+		}
 		delta := int16((wParam >> 16) & 0xFFFF)
 		if delta != 0 {
 			step := 1
@@ -955,6 +963,15 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		}
 
 	case wmKeyDown:
+		if w.pendingConfirm != confirmNone {
+			switch uint32(wParam) {
+			case vkEscape:
+				w.handleAction(actConfirmNo)
+			case vkReturn:
+				w.handleAction(actConfirmYes)
+			}
+			return 0
+		}
 		if w.labelPickerOpen && uint32(wParam) == vkEscape {
 			w.labelPickerOpen = false
 			w.hoveredLabelIdx = -1
@@ -985,6 +1002,9 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		}
 
 	case wmChar:
+		if w.pendingConfirm != confirmNone {
+			return 0
+		}
 		if w.fontPickerOpen {
 			ch := rune(wParam)
 			if ch >= 32 && ch != 127 {
@@ -1041,6 +1061,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.fontScrollDragging = false
 		w.labelPickerOpen = false
 		w.pageScrollDragging = false
+		w.pendingConfirm = confirmNone
 		w.syncSwitchState(false)
 		w.syncThemeState(false)
 		w.stopAnimTimer()
@@ -1280,6 +1301,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actTabGeneral:
 		w.fontPickerOpen = false
 		w.labelPickerOpen = false
+		w.pendingConfirm = confirmNone
 		if w.activeTab != tabGeneral {
 			w.activeTab = tabGeneral
 			w.invalidate()
@@ -1287,6 +1309,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		return
 	case actTabCustomize:
 		w.labelPickerOpen = false
+		w.pendingConfirm = confirmNone
 		if w.activeTab != tabCustomize {
 			w.activeTab = tabCustomize
 			w.invalidate()
@@ -1295,6 +1318,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actTabPosition:
 		w.fontPickerOpen = false
 		w.labelPickerOpen = false
+		w.pendingConfirm = confirmNone
 		if w.activeTab != tabPosition {
 			w.activeTab = tabPosition
 			w.invalidate()
@@ -1443,14 +1467,8 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 			w.app.hasLastCustomOffset = true
 		}
 	case actResetPosition:
-		def := config.Default()
-		cfg.WidgetPosition = def.WidgetPosition
-		cfg.LockPosition = def.LockPosition
-		cfg.PositionOffsetX = def.PositionOffsetX
-		if w.app != nil {
-			w.app.lastCustomOffset = 0
-			w.app.hasLastCustomOffset = false
-		}
+		w.requestConfirm(confirmResetPosition)
+		return
 	case actFontPrev:
 		cfg.FontFamily = cycleFontFamily(w.cachedFontFamilies(), cfg.FontFamily, -1)
 	case actFontNext:
@@ -1524,28 +1542,8 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actColorRose:
 		cfg.WidgetColor = config.ColorRose
 	case actResetCustom:
-		def := config.Default()
-		cfg.DisplayMode = def.DisplayMode
-		cfg.LabelStyle = def.LabelStyle
-		cfg.ArrowStyle = def.ArrowStyle
-		cfg.Layout = def.Layout
-		cfg.SpeedUnit = def.SpeedUnit
-		cfg.FontFamily = def.FontFamily
-		cfg.FontWeight = def.FontWeight
-		cfg.FontItalic = def.FontItalic
-		cfg.FontSize = def.FontSize
-		cfg.WidgetPadding = def.WidgetPadding
-		cfg.WidgetStyle = def.WidgetStyle
-		cfg.WidgetOpacity = def.WidgetOpacity
-		cfg.ItemSpacing = def.ItemSpacing
-		cfg.LabelGap = def.LabelGap
-		cfg.WidgetColor = def.WidgetColor
-		cfg.DownloadColor = def.DownloadColor
-		cfg.UploadColor = def.UploadColor
-		cfg.ColorTarget = def.ColorTarget
-		w.fontPickerOpen = false
-		w.fontSearch = ""
-		w.labelPickerOpen = false
+		w.requestConfirm(confirmResetCustom)
+		return
 	case actAutoStart:
 		cfg.StartWithWindows = !cfg.StartWithWindows
 	case actHistoryToggle:
@@ -1569,11 +1567,22 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.invalidate()
 		return
 	case actHistClear:
-		if w.app != nil && w.app.history != nil {
-			_ = w.app.history.Clear()
+		if w.hasHistoryData() {
+			w.requestConfirm(confirmClearHistory)
 		}
-		w.historyExpanded = false
-		w.invalidate()
+		return
+	case actConfirmNo, actConfirmDismiss:
+		if w.pendingConfirm != confirmNone {
+			w.pendingConfirm = confirmNone
+			w.hoveredAct = actNone
+			w.invalidate()
+		}
+		return
+	case actConfirmYes:
+		kind := w.pendingConfirm
+		w.pendingConfirm = confirmNone
+		w.hoveredAct = actNone
+		w.applyConfirmedAction(kind)
 		return
 	case actHistShowMore:
 		w.historyExpanded = !w.historyExpanded
@@ -3180,6 +3189,79 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	}
 	if w.activeTab == tabCustomize && w.fontPickerOpen {
 		w.drawFontPickerPopover(gfx, pal, width, height, dpi, bCard, bCyan, bBorder, bBadge, bPillHover, bText, bMuted, bAccentTxt, fmtNear, fmtCenter, fmtTypo)
+	}
+	if w.pendingConfirm != confirmNone {
+		w.drawConfirmModal(gfx, pal, width, height, dpi, bBorder, bCard, bPill, bPillHover, bText, bMuted, fmtNear, fmtCenter)
+	}
+}
+
+func (w *SettingsWindow) hasHistoryData() bool {
+	if w.app == nil || w.app.history == nil {
+		return false
+	}
+	snap := w.app.history.Snapshot(time.Now())
+	return len(snap.Hours) > 0 || len(snap.Days) > 0 || len(snap.Tests) > 0
+}
+
+func (w *SettingsWindow) requestConfirm(kind confirmKind) {
+	w.fontPickerOpen = false
+	w.labelPickerOpen = false
+	w.hoveredAct = actNone
+	w.hoveredDataStr = ""
+	w.hoveredFontIdx = -1
+	w.hoveredLabelIdx = -1
+	w.pendingConfirm = kind
+	w.invalidate()
+}
+
+func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
+	switch kind {
+	case confirmClearHistory:
+		if w.app != nil && w.app.history != nil {
+			_ = w.app.history.Clear()
+		}
+		w.historyExpanded = false
+		w.invalidate()
+	case confirmResetPosition:
+		if w.app == nil {
+			return
+		}
+		cfg := w.app.cfg
+		def := config.Default()
+		cfg.WidgetPosition = def.WidgetPosition
+		cfg.LockPosition = def.LockPosition
+		cfg.PositionOffsetX = def.PositionOffsetX
+		w.app.lastCustomOffset = 0
+		w.app.hasLastCustomOffset = false
+		w.app.ApplyConfig(cfg)
+	case confirmResetCustom:
+		if w.app == nil {
+			return
+		}
+		cfg := w.app.cfg
+		def := config.Default()
+		cfg.DisplayMode = def.DisplayMode
+		cfg.LabelStyle = def.LabelStyle
+		cfg.ArrowStyle = def.ArrowStyle
+		cfg.Layout = def.Layout
+		cfg.SpeedUnit = def.SpeedUnit
+		cfg.FontFamily = def.FontFamily
+		cfg.FontWeight = def.FontWeight
+		cfg.FontItalic = def.FontItalic
+		cfg.FontSize = def.FontSize
+		cfg.WidgetPadding = def.WidgetPadding
+		cfg.WidgetStyle = def.WidgetStyle
+		cfg.WidgetOpacity = def.WidgetOpacity
+		cfg.ItemSpacing = def.ItemSpacing
+		cfg.LabelGap = def.LabelGap
+		cfg.WidgetColor = def.WidgetColor
+		cfg.DownloadColor = def.DownloadColor
+		cfg.UploadColor = def.UploadColor
+		cfg.ColorTarget = def.ColorTarget
+		w.fontPickerOpen = false
+		w.fontSearch = ""
+		w.labelPickerOpen = false
+		w.app.ApplyConfig(cfg)
 	}
 }
 

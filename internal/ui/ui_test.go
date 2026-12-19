@@ -2721,6 +2721,10 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 		t.Fatalf("expected Left Side edge margin (x=4) to normalize to 0px on Custom, got %+v", app.cfg)
 	}
 	sw.handleAction(actResetPosition)
+	if sw.pendingConfirm != confirmResetPosition {
+		t.Fatalf("expected actResetPosition to request confirmation, got %v", sw.pendingConfirm)
+	}
+	sw.handleAction(actConfirmYes)
 
 	app.lastX = 1120
 	sw.handleAction(actPosCustom)
@@ -2740,14 +2744,32 @@ func TestSettingsWindowCustomizeTabHitTestAndPersistence(t *testing.T) {
 		t.Fatalf("expected returning to Custom to restore last custom position %d, got %+v", wantLast, app.cfg)
 	}
 	sw.handleAction(actResetPosition)
+	if sw.pendingConfirm != confirmResetPosition || !app.hasLastCustomOffset {
+		t.Fatal("expected actResetPosition to hold state until confirmed")
+	}
+	sw.handleAction(actConfirmNo)
+	if sw.pendingConfirm != confirmNone || !app.hasLastCustomOffset {
+		t.Fatal("expected cancelling actResetPosition to keep stored lastCustomOffset")
+	}
+	sw.handleAction(actResetPosition)
+	sw.handleAction(actConfirmYes)
 	if app.hasLastCustomOffset {
-		t.Fatal("expected actResetPosition to clear stored lastCustomOffset")
+		t.Fatal("expected confirmed actResetPosition to clear stored lastCustomOffset")
 	}
 
 	sw.handleAction(actTabCustomize)
 	sw.handleAction(actResetCustom)
+	if sw.pendingConfirm != confirmResetCustom || app.cfg == config.Default() {
+		t.Fatalf("expected actResetCustom to request confirmation before resetting, pending=%v", sw.pendingConfirm)
+	}
+	sw.handleAction(actConfirmNo)
+	if app.cfg == config.Default() {
+		t.Fatal("expected cancelling actResetCustom to preserve customized settings")
+	}
+	sw.handleAction(actResetCustom)
+	sw.handleAction(actConfirmYes)
 	if app.cfg != config.Default() {
-		t.Fatalf("expected reset actions to restore defaults, got %+v", app.cfg)
+		t.Fatalf("expected confirmed reset actions to restore defaults, got %+v", app.cfg)
 	}
 }
 
@@ -3066,8 +3088,78 @@ func TestHomeHistoryModesAndPreview(t *testing.T) {
 		t.Fatalf("expected HistoryEnabled = true after second toggle")
 	}
 
-	// 5. Clear history resets disk store and UI empty state cleanly
+	// 5. Clear history requires confirmation before deleting memory & disk state.
 	sw.handleAction(actHistClear)
+	if sw.pendingConfirm != confirmClearHistory {
+		t.Fatalf("expected actHistClear to request confirmClearHistory, got %v", sw.pendingConfirm)
+	}
+	// Wheel scroll must be frozen while confirmation dialog is open.
+	sw.pageScroll[tabGeneral] = 100
+	sw.handleMessage(wmMouseWheel, wheelParam(-120), 0)
+	if sw.pageScroll[tabGeneral] != 100 {
+		t.Fatalf("expected wheel scroll to be blocked while confirm modal is open, got %d", sw.pageScroll[tabGeneral])
+	}
+	renderAtScroll(false, 336)
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "confirm_clear_dark.png"))
+	}
+	renderAtScroll(true, 336)
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "confirm_clear_light.png"))
+	}
+	// Only modal controls should exist while modal is open.
+	var hasCancel, hasConfirm, hasDismiss bool
+	for _, c := range sw.controls {
+		switch c.action {
+		case actConfirmNo:
+			hasCancel = true
+			cx := (c.bounds.Left + c.bounds.Right) / 2
+			cy := (c.bounds.Top + c.bounds.Bottom) / 2
+			if got := sw.hitTest(cx, cy); got != actConfirmNo {
+				t.Fatalf("Cancel button hitTest = %d, want actConfirmNo", got)
+			}
+		case actConfirmYes:
+			hasConfirm = true
+			cx := (c.bounds.Left + c.bounds.Right) / 2
+			cy := (c.bounds.Top + c.bounds.Bottom) / 2
+			if got := sw.hitTest(cx, cy); got != actConfirmYes {
+				t.Fatalf("Confirm button hitTest = %d, want actConfirmYes", got)
+			}
+		case actConfirmDismiss:
+			hasDismiss = true
+		case actNone:
+			// Modal interior blocker keeps stray clicks from dismissing.
+		default:
+			t.Fatalf("background control action %d leaked through confirmation modal", c.action)
+		}
+	}
+	if !hasCancel || !hasConfirm || !hasDismiss {
+		t.Fatalf("missing confirm modal hit regions: cancel=%v confirm=%v dismiss=%v", hasCancel, hasConfirm, hasDismiss)
+	}
+	// Clicking outside on scrim hits actConfirmDismiss and preserves history.
+	if got := sw.hitTest(10, 10); got != actConfirmDismiss {
+		t.Fatalf("scrim hitTest(10,10) = %d, want actConfirmDismiss", got)
+	}
+	sw.handleAction(actConfirmDismiss)
+	if sw.pendingConfirm != confirmNone || len(app.history.Snapshot(now).Hours) == 0 {
+		t.Fatal("expected dismissing modal to preserve saved history")
+	}
+	// Escape cancels; Enter confirms.
+	sw.handleAction(actHistClear)
+	sw.handleMessage(wmKeyDown, vkEscape, 0)
+	if sw.pendingConfirm != confirmNone || len(app.history.Snapshot(now).Hours) == 0 {
+		t.Fatal("expected Escape to cancel confirmClearHistory without clearing data")
+	}
+	sw.handleAction(actHistClear)
+	sw.handleMessage(wmKeyDown, vkReturn, 0)
+	if sw.pendingConfirm != confirmNone {
+		t.Fatalf("expected Enter to close confirm modal, pending=%v", sw.pendingConfirm)
+	}
+	// Clearing when already empty does not open a redundant modal.
+	sw.handleAction(actHistClear)
+	if sw.pendingConfirm != confirmNone {
+		t.Fatalf("expected empty history Clear to skip modal, pending=%v", sw.pendingConfirm)
+	}
 	renderAtScroll(false, 0)
 	assertHasControl(actHistoryToggle, "Hourly-Cleared")
 	for _, c := range sw.controls {
@@ -3075,6 +3167,15 @@ func TestHomeHistoryModesAndPreview(t *testing.T) {
 			t.Fatalf("cleared history should not render action %d", c.action)
 		}
 	}
+	// Preview Reset Customize confirmation modal.
+	sw.handleAction(actTabCustomize)
+	sw.handleAction(actResetCustom)
+	renderAtScroll(false, 0)
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "confirm_reset_dark.png"))
+	}
+	sw.handleAction(actConfirmNo)
+	sw.handleAction(actTabGeneral)
 	reloaded, err := history.NewStore(history.PathFromConfig(cfgPath))
 	if err != nil {
 		t.Fatalf("reloaded history NewStore failed: %v", err)
