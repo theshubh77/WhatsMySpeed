@@ -9,6 +9,8 @@
 - Added an **About** tab with support links, app rating, update check, and changelog access.
 - Added confirmation prompts before clearing history or resetting settings.
 - Added hover tooltips for tabs, buttons, and options.
+- Added smooth animations for tab switching, toggles, and buttons.
+- Updated the right-click menu with arrow styles, **Record History**, **About**, and matching **Reset Position** behavior.
 - Updated the app logo for both light and dark themes.
 - Improved speed test support for faster internet connections.
 - Improved taskbar spacing, arrow alignment, and speed accuracy.

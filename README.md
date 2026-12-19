@@ -12,7 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 
-**WhatsMySpeed** is a free, open-source, lightweight internet speed monitor and speed test app built for Windows. It displays live upload and download speeds directly on your taskbar beside the system tray.
+**WhatsMySpeed** is a free, open-source, lightweight internet speed monitor and speed test app built for Windows 10 and Windows 11. It displays live upload and download speeds directly on your taskbar beside the system tray.
 
 ## ⬇️ Install
 
@@ -47,19 +47,17 @@
 ## ✨ Features
 
 - **Live upload and download speeds right on your taskbar:** Updates every second and automatically scales from `B/s` to `GB/s` or `bps` to `Gbps` without jumping around.
-- **Built-in internet speed test:** Test Ping, Download, and Upload speeds in one click directly from the dashboard, with no browser tabs needed.
-- **Customize labels, display modes, and taskbar layouts:**
-  - **Show:** `Both`, `Download`, `Upload`, or `Hide`
-  - **Labels:** `Arrows`, `U / D`, or `Up / Down`
-  - **Layouts:** `Stacked (Upload Top)`, `Stacked (Download Top)`, `Inline`, or `Compact`
-  - **Units:** `Bytes/s (MB/s)` or `Bits/s (Mbps)`
-  - **Quick access:** Right-click the taskbar meter or tray icon anytime, or hover to view live speeds.
-- **Matches Windows Light and Dark themes automatically:** Also supports manual Light/Dark switching and High Contrast mode.
-- **Free, open-source, and ad-free with zero tracking:** Uses around 5-6 MB of RAM in the background, supports `Start with Windows`, hides during fullscreen apps, and stores settings only on your PC.
+- **Built-in internet speed test:** Test Ping, Download, and Upload speeds in one click directly from the dashboard, with automatic Mbps/Gbps scaling and Windows proxy support.
+- **Local usage and speed test history:** Track hourly data totals (72 hours), daily totals (90 days), and past speed test results (last 50 runs) on the **Home** tab, with a toggle to pause recording or clear history anytime.
+- **Full taskbar customization:** Use the **Customize** tab to switch display modes (`Both`, `Download`, `Upload`, `Hide`), layouts (`Up / Down`, `Down / Up`, `Inline`, `Compact`), label styles (4 arrow styles, `U / D`, `Up / Down`), units (`Bytes/s` or `Bits/s`), installed fonts, weight, italic, size, opacity, frosted pill backdrop, spacing, and separate download/upload colors with a live preview.
+- **Flexible taskbar placement:** Use the **Position** tab to dock near the system tray or left side, drag directly along the taskbar, nudge left or right, or lock dragging.
+- **Quick right-click menu, tooltips, and smooth UI:** Access modes, arrow styles, layouts, position, units, theme, `Record History`, `Start with Windows`, and `About` directly from the taskbar meter or tray icon, with hover tooltips, confirmation prompts before clearing or resetting, and lightweight animations.
+- **Works smoothly on Windows 10 and Windows 11:** Automatically matches Light, Dark, Accent, and High Contrast themes, supports bottom/top/left/right taskbars, avoids other taskbar widgets, and hides during fullscreen apps.
+- **Free, open-source, and ad-free with zero tracking:** Keeps settings and history strictly on your PC, with an on-demand **About** tab for support links, rating, changelog, and update checks.
 
 ## ⚙️ Settings
 
-All preferences are saved locally in `%APPDATA%\WhatsMySpeed\config.json` (or inside your app container if installed from the Microsoft Store):
+All preferences are saved locally in `%APPDATA%\WhatsMySpeed\config.json` (and usage history in `history.json` in the same folder, or inside your app container if installed from the Microsoft Store):
 
 ```json
 {
@@ -68,7 +66,8 @@ All preferences are saved locally in `%APPDATA%\WhatsMySpeed\config.json` (or in
   "label_style": "arrows",
   "layout": "stacked_up",
   "theme": "system",
-  "start_with_windows": true
+  "start_with_windows": true,
+  "history_enabled": true
 }
 ```
 
@@ -76,7 +75,7 @@ See [PRIVACY.md](PRIVACY.md) for privacy details and [CHANGELOG.md](CHANGELOG.md
 
 ## 🛠️ Build from Source
 
-Requires Windows (x64) and Go 1.27+ (`CGO_ENABLED=0`).
+Requires Windows 10 or Windows 11 (x64) and Go 1.27+ (`CGO_ENABLED=0`).
 
 ```powershell
 # Build standalone WhatsMySpeed.exe
@@ -101,9 +100,11 @@ WhatsMySpeed/
 ├── installer/msix/         # Template MSIX manifest and Store tile assets
 ├── internal/
 │   ├── config/             # JSON settings persistence and Windows startup (Run / StartupTask)
+│   ├── history/            # Local hourly, daily, and speed test history store (history.json)
 │   ├── network/            # Win32 GetIfTable2 monitor and unit formatters
 │   ├── speedtest/          # Multi-stream Ping, Download, and Upload speed test engine
 │   └── ui/                 # GDI+, overlay, native tooltip, popup menu, tray & dashboard UI
+├── CHANGELOG.md            # User-friendly release notes
 ├── build.ps1               # Build standalone WhatsMySpeed.exe
 └── build-msix.ps1          # Stage and package MSIX installer
 ```
