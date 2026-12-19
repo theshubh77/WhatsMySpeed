@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -1125,7 +1126,10 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.stopAnimTimer()
 		w.CancelSpeedTest()
 		_, _, _ = procShowWindow.Call(w.hwnd, swHide)
+		w.fontFamilies = nil
+		w.controls = nil
 		w.releaseDrawResources()
+		debug.FreeOSMemory()
 		return 0
 	}
 
@@ -2009,6 +2013,7 @@ func (w *SettingsWindow) startSpeedTest() {
 		if w.hwnd != 0 {
 			_, _, _ = procPostMessageW.Call(w.hwnd, wmSpeedTestUpdate, 0, 0)
 		}
+		debug.FreeOSMemory()
 	}()
 }
 

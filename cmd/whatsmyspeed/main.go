@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 	"strings"
 	"unsafe"
 
@@ -54,6 +55,9 @@ func startsInTray(args []string) bool {
 }
 
 func main() {
+	// Keep Go's background heap tighter without imposing a hard cap that could thrash during speed tests.
+	debug.SetGCPercent(50)
+
 	openOnLaunch := !startsInTray(os.Args[1:]) && !config.IsPackagedStartupLaunch()
 
 	mutex, ok := acquireSingleInstance()

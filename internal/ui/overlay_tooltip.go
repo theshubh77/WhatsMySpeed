@@ -615,6 +615,7 @@ func (tt *overlayTooltip) Hide() {
 	tt.hasPos = false
 	tt.holdDownW = 0
 	tt.holdUpW = 0
+	tt.releasePaintBuffer()
 }
 
 func (tt *overlayTooltip) releasePaintBuffer() {

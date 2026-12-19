@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -220,6 +221,8 @@ func (a *App) Run() error {
 	a.renderAndPosition()
 	if a.openOnStart {
 		a.OpenSettingsWindow(false)
+	} else {
+		debug.FreeOSMemory()
 	}
 
 	a.ensureWinEventHooks(a.taskbarHWND)
