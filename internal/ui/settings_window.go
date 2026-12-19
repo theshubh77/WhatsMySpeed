@@ -716,19 +716,7 @@ func (w *SettingsWindow) ensureOnScreen() {
 }
 
 func (w *SettingsWindow) applyTitleBarTheme() {
-	if w.hwnd == 0 || procDwmSetWindowAttribute.Find() != nil {
-		return
-	}
-	var useDark uint32
-	if !w.isWindowLightTheme() {
-		useDark = 1
-	}
-	_, _, _ = procDwmSetWindowAttribute.Call(
-		w.hwnd,
-		dwmwaUseImmersiveDarkMode,
-		uintptr(unsafe.Pointer(&useDark)),
-		4,
-	)
+	setWindowImmersiveDarkMode(w.hwnd, !w.isWindowLightTheme())
 }
 
 func (w *SettingsWindow) invalidate() {

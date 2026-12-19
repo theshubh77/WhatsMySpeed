@@ -155,7 +155,7 @@ func TestResolveTaskbarFontName(t *testing.T) {
 }
 
 func TestComputeOverlayBoundsHorizontalAndVertical(t *testing.T) {
-	// 1920x1080 Windows 11 bottom taskbar at 96 DPI.
+	// 1920x1080 Windows bottom taskbar at 96 DPI.
 	info := TaskbarInfo{
 		Valid:       true,
 		TaskbarRect: rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080},
@@ -975,7 +975,7 @@ func TestTrayBoundsFilteringAndUnion(t *testing.T) {
 	tb := rect{Left: 0, Top: 1020, Right: 1920, Bottom: 1080} // 125% DPI (60px taskbar)
 	dpi := uint32(120)
 
-	// Simulate the exact Windows 11 reboot scenario:
+	// Simulate the exact Windows reboot scenario:
 	// Legacy TrayNotifyWnd only spans Clock+Battery (1745..1920), while XAML system tray
 	// icons (Chevron ^, OneDrive, ENG/IN, ControlCenterButton) start at x=1490.
 	win32NarrowTray := rect{Left: 1745, Top: 1020, Right: 1920, Bottom: 1080}
@@ -1065,7 +1065,7 @@ func TestTrayBoundsFilteringAndUnion(t *testing.T) {
 func TestThemeResolutionAndAccentLuminance(t *testing.T) {
 	u64 := func(v uint64) *uint64 { return &v }
 
-	// Standard Windows 11 Light/Dark/Custom taskbar rules.
+	// Standard Windows Light/Dark/Custom taskbar rules.
 	if got := resolveTaskbarIsLightFromSettings(u64(0), u64(1), nil, nil); got {
 		t.Fatal("Windows Dark Taskbar + Light Apps should keep dark taskbar overlay (false)")
 	}
@@ -3405,4 +3405,62 @@ func TestDashboardTooltipsCoverageAndPositioning(t *testing.T) {
 	renderTip(tabGeneral, actHistoryToggle, false, false, "tooltip_history_dark.png")
 	renderTip(tabGeneral, actSponsor, false, true, "tooltip_footer_dark.png")
 	renderTip(tabCustomize, actModeHide, true, false, "tooltip_customize_light.png")
+}
+
+func TestWindows10TaskbarAndDarkModeFallbacks(t *testing.T) {
+	if dwmwaUseImmersiveDarkModeBefore20H1 != 19 || dwmwaUseImmersiveDarkMode != 20 {
+		t.Fatalf("unexpected DWM dark mode attributes: before20H1=%d modern=%d", dwmwaUseImmersiveDarkModeBefore20H1, dwmwaUseImmersiveDarkMode)
+	}
+	if setWindowImmersiveDarkMode(0, true) {
+		t.Fatal("expected setWindowImmersiveDarkMode(0, true) to return false")
+	}
+
+	// Windows 10 1920x1080 taskbar at 96 DPI (40px tall) with News and interests (DynamicContent2)
+	// immediately to the left of TrayNotifyWnd.
+	tb := rect{Left: 0, Top: 1040, Right: 1920, Bottom: 1080}
+	news := rect{Left: 1560, Top: 1040, Right: 1680, Bottom: 1080}
+	if !isWin32TrayDescendant("DynamicContent2", news, tb, 96, false) {
+		t.Fatal("expected DynamicContent2 on LTR tray half to be treated as tray descendant")
+	}
+	if isWin32TrayDescendant("DynamicContent2", rect{Left: 120, Top: 1040, Right: 260, Bottom: 1080}, tb, 96, false) {
+		t.Fatal("expected left-half DynamicContent2 on LTR taskbar to be ignored")
+	}
+
+	// RTL Windows 10 taskbar: News and interests sits on the left half right of TrayNotifyWnd.
+	rtlNews := rect{Left: 240, Top: 1040, Right: 360, Bottom: 1080}
+	if !isWin32TrayDescendant("DynamicContent2", rtlNews, tb, 96, true) {
+		t.Fatal("expected DynamicContent2 on RTL tray half to be treated as tray descendant")
+	}
+	if isWin32TrayDescendant("DynamicContent2", rect{Left: 1560, Top: 1040, Right: 1680, Bottom: 1080}, tb, 96, true) {
+		t.Fatal("expected right-half DynamicContent2 on RTL taskbar to be ignored")
+	}
+
+	// Vertical Windows 10 taskbar: News and interests sits near the bottom half.
+	vtb := rect{Left: 1858, Top: 0, Right: 1920, Bottom: 1080}
+	vNews := rect{Left: 1858, Top: 840, Right: 1920, Bottom: 890}
+	if !isWin32TrayDescendant("DynamicContent1", vNews, vtb, 96, false) {
+		t.Fatal("expected DynamicContent1 on lower half of vertical taskbar to be treated as tray descendant")
+	}
+
+	// Overlay must dock cleanly to the left of the combined TrayNotifyWnd + News and interests bounds.
+	trayUnion, ok := unionRect(rect{Left: 1680, Top: 1040, Right: 1920, Bottom: 1080}, true, news, true)
+	if !ok {
+		t.Fatal("expected valid tray union")
+	}
+	x, y, vis := ComputeOverlayBounds(TaskbarInfo{
+		Valid:       true,
+		TaskbarRect: tb,
+		TrayRect:    trayUnion,
+		MonitorRect: rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+		DPI:         96,
+	}, 110, 34)
+	if !vis {
+		t.Fatal("expected overlay visible on Windows 10 taskbar")
+	}
+	if x+110 > news.Left-4 {
+		t.Fatalf("overlay overlapped Windows 10 News and interests: x2=%d news.Left=%d", x+110, news.Left)
+	}
+	if y != 1043 {
+		t.Fatalf("expected vertically centered y=1043 on 40px Windows 10 taskbar, got %d", y)
+	}
 }

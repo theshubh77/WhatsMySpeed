@@ -1,4 +1,4 @@
-// WhatsMySpeed is a lightweight, native Windows 11 taskbar network speed monitor.
+// WhatsMySpeed is a lightweight, native Windows taskbar network speed monitor.
 // Author: Shubham Bhamare
 package main
 

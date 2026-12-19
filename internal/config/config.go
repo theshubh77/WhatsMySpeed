@@ -17,7 +17,7 @@ const (
 	AppAuthor = "Shubham Bhamare"
 )
 
-// DisplayMode controls how speeds are shown on the Windows 11 taskbar.
+// DisplayMode controls how speeds are shown on the Windows taskbar.
 type DisplayMode string
 
 const (

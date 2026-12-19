@@ -8,11 +8,11 @@
   <a href="https://apps.microsoft.com/store/detail/9NJJNDC6VC3Q?cid=DevShareMCLPCS"><img src="https://img.shields.io/badge/Microsoft_Store-Download-0078D4?logo=microsoft&logoColor=white" alt="Microsoft Store" /></a>
   <a href="https://github.com/theshubh77/WhatsMySpeed/releases/latest"><img src="https://img.shields.io/github/v/release/theshubh77/WhatsMySpeed?color=22D3EE" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.27+" />
-  <img src="https://img.shields.io/badge/Platform-Windows%2011%20(x64)-0078D4?logo=windows&logoColor=white" alt="Windows 11 x64" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20(x64)-0078D4?logo=windows&logoColor=white" alt="Windows x64" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 
-**WhatsMySpeed** is a free, open-source, lightweight internet speed monitor and speed test app built for Windows 11. It displays live upload and download speeds directly on your taskbar beside the system tray.
+**WhatsMySpeed** is a free, open-source, lightweight internet speed monitor and speed test app built for Windows. It displays live upload and download speeds directly on your taskbar beside the system tray.
 
 ## ⬇️ Install
 
@@ -76,7 +76,7 @@ See [PRIVACY.md](PRIVACY.md) for privacy details.
 
 ## 🛠️ Build from Source
 
-Requires Windows 11 (x64) and Go 1.27+ (`CGO_ENABLED=0`).
+Requires Windows (x64) and Go 1.27+ (`CGO_ENABLED=0`).
 
 ```powershell
 # Build standalone WhatsMySpeed.exe

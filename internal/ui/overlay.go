@@ -157,7 +157,7 @@ func NewApp(cfg config.Config, cfgPath string, monitor *network.Monitor, openOnS
 	}
 }
 
-// Run initializes Win32/GDI+, docks the overlay to the Windows 11 taskbar,
+// Run initializes Win32/GDI+, docks the overlay to the Windows taskbar,
 // and runs the message loop until Exit is selected.
 func (a *App) Run() error {
 	runtime.LockOSThread()

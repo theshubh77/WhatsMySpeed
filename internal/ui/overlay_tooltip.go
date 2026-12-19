@@ -554,12 +554,8 @@ func (tt *overlayTooltip) applyTheme(mode config.ThemeMode) {
 		}
 	}
 
+	setWindowImmersiveDarkMode(tt.hwnd, isDark)
 	if procDwmSetWindowAttribute.Find() == nil {
-		var darkVal uint32
-		if isDark {
-			darkVal = 1
-		}
-		_, _, _ = procDwmSetWindowAttribute.Call(tt.hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkVal)), 4)
 		corner := uint32(dwmWcpRound)
 		_, _, _ = procDwmSetWindowAttribute.Call(tt.hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&corner)), 4)
 	}
@@ -900,6 +896,20 @@ func tooltipNonClientInsets(hwnd uintptr, dpi uint32) (int32, int32) {
 			}
 			return ncW, ncH
 		}
+	} else if procAdjustWindowRectEx.Find() == nil {
+		adj := rect{}
+		st := getWindowStyle(hwnd)
+		ex := getWindowExStyle(hwnd)
+		if ok, _, _ := procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&adj)), uintptr(st), 0, uintptr(ex)); ok != 0 {
+			ncW, ncH := adj.Width(), adj.Height()
+			if ncW < 0 {
+				ncW = 0
+			}
+			if ncH < 0 {
+				ncH = 0
+			}
+			return ncW, ncH
+		}
 	}
 	return 0, 0
 }
@@ -931,6 +941,14 @@ func (tt *overlayTooltip) renderTooltipSurface(targetDC, hTheme uintptr, cr rect
 		if bBG, err := gpCreateSolidBrush(pal.bg); err == nil {
 			gpFillRoundedRect(gfx, bBG, cr.Left, cr.Top, cr.Width(), cr.Height(), 0)
 			_, _, _ = procGdipDeleteBrush.Call(bBG)
+		}
+		if bBorder, err := gpCreateSolidBrush(pal.border); err == nil {
+			w, h := cr.Width(), cr.Height()
+			gpFillRoundedRect(gfx, bBorder, cr.Left, cr.Top, w, 1, 0)
+			gpFillRoundedRect(gfx, bBorder, cr.Left, cr.Top+h-1, w, 1, 0)
+			gpFillRoundedRect(gfx, bBorder, cr.Left, cr.Top, 1, h, 0)
+			gpFillRoundedRect(gfx, bBorder, cr.Left+w-1, cr.Top, 1, h, 0)
+			_, _, _ = procGdipDeleteBrush.Call(bBorder)
 		}
 		txtARGB = pal.textColor
 	}

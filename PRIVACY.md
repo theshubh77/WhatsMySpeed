@@ -2,7 +2,7 @@
 
 Last updated: November 26, 2026
 
-**WhatsMySpeed** is an open-source, privacy-first Windows 11 network speed monitor.
+**WhatsMySpeed** is an open-source, privacy-first Windows network speed monitor.
 
 ## 1. Local Speed Monitoring
 - Live upload and download counters on the taskbar are read strictly locally from the Windows IP Helper API (`GetIfTable2`).

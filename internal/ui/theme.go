@@ -14,7 +14,7 @@ const (
 	dwmKeyPath         = `Software\Microsoft\Windows\DWM`
 )
 
-// ThemeColors defines ARGB colors matched to Windows 11 Light, Dark, Accent, or High Contrast styling.
+// ThemeColors defines ARGB colors matched to Windows Light, Dark, Accent, or High Contrast styling.
 type ThemeColors struct {
 	IsLight         bool
 	TextARGB        uint32

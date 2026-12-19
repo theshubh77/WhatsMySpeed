@@ -178,12 +178,13 @@ const (
 	abmGetState = 0x00000004
 	absAutohide = 0x00000001
 
-	dwmwaExtendedFrameBounds    = 9
-	dwmwaCloaked                = 14
-	dwmwaUseImmersiveDarkMode   = 20
-	dwmwaWindowCornerPreference = 33
-	dwmwaBorderColor            = 34
-	dwmWcpRound                 = 2
+	dwmwaExtendedFrameBounds            = 9
+	dwmwaCloaked                        = 14
+	dwmwaUseImmersiveDarkModeBefore20H1 = 19
+	dwmwaUseImmersiveDarkMode           = 20
+	dwmwaWindowCornerPreference         = 33
+	dwmwaBorderColor                    = 34
+	dwmWcpRound                         = 2
 
 	qunsBusy                 = 2
 	qunsRunningD3DFullScreen = 3
@@ -959,6 +960,22 @@ func getProcessExeName(pid uint32) string {
 		full = full[idx+1:]
 	}
 	return strings.ToLower(full)
+}
+
+func setWindowImmersiveDarkMode(hwnd uintptr, dark bool) bool {
+	if hwnd == 0 || procDwmSetWindowAttribute.Find() != nil {
+		return false
+	}
+	var darkVal uint32
+	if dark {
+		darkVal = 1
+	}
+	// Windows 10 2004+ and Windows 11 use attribute 20; Windows 10 1809-1909 use attribute 19.
+	if hr, _, _ := procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkVal)), 4); hr == 0 {
+		return true
+	}
+	hr, _, _ := procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkModeBefore20H1, uintptr(unsafe.Pointer(&darkVal)), 4)
+	return hr == 0
 }
 
 func getWindowVisibleBounds(hwnd uintptr) (rect, bool) {

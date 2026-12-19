@@ -139,7 +139,7 @@ func gpIsFontFamilyAvailable(name string) bool {
 	return true
 }
 
-// ResolveTaskbarFontName selects the native Windows 11 Segoe UI Variable font when present,
+// ResolveTaskbarFontName selects the native Windows Segoe UI Variable font when present,
 // gracefully falling back to Segoe UI.
 func ResolveTaskbarFontName() string {
 	candidates := []string{
@@ -244,7 +244,7 @@ func enumerateInstalledFontFamilies() []string {
 		0,
 	)
 
-	// Ensure optical Windows 11 taskbar subfamily stays selectable if installed.
+	// Ensure optical Windows taskbar subfamily stays selectable if installed.
 	for _, opt := range []string{"Segoe UI Variable Text", "Segoe UI Variable Small"} {
 		low := strings.ToLower(opt)
 		if _, ok := col.seen[low]; !ok && gpIsFontFamilyAvailable(opt) {

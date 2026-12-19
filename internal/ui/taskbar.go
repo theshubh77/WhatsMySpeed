@@ -207,6 +207,14 @@ func isWin32TrayDescendant(cls string, r, tb rect, dpi uint32, isRTL bool) bool 
 			"TrayShowDesktopButtonWClass",
 			"SystemTray_Main":
 			return true
+		case "DynamicContent1",
+			"DynamicContent2",
+			"DynamicContent3":
+			// Windows 10 News and interests taskbar button sits adjacent to TrayNotifyWnd on the tray half.
+			if isRTL {
+				return r.Right <= tb.Left+tb.Width()/2
+			}
+			return r.Left >= tb.Left+tb.Width()/2
 		case "ToolbarWindow32",
 			"Windows.UI.Composition.DesktopWindowContentBridge",
 			"Windows.UI.Input.InputSite.WindowClass":
@@ -230,6 +238,10 @@ func isWin32TrayDescendant(cls string, r, tb rect, dpi uint32, isRTL bool) bool 
 		"TrayShowDesktopButtonWClass",
 		"SystemTray_Main":
 		return true
+	case "DynamicContent1",
+		"DynamicContent2",
+		"DynamicContent3":
+		return r.Top >= tb.Top+tb.Height()/2
 	case "ToolbarWindow32",
 		"Windows.UI.Composition.DesktopWindowContentBridge",
 		"Windows.UI.Input.InputSite.WindowClass":
