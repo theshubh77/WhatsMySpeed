@@ -14,6 +14,7 @@
 - Updated the app logo for both light and dark themes.
 - Improved speed test support for faster internet connections.
 - Improved taskbar spacing, arrow alignment, and speed accuracy.
+- Lower memory usage after closing the app window or finishing a speed test.
 - Speed tests now work with Windows proxy settings.
 
 ## v1.0.0 (November 27, 2026)

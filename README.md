@@ -52,7 +52,20 @@
 - **Easy customization:** Choose what to show (`Both`, `Download`, `Upload`, `Hide`), label style (arrows, `U / D`, `Up / Down`), layout, font, size, opacity, spacing, and colors with a live preview.
 - **Flexible placement:** Place the meter near the tray or on the left side, drag it along the taskbar, or lock it in place.
 - **Built for Windows 10 & 11:** Matches Light, Dark, and High Contrast themes, works on top, bottom, left, or right taskbars, and hides during fullscreen apps.
-- **Lightweight and private:** Uses around 7 MB of RAM in the background (Task Manager), with no ads, no tracking, and everything saved only on your PC.
+- **Lightweight and private:** Free, open-source, no ads, no tracking, and everything saved only on your PC.
+
+## 🧠 RAM Usage
+
+Approximate memory usage shown in **Task Manager** (actual numbers can vary slightly with Windows version, screen scaling, and saved history):
+
+| Scenario | Approx. RAM |
+| :--- | :--- |
+| Running in the background (taskbar and tray only) | ~7 to 9 MB |
+| App window open (Home, Customize, Position, or About) | ~12 to 15 MB |
+| Running a speed test | Temporarily higher (varies with connection speed), then settles back down |
+| After closing the app window | Frees window graphics and returns to ~7 to 9 MB |
+
+> Total working set in some monitoring tools can look higher (~30 to 42 MB) because it also counts shared Windows system files that are already loaded in memory.
 
 ## ⚙️ Settings
 
