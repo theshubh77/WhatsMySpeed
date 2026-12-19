@@ -29,21 +29,21 @@ func confirmSpecFor(kind confirmKind) (confirmSpec, bool) {
 			title:        "Clear History?",
 			message:      "This permanently deletes all saved hourly, daily, and speed test records.",
 			confirmLabel: "Clear History",
-			confirmW:     132,
+			confirmW:     144,
 		}, true
 	case confirmResetCustom:
 		return confirmSpec{
 			title:        "Reset Customize Settings?",
 			message:      "All widget display, layout, font, spacing, and color settings will return to defaults.",
 			confirmLabel: "Reset",
-			confirmW:     104,
+			confirmW:     108,
 		}, true
 	case confirmResetPosition:
 		return confirmSpec{
 			title:        "Reset Position Settings?",
 			message:      "Widget placement, offset, saved custom position, and drag lock will return to defaults.",
 			confirmLabel: "Reset",
-			confirmW:     104,
+			confirmW:     108,
 		}, true
 	default:
 		return confirmSpec{}, false
@@ -122,11 +122,11 @@ func (w *SettingsWindow) drawConfirmModal(
 		bounds: rect{Left: 0, Top: 0, Right: width, Bottom: height},
 	})
 
-	cardW := s(408)
+	cardW := s(432)
 	if maxW := width - s(36); cardW > maxW && maxW > s(220) {
 		cardW = maxW
 	}
-	cardH := s(190)
+	cardH := s(206)
 	cardX := (width - cardW) / 2
 	cardY := (height - cardH) / 2
 	cardR := s(16)
@@ -144,14 +144,40 @@ func (w *SettingsWindow) drawConfirmModal(
 		bounds: rect{Left: cardX, Top: cardY, Right: cardX + cardW, Bottom: cardY + cardH},
 	})
 
-	pad := s(22)
+	fam := ""
+	if w.app != nil {
+		fam = w.app.fontFamily
+	}
+	if fam == "" {
+		fam = ResolveTaskbarFontName()
+	}
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC != 0 {
+		defer procReleaseDC.Call(0, screenDC)
+	}
+	titleFont := w.fontBody
+	if f, err := gpCreateFontPx(screenDC, fam, scaleDPIInt(19, dpi), 700); err == nil && f != 0 {
+		titleFont = f
+		defer func() {
+			_, _, _ = procGdipDeleteFont.Call(f)
+		}()
+	}
+	bodyFont := w.fontCaption
+	if f, err := gpCreateFontPx(screenDC, fam, scaleDPIInt(16, dpi), 500); err == nil && f != 0 {
+		bodyFont = f
+		defer func() {
+			_, _, _ = procGdipDeleteFont.Call(f)
+		}()
+	}
+
+	pad := s(24)
 	contentW := cardW - pad*2
 
-	gpDrawString(gfx, w.fontBody, fmtNear, bText, spec.title, gpRectF{
+	gpDrawString(gfx, titleFont, fmtNear, bText, spec.title, gpRectF{
 		X:      float32(cardX + pad),
 		Y:      float32(cardY + pad),
 		Width:  float32(contentW),
-		Height: float32(s(26)),
+		Height: float32(s(28)),
 	})
 
 	// Create wrapping string format so confirmation body flows naturally across lines.
@@ -165,18 +191,18 @@ func (w *SettingsWindow) drawConfirmModal(
 	} else {
 		fmtWrap = fmtNear
 	}
-	gpDrawString(gfx, w.fontCaption, fmtWrap, bMuted, spec.message, gpRectF{
+	gpDrawString(gfx, bodyFont, fmtWrap, bMuted, spec.message, gpRectF{
 		X:      float32(cardX + pad),
-		Y:      float32(cardY + pad + s(34)),
+		Y:      float32(cardY + pad + s(38)),
 		Width:  float32(contentW),
-		Height: float32(s(58)),
+		Height: float32(s(64)),
 	})
 
-	btnH := s(36)
+	btnH := s(40)
 	btnGap := s(10)
 	btnY := cardY + cardH - pad - btnH
 	confirmW := s(spec.confirmW)
-	cancelW := s(100)
+	cancelW := s(104)
 
 	confirmX := cardX + cardW - pad - confirmW
 	cancelX := confirmX - btnGap - cancelW
@@ -198,7 +224,7 @@ func (w *SettingsWindow) drawConfirmModal(
 		cancelBrush = bPillHover
 	}
 	gpFillRoundedRect(gfx, cancelBrush, cancelCtrl.bounds.Left, cancelCtrl.bounds.Top, cancelCtrl.bounds.Width(), btnH, btnH/2)
-	gpDrawString(gfx, w.fontSmall, fmtCenter, bText, cancelCtrl.label, gpRectF{
+	gpDrawString(gfx, w.fontBody, fmtCenter, bText, cancelCtrl.label, gpRectF{
 		X:      float32(cancelCtrl.bounds.Left),
 		Y:      float32(cancelCtrl.bounds.Top),
 		Width:  float32(cancelCtrl.bounds.Width()),
@@ -210,7 +236,7 @@ func (w *SettingsWindow) drawConfirmModal(
 		confirmBrush = bDangerHover
 	}
 	gpFillRoundedRect(gfx, confirmBrush, confirmCtrl.bounds.Left, confirmCtrl.bounds.Top, confirmCtrl.bounds.Width(), btnH, btnH/2)
-	gpDrawString(gfx, w.fontSmall, fmtCenter, bDangerTxt, confirmCtrl.label, gpRectF{
+	gpDrawString(gfx, w.fontBody, fmtCenter, bDangerTxt, confirmCtrl.label, gpRectF{
 		X:      float32(confirmCtrl.bounds.Left),
 		Y:      float32(confirmCtrl.bounds.Top),
 		Width:  float32(confirmCtrl.bounds.Width()),
