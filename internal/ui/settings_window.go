@@ -2022,7 +2022,10 @@ func (w *SettingsWindow) ensureDrawResources(dpi uint32, isLight bool) {
 		pal := getDashboardPalette(isLight)
 
 		logoPx := scaleDPIInt(44, dpi)
-		w.logoBmp, w.logoBuf, _ = DecodePNGToBitmap(assets.AppLogoPNG, logoPx, logoPx)
+		w.logoBmp, w.logoBuf, _ = DecodePNGToBitmap(assets.AppLogoMarkPNG, logoPx, logoPx)
+		if w.logoBmp == 0 {
+			w.logoBmp, w.logoBuf, _ = DecodePNGToBitmap(assets.AppLogoPNG, logoPx, logoPx)
+		}
 		if w.logoBmp == 0 {
 			w.logoBmp, w.logoBuf, _ = RasterizeSVGToBitmap(assets.IconGaugeBold, logoPx, logoPx, pal.brandCyan)
 		}

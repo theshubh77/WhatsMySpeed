@@ -11,6 +11,9 @@ var Icons embed.FS
 //go:embed app/logo-192.png
 var AppLogoPNG []byte
 
+//go:embed app/logo-mark.png
+var AppLogoMarkPNG []byte
+
 // Icon asset paths within the embedded filesystem.
 const (
 	IconArrowUpBold      = "icons/arrow-up-bold.svg"
