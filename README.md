@@ -54,7 +54,7 @@
 - **Built for Windows 10 & 11:** Matches Light, Dark, and High Contrast themes, works on top, bottom, left, or right taskbars, and hides during fullscreen apps.
 - **Lightweight and private:** Free, open-source, no ads, no tracking, and everything saved only on your PC.
 
-## 🧠 RAM Usage
+## 💾 RAM Usage
 
 Approximate memory usage shown in **Task Manager** (actual numbers can vary slightly with Windows version, screen scaling, and saved history):
 
