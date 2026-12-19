@@ -3585,3 +3585,129 @@ func TestCompareSemverAndUpdateBadgeState(t *testing.T) {
 		}
 	}
 }
+
+func TestConsistentTabToggleAndButtonAnimations(t *testing.T) {
+	// 1. Shared tweenState uses cubic-bezier ease-out and distance-scales durations.
+	var tw tweenState
+	tw.snap(0)
+	tw.setTargetScaled(1, switchAnimDuration, true)
+	if !tw.animating || tw.dur != switchAnimDuration {
+		t.Fatalf("expected 1-slot jump dur=%v, got animating=%v dur=%v", switchAnimDuration, tw.animating, tw.dur)
+	}
+	if tw.step(0.05) {
+		t.Fatal("expected tween still running at 50ms")
+	}
+	if tw.pos <= 0.5 || tw.pos >= 1.0 {
+		t.Fatalf("expected fast ease-out progress between 0.5 and 1.0 at 50ms, got %v", tw.pos)
+	}
+	if !tw.step(0.20) || tw.pos != 1.0 || tw.animating {
+		t.Fatalf("expected tween settled at 1.0, got pos=%v animating=%v", tw.pos, tw.animating)
+	}
+	tw.setTargetScaled(3, switchAnimDuration, true)
+	if tw.dur <= switchAnimDuration {
+		t.Fatalf("expected multi-tab jump (>1.2) to scale duration up, got %v", tw.dur)
+	}
+
+	// 2. renderSegmentedSlidePixels supports inter-tab gaps (4-tab nav capsule).
+	const segW, segGap, segCount, h = 102, 4, 4, 32
+	areaW := segW*segCount + segGap*(segCount-1)
+	buf := make([]byte, areaW*h*4)
+	renderSegmentedSlidePixels(buf, int32(areaW), h, segW, segGap, segCount, 2, 0x20FFFFFF, 0xFF22D3EE, 0.5, 1.0)
+	// Check midpoint of glide (between tab 0 and tab 1) has opaque cyan fill.
+	midX := segW/2 + (segW+segGap)/2
+	midOff := ((h / 2) * areaW * 4) + midX*4
+	if buf[midOff+3] != 255 {
+		t.Fatalf("expected active nav pill alpha=255 at midpoint x=%d, got %d", midX, buf[midOff+3])
+	}
+	// Check gap inside inactive hovered tab 2 has non-zero translucent hover alpha.
+	hovX := (segW+segGap)*2 + segW/2
+	hovOff := ((h / 2) * areaW * 4) + hovX*4
+	if buf[hovOff+3] == 0 {
+		t.Fatalf("expected non-zero hover pill alpha inside hovered tab 2 at x=%d", hovX)
+	}
+	// Check tab 3 far right remains transparent.
+	farX := (segW+segGap)*3 + segW/2
+	farOff := ((h / 2) * areaW * 4) + farX*4
+	if buf[farOff+3] != 0 {
+		t.Fatalf("expected transparent inactive tab 3 at x=%d, got alpha=%d", farX, buf[farOff+3])
+	}
+
+	// 3. Button hover fade (enter + previous exit) and press offset/shade helpers.
+	app := NewApp(config.Default(), "", network.NewMonitor(), false)
+	sw := NewSettingsWindow(app)
+	sw.hoveredAct = actGitHub
+	sw.hoverFade.snap(0.5)
+	sw.hoverFade.setTarget(1.0, hoverAnimDuration, true)
+	sw.prevHoverAct = actSponsor
+	sw.prevHoverFade.snap(0.6)
+	sw.prevHoverFade.setTarget(0.0, hoverAnimDuration, true)
+	if got := sw.controlHoverFactor(actGitHub, ""); got < 0.499 || got > 0.501 {
+		t.Fatalf("expected active hover factor 0.5, got %v", got)
+	}
+	if got := sw.controlHoverFactor(actSponsor, ""); got < 0.599 || got > 0.601 {
+		t.Fatalf("expected fading-out previous hover factor 0.6, got %v", got)
+	}
+	baseCol := uint32(0xFF1E293B)
+	hoverCol := uint32(0xFF334155)
+	midCol := sw.mixButtonFill(baseCol, hoverCol, false, actGitHub, "")
+	if midCol == baseCol || midCol == hoverCol {
+		t.Fatalf("expected interpolated hover color between %#x and %#x, got %#x", baseCol, hoverCol, midCol)
+	}
+	sw.pressedAct = actGitHub
+	sw.pressFade.snap(0.8)
+	if dy := sw.buttonPressOffsetY(96, actGitHub, ""); dy != 1 {
+		t.Fatalf("expected pressed button offset 1px at 96 DPI, got %d", dy)
+	}
+	pressedCol := sw.mixButtonFill(baseCol, hoverCol, false, actGitHub, "")
+	if pressedCol == midCol {
+		t.Fatalf("expected press shade to adjust button color from %#x", midCol)
+	}
+
+	// 4. Hidden window snaps secondary toggles & tabs cleanly without lingering animations.
+	sw.activeTab = tabAbout
+	sw.syncTabState(true)
+	if sw.navTabAnim.pos != float64(tabAbout) || sw.navTabAnim.animating {
+		t.Fatalf("expected hidden tab sync to snap to %d, got pos=%v animating=%v", tabAbout, sw.navTabAnim.pos, sw.navTabAnim.animating)
+	}
+	app.cfg.HistoryEnabled = false
+	app.cfg.WidgetStyle = config.StylePill
+	app.cfg.LockPosition = true
+	sw.syncSecondaryToggles(true)
+	if sw.histSwitchAnim.pos != 0 || sw.pillSwitchAnim.pos != 1 || sw.lockSwitchAnim.pos != 1 ||
+		sw.histSwitchAnim.animating || sw.pillSwitchAnim.animating || sw.lockSwitchAnim.animating {
+		t.Fatalf("expected hidden secondary toggles to snap cleanly (hist=%v/%v pill=%v/%v lock=%v/%v)",
+			sw.histSwitchAnim.pos, sw.histSwitchAnim.animating,
+			sw.pillSwitchAnim.pos, sw.pillSwitchAnim.animating,
+			sw.lockSwitchAnim.pos, sw.lockSwitchAnim.animating)
+	}
+	sw.syncAllControlAnimations(false)
+	if sw.hasActiveAnimations() {
+		t.Fatal("expected syncAllControlAnimations(false) to clear all active animations")
+	}
+
+	// 5. Render About & Customize tabs mid-animation to verify zero GDI+ errors or panics.
+	tok, err := StartupGDIPlus()
+	if err != nil {
+		t.Skipf("GDI+ unavailable: %v", err)
+	}
+	defer ShutdownGDIPlus(tok)
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	defer sw.releaseDrawResources()
+	sw.ensureDrawResources(96, false)
+	sw.navTabAnim = tweenState{pos: 1.5, from: 0, target: 3, elapsed: 0.08, dur: 0.2, animating: true}
+	sw.tabEnterAnim = tweenState{pos: 0.5, from: 0, target: 1, elapsed: 0.09, dur: 0.18, animating: true}
+	sw.histSwitchAnim = tweenState{pos: 0.4, from: 1, target: 0, elapsed: 0.07, dur: 0.16, animating: true}
+	sw.pillSwitchAnim = tweenState{pos: 0.6, from: 0, target: 1, elapsed: 0.08, dur: 0.16, animating: true}
+	sw.lockSwitchAnim = tweenState{pos: 0.5, from: 0, target: 1, elapsed: 0.08, dur: 0.16, animating: true}
+	for _, tab := range []settingsTab{tabGeneral, tabCustomize, tabPosition, tabAbout} {
+		sw.activeTab = tab
+		var gfx uintptr
+		if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx))); st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed for tab %d: %d", tab, st)
+		}
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, false)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	}
+}

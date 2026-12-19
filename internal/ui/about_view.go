@@ -283,19 +283,17 @@ func (w *SettingsWindow) drawAboutScrollableContent(
 	badgeR := s(8)
 
 	// Badge 1: Official GitHub Sponsors badge (#EA4AAA with white official heart icon)
-	spFill := uint32(0xFFEA4AAA)
+	spFill := w.mixButtonFill(0xFFEA4AAA, 0xFFEF5EB5, false, actSponsor, "")
 	spBorder := uint32(0xFFD63B98)
-	if w.hoveredAct == actSponsor {
-		spFill = 0xFFEF5EB5
-	}
+	spDy := w.buttonPressOffsetY(dpi, actSponsor, "")
 	spRect := rect{Left: marginX + padX, Top: badgeY, Right: marginX + padX + badgeW, Bottom: badgeY + badgeH}
 	w.appendControlInView(uiControl{action: actSponsor, bounds: spRect, label: "GitHub Sponsors"}, &scrollClip)
 	if bSpBorder, err := gpCreateSolidBrush(spBorder); err == nil {
-		gpFillRoundedRect(gfx, bSpBorder, spRect.Left, spRect.Top, badgeW, badgeH, badgeR)
+		gpFillRoundedRect(gfx, bSpBorder, spRect.Left, spRect.Top+spDy, badgeW, badgeH, badgeR)
 		_, _, _ = procGdipDeleteBrush.Call(bSpBorder)
 	}
 	if bSpFill, err := gpCreateSolidBrush(spFill); err == nil {
-		gpFillRoundedRect(gfx, bSpFill, spRect.Left+1, spRect.Top+1, badgeW-2, badgeH-2, badgeR-1)
+		gpFillRoundedRect(gfx, bSpFill, spRect.Left+1, spRect.Top+spDy+1, badgeW-2, badgeH-2, badgeR-1)
 		_, _, _ = procGdipDeleteBrush.Call(bSpFill)
 	}
 	if bSpInk, err := gpCreateSolidBrush(0xFFFFFFFF); err == nil {
@@ -310,11 +308,11 @@ func (w *SettingsWindow) drawAboutScrollableContent(
 			spIconBmp = w.heartBmp
 		}
 		if spIconBmp != 0 {
-			_, _, _ = procGdipDrawImageRectI.Call(gfx, spIconBmp, uintptr(spStartX), uintptr(spRect.Top+(badgeH-spIconSz)/2), uintptr(spIconSz), uintptr(spIconSz))
+			_, _, _ = procGdipDrawImageRectI.Call(gfx, spIconBmp, uintptr(spStartX), uintptr(spRect.Top+spDy+(badgeH-spIconSz)/2), uintptr(spIconSz), uintptr(spIconSz))
 		}
 		gpDrawString(gfx, w.fontSmall, fmtTypo, bSpInk, spLabel, gpRectF{
 			X:      float32(spStartX + spIconSz + s(9)),
-			Y:      float32(spRect.Top),
+			Y:      float32(spRect.Top + spDy),
 			Width:  float32(spTxtW + s(4)),
 			Height: float32(badgeH),
 		})
@@ -322,27 +320,25 @@ func (w *SettingsWindow) drawAboutScrollableContent(
 	}
 
 	// Badge 2: Buy Me a Coffee button from documonk (bmc-button.svg)
-	bmcFill := uint32(0xFFFFDD00)
+	bmcFill := w.mixButtonFill(0xFFFFDD00, 0xFFFFE53B, true, actAboutCoffee, "")
 	bmcBorder := uint32(0xFFE5C600)
-	if w.hoveredAct == actAboutCoffee {
-		bmcFill = 0xFFFFE53B
-	}
+	bmcDy := w.buttonPressOffsetY(dpi, actAboutCoffee, "")
 	bmcRect := rect{Left: spRect.Right + badgeGap, Top: badgeY, Right: marginX + padX + innerW, Bottom: badgeY + badgeH}
 	bmcBtnW := bmcRect.Width()
 	w.appendControlInView(uiControl{action: actAboutCoffee, bounds: bmcRect, label: "Buy Me a Coffee"}, &scrollClip)
 	if bBmcBorder, err := gpCreateSolidBrush(bmcBorder); err == nil {
-		gpFillRoundedRect(gfx, bBmcBorder, bmcRect.Left, bmcRect.Top, bmcBtnW, badgeH, badgeR)
+		gpFillRoundedRect(gfx, bBmcBorder, bmcRect.Left, bmcRect.Top+bmcDy, bmcBtnW, badgeH, badgeR)
 		_, _, _ = procGdipDeleteBrush.Call(bBmcBorder)
 	}
 	if bBmcFill, err := gpCreateSolidBrush(bmcFill); err == nil {
-		gpFillRoundedRect(gfx, bBmcFill, bmcRect.Left+1, bmcRect.Top+1, bmcBtnW-2, badgeH-2, badgeR-1)
+		gpFillRoundedRect(gfx, bBmcFill, bmcRect.Left+1, bmcRect.Top+bmcDy+1, bmcBtnW-2, badgeH-2, badgeR-1)
 		_, _, _ = procGdipDeleteBrush.Call(bBmcFill)
 	}
 	if w.bmcBmp != 0 {
 		bmcImgH := s(28)
 		bmcImgW := int32(math.Round(float64(bmcImgH) * 904.0 / 204.0))
 		ix := bmcRect.Left + (bmcBtnW-bmcImgW)/2
-		iy := bmcRect.Top + (badgeH-bmcImgH)/2
+		iy := bmcRect.Top + bmcDy + (badgeH-bmcImgH)/2
 		_, _, _ = procGdipDrawImageRectI.Call(gfx, w.bmcBmp, uintptr(ix), uintptr(iy), uintptr(bmcImgW), uintptr(bmcImgH))
 	}
 
@@ -442,19 +438,18 @@ func (w *SettingsWindow) drawAboutScrollableContent(
 		bRect := rect{Left: bx, Top: by, Right: bx + btnW, Bottom: by + btnH}
 		w.appendControlInView(uiControl{action: row.act, bounds: bRect, label: row.btnLabel, selected: row.selected}, &scrollClip)
 
-		pillBrush := bPill
 		txtBrush := bText
+		var dy int32
 		if row.selected {
-			pillBrush = bCyan
+			dy = w.fillAnimatedRoundedRect(gfx, bCyan, pal.brandCyan, pal.brandCyan, isLight, row.act, "", dpi, bx, by, btnW, btnH, btnH/2)
 			txtBrush = bAccentTxt
-		} else if w.hoveredAct == row.act {
-			pillBrush = bPillHover
+		} else {
+			dy = w.fillAnimatedRoundedRect(gfx, bPill, pal.pillBG, pal.pillHoverBG, isLight, row.act, "", dpi, bx, by, btnW, btnH, btnH/2)
 		}
-		gpFillRoundedRect(gfx, pillBrush, bx, by, btnW, btnH, btnH/2)
 
 		gpDrawString(gfx, w.fontSmall, fmtCenter, txtBrush, row.btnLabel, gpRectF{
 			X:      float32(bx),
-			Y:      float32(by),
+			Y:      float32(by + dy),
 			Width:  float32(btnW),
 			Height: float32(btnH),
 		})

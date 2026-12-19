@@ -219,26 +219,18 @@ func (w *SettingsWindow) drawConfirmModal(
 	}
 	w.controls = append(w.controls, cancelCtrl, confirmCtrl)
 
-	cancelBrush := bPill
-	if w.hoveredAct == actConfirmNo {
-		cancelBrush = bPillHover
-	}
-	gpFillRoundedRect(gfx, cancelBrush, cancelCtrl.bounds.Left, cancelCtrl.bounds.Top, cancelCtrl.bounds.Width(), btnH, btnH/2)
+	cancelDy := w.fillAnimatedRoundedRect(gfx, bPill, pal.pillBG, pal.pillHoverBG, pal.isLight, actConfirmNo, "", dpi, cancelCtrl.bounds.Left, cancelCtrl.bounds.Top, cancelCtrl.bounds.Width(), btnH, btnH/2)
 	gpDrawString(gfx, w.fontBody, fmtCenter, bText, cancelCtrl.label, gpRectF{
 		X:      float32(cancelCtrl.bounds.Left),
-		Y:      float32(cancelCtrl.bounds.Top),
+		Y:      float32(cancelCtrl.bounds.Top + cancelDy),
 		Width:  float32(cancelCtrl.bounds.Width()),
 		Height: float32(btnH),
 	})
 
-	confirmBrush := bDanger
-	if w.hoveredAct == actConfirmYes {
-		confirmBrush = bDangerHover
-	}
-	gpFillRoundedRect(gfx, confirmBrush, confirmCtrl.bounds.Left, confirmCtrl.bounds.Top, confirmCtrl.bounds.Width(), btnH, btnH/2)
+	confirmDy := w.fillAnimatedRoundedRect(gfx, bDanger, dangerBG, dangerHoverBG, pal.isLight, actConfirmYes, "", dpi, confirmCtrl.bounds.Left, confirmCtrl.bounds.Top, confirmCtrl.bounds.Width(), btnH, btnH/2)
 	gpDrawString(gfx, w.fontBody, fmtCenter, bDangerTxt, confirmCtrl.label, gpRectF{
 		X:      float32(confirmCtrl.bounds.Left),
-		Y:      float32(confirmCtrl.bounds.Top),
+		Y:      float32(confirmCtrl.bounds.Top + confirmDy),
 		Width:  float32(confirmCtrl.bounds.Width()),
 		Height: float32(btnH),
 	})

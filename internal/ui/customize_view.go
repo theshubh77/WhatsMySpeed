@@ -295,12 +295,14 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 			gpFillRoundedRect(gfx, bCyan, boxX, boxY, boxSz, boxSz, rad)
 			gpFillScaledPolygon(gfx, bAccentTxt, checkMarkGlyphPoly, 100, boxX+s(2), boxY+s(2), boxSz-s(4), boxSz-s(4))
 		} else {
-			boxBG := bPill
-			if w.hoveredAct == act {
-				boxBG = bPillHover
-			}
+			boxCol := w.mixButtonFill(pal.pillBG, pal.pillHoverBG, pal.isLight, act, "")
 			gpFillRoundedRect(gfx, bBorder, boxX, boxY, boxSz, boxSz, rad)
-			gpFillRoundedRect(gfx, boxBG, boxX+1, boxY+1, boxSz-2, boxSz-2, rad-1)
+			if br, err := gpCreateSolidBrush(boxCol); err == nil {
+				gpFillRoundedRect(gfx, br, boxX+1, boxY+1, boxSz-2, boxSz-2, rad-1)
+				_, _, _ = procGdipDeleteBrush.Call(br)
+			} else {
+				gpFillRoundedRect(gfx, bPill, boxX+1, boxY+1, boxSz-2, boxSz-2, rad-1)
+			}
 		}
 		txtBr := bMuted
 		if checked || w.hoveredAct == act {
@@ -640,19 +642,19 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 		if !disabled {
 			w.appendControlInView(c, &scrollClip)
 		}
-		brush := bPill
 		txtBrush := bText
+		dy := int32(0)
 		if disabled {
 			txtBrush = bMuted
+			gpFillRoundedRect(gfx, bPill, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
 		} else if c.selected {
-			brush = bCyan
+			dy = w.fillAnimatedRoundedRect(gfx, bCyan, pal.brandCyan, pal.brandCyan, pal.isLight, c.action, c.dataStr, dpi, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
 			txtBrush = bAccentTxt
-		} else if w.hoveredAct == c.action && (c.dataStr == "" || strings.EqualFold(w.hoveredDataStr, c.dataStr)) {
-			brush = bPillHover
+		} else {
+			dy = w.fillAnimatedRoundedRect(gfx, bPill, pal.pillBG, pal.pillHoverBG, pal.isLight, c.action, c.dataStr, dpi, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
 		}
-		gpFillRoundedRect(gfx, brush, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
 		gpDrawString(gfx, w.fontSmall, fmtCenter, txtBrush, fitTextToWidth(gfx, w.fontSmall, fmtTypo, c.label, float32(c.bounds.Width()-s(10))), gpRectF{
-			X: float32(c.bounds.Left), Y: float32(c.bounds.Top),
+			X: float32(c.bounds.Left), Y: float32(c.bounds.Top + dy),
 			Width: float32(c.bounds.Width()), Height: float32(c.bounds.Height()),
 		})
 	}
@@ -871,7 +873,7 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 		isSwitch: true,
 		selected: pillOn,
 	}, &scrollClip)
-	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, pillOn, w.hoveredAct == actPillToggle, false, 0, bCyan, bPillHover, bSwitchOff, bKnob)
+	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, pillOn, w.hoveredAct == actPillToggle, w.pillSwitchAnim.animating, w.pillSwitchAnim.pos, bCyan, bPillHover, bSwitchOff, bKnob)
 	pillStateTxt := "Off (Transparent)"
 	if pillOn {
 		pillStateTxt = "On (Frosted Pill)"
@@ -1069,27 +1071,26 @@ func (w *SettingsWindow) drawPositionScrollableContent(
 	drawPillInView := func(c uiControl) {
 		r := c.bounds.Height() / 2
 		w.appendControlInView(c, &scrollClip)
-		brush := bPill
 		txtBrush := bText
+		var dy int32
 		if c.selected {
-			brush = bCyan
+			dy = w.fillAnimatedRoundedRect(gfx, bCyan, pal.brandCyan, pal.brandCyan, pal.isLight, c.action, c.dataStr, dpi, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
 			txtBrush = bAccentTxt
-		} else if w.hoveredAct == c.action {
-			brush = bPillHover
+		} else {
+			dy = w.fillAnimatedRoundedRect(gfx, bPill, pal.pillBG, pal.pillHoverBG, pal.isLight, c.action, c.dataStr, dpi, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
 		}
-		gpFillRoundedRect(gfx, brush, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
 		if c.iconBmp != 0 {
 			isz := c.iconSize
 			if isz <= 0 {
 				isz = s(16)
 			}
 			ix := c.bounds.Left + (c.bounds.Width()-isz)/2
-			iy := c.bounds.Top + (c.bounds.Height()-isz)/2
+			iy := c.bounds.Top + dy + (c.bounds.Height()-isz)/2
 			_, _, _ = procGdipDrawImageRectI.Call(gfx, c.iconBmp, uintptr(ix), uintptr(iy), uintptr(isz), uintptr(isz))
 			return
 		}
 		gpDrawString(gfx, w.fontSmall, fmtCenter, txtBrush, c.label, gpRectF{
-			X: float32(c.bounds.Left), Y: float32(c.bounds.Top),
+			X: float32(c.bounds.Left), Y: float32(c.bounds.Top + dy),
 			Width: float32(c.bounds.Width()), Height: float32(c.bounds.Height()),
 		})
 	}
@@ -1147,7 +1148,7 @@ func (w *SettingsWindow) drawPositionScrollableContent(
 		isSwitch: true,
 		selected: cfg.LockPosition,
 	}, &scrollClip)
-	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, cfg.LockPosition, w.hoveredAct == actLockPosition, false, 0, bCyan, bPillHover, bSwitchOff, bKnob)
+	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, cfg.LockPosition, w.hoveredAct == actLockPosition, w.lockSwitchAnim.animating, w.lockSwitchAnim.pos, bCyan, bPillHover, bSwitchOff, bKnob)
 
 	lockDesc := "Unlocked - drag widget directly on taskbar"
 	if cfg.LockPosition {

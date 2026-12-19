@@ -353,6 +353,7 @@ type SettingsWindow struct {
 	switchOffHoverBuf []byte
 	switchAnimBuf     []byte
 	themeSlideBuf     []byte
+	navSlideBuf       []byte
 	themeIconBlendBuf []byte
 	thIconPx          int32
 	resDPI            uint32
@@ -384,18 +385,36 @@ type SettingsWindow struct {
 	themeTarget     float64
 	themeElapsed    float64
 	themeDur        float64
-	themeAnimating  bool
+	themeAnimating   bool
+	navTabAnim       tweenState
+	tabEnterAnim     tweenState
+	histSwitchAnim   tweenState
+	pillSwitchAnim   tweenState
+	lockSwitchAnim   tweenState
+	hoverFade        tweenState
+	prevHoverAct     controlAction
+	prevHoverDataStr string
+	prevHoverFade    tweenState
+	pressedAct       controlAction
+	pressedDataStr   string
+	pressFade        tweenState
 }
 
 // NewSettingsWindow creates a SettingsWindow bound to app.
 func NewSettingsWindow(app *App) *SettingsWindow {
 	initPos := 0.0
 	initTheme := 2.0
+	initHist := 1.0
+	initPill := 0.0
+	initLock := 0.0
 	if app != nil {
 		if app.cfg.StartWithWindows {
 			initPos = 1.0
 		}
 		initTheme = themeIdxFromMode(app.cfg.Theme)
+		initHist = togglePosFromBool(app.cfg.HistoryEnabled)
+		initPill = togglePosFromBool(app.cfg.WidgetStyle == config.StylePill)
+		initLock = togglePosFromBool(app.cfg.LockPosition)
 	}
 	return &SettingsWindow{
 		app: app,
@@ -411,6 +430,10 @@ func NewSettingsWindow(app *App) *SettingsWindow {
 		themePos:        initTheme,
 		themeFrom:       initTheme,
 		themeTarget:     initTheme,
+		tabEnterAnim:    tweenState{pos: 1, from: 1, target: 1},
+		histSwitchAnim:  tweenState{pos: initHist, from: initHist, target: initHist},
+		pillSwitchAnim:  tweenState{pos: initPill, from: initPill, target: initPill},
+		lockSwitchAnim:  tweenState{pos: initLock, from: initLock, target: initLock},
 	}
 }
 
@@ -452,8 +475,7 @@ func (w *SettingsWindow) showWithTab(startSpeedTest bool, tab settingsTab) {
 		w.stMu.Unlock()
 	}
 
-	w.syncSwitchState(false)
-	w.syncThemeState(false)
+	w.syncAllControlAnimations(false)
 	w.applyTitleBarTheme()
 	w.ensureOnScreen()
 	if iconic, _, _ := procIsIconic.Call(w.hwnd); iconic != 0 {
@@ -483,8 +505,7 @@ func (w *SettingsWindow) RefreshAppearance() {
 	if w.hwnd == 0 {
 		return
 	}
-	w.syncSwitchState(true)
-	w.syncThemeState(true)
+	w.syncAllControlAnimations(true)
 	w.applyTitleBarTheme()
 	if w.isVisible() {
 		w.invalidate()
@@ -850,8 +871,8 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			}
 		}
 		if act != w.hoveredAct || !strings.EqualFold(dataStr, w.hoveredDataStr) || hoverBounds != w.hoveredBounds || hoverFontIdx != w.hoveredFontIdx || hoverLabelIdx != w.hoveredLabelIdx {
-			w.hoveredAct = act
-			w.hoveredDataStr = dataStr
+			w.setHoverTarget(act, dataStr)
+			w.hoveredBounds = hoverBounds
 			w.hoveredFontIdx = hoverFontIdx
 			w.hoveredLabelIdx = hoverLabelIdx
 			w.scheduleTooltipForHover(act, dataStr, hoverBounds)
@@ -871,9 +892,9 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 	case wmMouseLeave:
 		w.tracking = false
 		w.resetTooltipHover()
+		w.setPressedTarget(actNone, "")
 		if w.hoveredAct != actNone || w.hoveredDataStr != "" || !w.hoveredBounds.Empty() || w.hoveredFontIdx != -1 || w.hoveredLabelIdx != -1 {
-			w.hoveredAct = actNone
-			w.hoveredDataStr = ""
+			w.setHoverTarget(actNone, "")
 			w.hoveredBounds = rect{}
 			w.hoveredFontIdx = -1
 			w.hoveredLabelIdx = -1
@@ -916,10 +937,13 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				w.scrollPageToY(y)
 				return 0
 			}
+			w.setPressedTarget(ctrl.action, ctrl.dataStr)
+			w.invalidate()
 		}
 		return 0
 
 	case wmLButtonUp:
+		w.setPressedTarget(actNone, "")
 		x := int32(int16(lParam & 0xFFFF))
 		y := int32(int16((lParam >> 16) & 0xFFFF))
 		if w.activeSlider != actNone {
@@ -954,6 +978,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		}
 		w.fontScrollDragging = false
 		w.pageScrollDragging = false
+		w.setPressedTarget(actNone, "")
 		return 0
 
 	case wmMouseWheel:
@@ -1047,7 +1072,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			running := w.stRunning
 			scaleMax := w.syncGaugeScaleLocked(p)
 			w.stMu.Unlock()
-			if !running && !w.switchAnimating && !w.themeAnimating {
+			if !running && !w.hasActiveAnimations() {
 				w.animGaugeFrac, w.animDisplay = targetGaugeStateScaled(p, scaleMax)
 				w.stopAnimTimer()
 			}
@@ -1098,8 +1123,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.labelPickerOpen = false
 		w.pageScrollDragging = false
 		w.pendingConfirm = confirmNone
-		w.syncSwitchState(false)
-		w.syncThemeState(false)
+		w.syncAllControlAnimations(false)
 		w.stopAnimTimer()
 		w.CancelSpeedTest()
 		_, _, _ = procShowWindow.Call(w.hwnd, swHide)
@@ -1340,6 +1364,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabGeneral {
 			w.activeTab = tabGeneral
+			w.syncTabState(true)
 			w.invalidate()
 		}
 		return
@@ -1348,6 +1373,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabCustomize {
 			w.activeTab = tabCustomize
+			w.syncTabState(true)
 			w.invalidate()
 		}
 		return
@@ -1357,6 +1383,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabPosition {
 			w.activeTab = tabPosition
+			w.syncTabState(true)
 			w.invalidate()
 		}
 		return
@@ -1366,6 +1393,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabAbout {
 			w.activeTab = tabAbout
+			w.syncTabState(true)
 			w.invalidate()
 		}
 		return
@@ -1989,17 +2017,25 @@ func (w *SettingsWindow) stepAnimation() {
 		}
 	}
 
+	navDone := w.navTabAnim.step(dt)
+	enterDone := w.tabEnterAnim.step(dt)
+	histDone := w.histSwitchAnim.step(dt)
+	pillDone := w.pillSwitchAnim.step(dt)
+	lockDone := w.lockSwitchAnim.step(dt)
+	hoverDone := w.hoverFade.step(dt)
+	prevHoverDone := w.prevHoverFade.step(dt)
+	if prevHoverDone && w.prevHoverFade.pos <= 0.001 {
+		w.prevHoverAct = actNone
+		w.prevHoverDataStr = ""
+	}
+	pressDone := w.pressFade.step(dt)
+	if pressDone && w.pressFade.pos <= 0.001 {
+		w.pressedAct = actNone
+		w.pressedDataStr = ""
+	}
+
 	if !w.isVisible() {
-		if w.switchAnimating {
-			w.switchPos = w.switchTarget
-			w.switchFrom = w.switchTarget
-			w.switchAnimating = false
-		}
-		if w.themeAnimating {
-			w.themePos = w.themeTarget
-			w.themeFrom = w.themeTarget
-			w.themeAnimating = false
-		}
+		w.syncAllControlAnimations(false)
 		if !running {
 			w.animGaugeFrac = targetFrac
 			w.animDisplay = targetVal
@@ -2013,7 +2049,7 @@ func (w *SettingsWindow) stepAnimation() {
 		w.animGaugeFrac = targetFrac
 		w.animDisplay = targetVal
 	}
-	if gaugeDone && switchDone && themeDone {
+	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && hoverDone && prevHoverDone && pressDone {
 		w.stopAnimTimer()
 	}
 	w.invalidate()
@@ -2550,34 +2586,39 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	// All buttons and option controls render as full capsule pills (radius = height/2).
 	drawPill := func(c uiControl) {
 		r := c.bounds.Height() / 2
+		dy := w.buttonPressOffsetY(dpi, c.action, c.dataStr)
 		if c.selected && c.isButton {
 			gradBrush, err := gpCreateLinearBrushI(
-				c.bounds.Left, c.bounds.Top,
-				c.bounds.Right, c.bounds.Bottom,
+				c.bounds.Left, c.bounds.Top+dy,
+				c.bounds.Right, c.bounds.Bottom+dy,
 				pal.brandCyan, pal.brandLime,
 			)
 			if err == nil {
-				gpFillRoundedRect(gfx, gradBrush, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
+				gpFillRoundedRect(gfx, gradBrush, c.bounds.Left, c.bounds.Top+dy, c.bounds.Width(), c.bounds.Height(), r)
 				_, _, _ = procGdipDeleteBrush.Call(gradBrush)
 			} else {
-				gpFillRoundedRect(gfx, bCyan, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
+				gpFillRoundedRect(gfx, bCyan, c.bounds.Left, c.bounds.Top+dy, c.bounds.Width(), c.bounds.Height(), r)
+			}
+			if hf := w.controlHoverFactor(c.action, c.dataStr); hf > 0.001 {
+				if br, bErr := gpCreateSolidBrush(scaleARGBAlpha(0xFFFFFFFF, 0.08*hf)); bErr == nil {
+					gpFillRoundedRect(gfx, br, c.bounds.Left, c.bounds.Top+dy, c.bounds.Width(), c.bounds.Height(), r)
+					_, _, _ = procGdipDeleteBrush.Call(br)
+				}
 			}
 			gpDrawString(gfx, w.fontBody, fmtCenter, bAccentTxt, c.label, gpRectF{
-				X: float32(c.bounds.Left), Y: float32(c.bounds.Top),
+				X: float32(c.bounds.Left), Y: float32(c.bounds.Top + dy),
 				Width: float32(c.bounds.Width()), Height: float32(c.bounds.Height()),
 			})
 			return
 		}
 
-		brush := bPill
 		txtBrush := bText
 		if c.selected {
-			brush = bCyan
+			dy = w.fillAnimatedRoundedRect(gfx, bCyan, pal.brandCyan, pal.brandCyan, isLight, c.action, c.dataStr, dpi, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
 			txtBrush = bAccentTxt
-		} else if w.hoveredAct == c.action {
-			brush = bPillHover
+		} else {
+			dy = w.fillAnimatedRoundedRect(gfx, bPill, pal.pillBG, pal.pillHoverBG, isLight, c.action, c.dataStr, dpi, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
 		}
-		gpFillRoundedRect(gfx, brush, c.bounds.Left, c.bounds.Top, c.bounds.Width(), c.bounds.Height(), r)
 
 		if c.iconBmp != 0 && c.label != "" {
 			// Icon + text capsule (e.g. GitHub, Sponsor)
@@ -2585,10 +2626,10 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 			gap := s(8)
 			totalIconArea := iconSz + gap
 			startX := c.bounds.Left + s(16)
-			iconY := c.bounds.Top + (c.bounds.Height()-iconSz)/2
+			iconY := c.bounds.Top + dy + (c.bounds.Height()-iconSz)/2
 			_, _, _ = procGdipDrawImageRectI.Call(gfx, c.iconBmp, uintptr(startX), uintptr(iconY), uintptr(iconSz), uintptr(iconSz))
 			gpDrawString(gfx, w.fontSmall, fmtNear, txtBrush, c.label, gpRectF{
-				X: float32(startX + totalIconArea), Y: float32(c.bounds.Top),
+				X: float32(startX + totalIconArea), Y: float32(c.bounds.Top + dy),
 				Width: float32(c.bounds.Width() - s(24) - totalIconArea), Height: float32(c.bounds.Height()),
 			})
 			return
@@ -2597,13 +2638,13 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		if c.iconBmp != 0 {
 			iconSz := c.iconSize
 			ix := c.bounds.Left + (c.bounds.Width()-iconSz)/2
-			iy := c.bounds.Top + (c.bounds.Height()-iconSz)/2
+			iy := c.bounds.Top + dy + (c.bounds.Height()-iconSz)/2
 			_, _, _ = procGdipDrawImageRectI.Call(gfx, c.iconBmp, uintptr(ix), uintptr(iy), uintptr(iconSz), uintptr(iconSz))
 			return
 		}
 
 		gpDrawString(gfx, w.fontSmall, fmtCenter, txtBrush, c.label, gpRectF{
-			X: float32(c.bounds.Left), Y: float32(c.bounds.Top),
+			X: float32(c.bounds.Left), Y: float32(c.bounds.Top + dy),
 			Width: float32(c.bounds.Width()), Height: float32(c.bounds.Height()),
 		})
 	}
@@ -2798,15 +2839,60 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		{action: actTabPosition, label: "Position", selected: w.activeTab == tabPosition},
 		{action: actTabAbout, label: "About", selected: w.activeTab == tabAbout},
 	}
-	navCapW := navTabW*int32(len(navTabs)) + navTabGap*int32(len(navTabs)-1) + navCapPad*2
+	navAreaW := navTabW*int32(len(navTabs)) + navTabGap*int32(len(navTabs)-1)
+	navCapW := navAreaW + navCapPad*2
 	gpFillRoundedRect(gfx, bBadge, marginX, navY, navCapW, navH, navH/2)
 
 	navTabH := navH - navCapPad*2
+	navHoverIdx := -1
 	for i := range navTabs {
 		tx := marginX + navCapPad + int32(i)*(navTabW+navTabGap)
 		navTabs[i].bounds = rect{Left: tx, Top: navY + navCapPad, Right: tx + navTabW, Bottom: navY + navCapPad + navTabH}
 		w.controls = append(w.controls, navTabs[i])
-		drawPill(navTabs[i])
+		if !navTabs[i].selected && w.hoveredAct == navTabs[i].action {
+			navHoverIdx = i
+		}
+	}
+
+	activeNavPos := float64(w.activeTab)
+	navGlide := 0.0
+	if w.navTabAnim.animating {
+		activeNavPos = w.navTabAnim.pos
+		if span := math.Abs(w.navTabAnim.target - w.navTabAnim.from); span > 0.001 {
+			prog := math.Abs(w.navTabAnim.pos-w.navTabAnim.from) / span
+			navGlide = math.Sin(math.Pi * prog)
+		}
+	}
+	navSlideH := navTabH
+	needNavBytes := int(navAreaW) * int(navSlideH) * 4
+	if len(w.navSlideBuf) != needNavBytes {
+		w.navSlideBuf = make([]byte, needNavBytes)
+	}
+	renderSegmentedSlidePixels(w.navSlideBuf, navAreaW, navSlideH, navTabW, navTabGap, len(navTabs), navHoverIdx, pal.pillHoverBG, pal.brandCyan, activeNavPos, navGlide)
+	var navSlideBmp uintptr
+	if st, _, _ := procGdipCreateBitmapFromScan0.Call(
+		uintptr(navAreaW), uintptr(navSlideH), uintptr(navAreaW*4),
+		gpPixelFormat32bppPARGB, uintptr(unsafe.Pointer(&w.navSlideBuf[0])), uintptr(unsafe.Pointer(&navSlideBmp)),
+	); st == 0 && navSlideBmp != 0 {
+		_, _, _ = procGdipDrawImageRectI.Call(gfx, navSlideBmp, uintptr(marginX+navCapPad), uintptr(navY+navCapPad), uintptr(navAreaW), uintptr(navSlideH))
+		_, _, _ = procGdipDisposeImage.Call(navSlideBmp)
+	}
+	for i := range navTabs {
+		overlap := 1.0 - math.Abs(activeNavPos-float64(i))
+		if overlap < 0 {
+			overlap = 0
+		} else if overlap > 1 {
+			overlap = 1
+		}
+		dy := w.buttonPressOffsetY(dpi, navTabs[i].action, "")
+		lblCol := lerpARGB(pal.textPrimary, pal.accentText, overlap)
+		if bNavTxt, err := gpCreateSolidBrush(lblCol); err == nil {
+			gpDrawString(gfx, w.fontSmall, fmtCenter, bNavTxt, navTabs[i].label, gpRectF{
+				X: float32(navTabs[i].bounds.Left), Y: float32(navTabs[i].bounds.Top + dy),
+				Width: float32(navTabs[i].bounds.Width()), Height: float32(navTabs[i].bounds.Height()),
+			})
+			_, _, _ = procGdipDeleteBrush.Call(bNavTxt)
+		}
 	}
 	if stRunning && w.activeTab != tabGeneral {
 		dotSz := s(6)
@@ -2855,7 +2941,12 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		scrollY = 0
 		w.pageScroll[w.activeTab] = 0
 	}
-	contentStartY := scrollViewTop - scrollY
+	baseContentStartY := scrollViewTop - scrollY
+	tabOffsetY := int32(0)
+	if w.tabEnterAnim.animating {
+		tabOffsetY = int32(math.Round(float64(s(10)) * (1.0 - w.tabEnterAnim.pos)))
+	}
+	contentStartY := baseContentStartY + tabOffsetY
 
 	gpSetClipRect(gfx, scrollClip)
 
@@ -3206,7 +3297,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 
 	gpResetClip(gfx)
 
-	totalContentH := (footY + footH) - contentStartY + s(4)
+	totalContentH := (footY + footH - tabOffsetY) - baseContentStartY + s(4)
 	viewH := scrollClip.Height()
 	maxScroll := totalContentH - viewH
 	if maxScroll < 0 {
@@ -3393,7 +3484,7 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 	w.caretLeftBuf, w.caretRightBuf = nil, nil
 	w.switchOnBuf, w.switchOffBuf, w.switchOffHoverBuf = nil, nil, nil
 	w.switchAnimBuf = nil
-	w.themeSlideBuf, w.themeIconBlendBuf = nil, nil
+	w.themeSlideBuf, w.navSlideBuf, w.themeIconBlendBuf = nil, nil, nil
 	for i := range w.labelArrowCache {
 		for _, b := range []*uintptr{
 			&w.labelArrowCache[i].upBmp,
@@ -3664,150 +3755,9 @@ func blendPARGBBuffers(dst, offBuf, onBuf []byte, t float64) {
 	}
 }
 
-// renderThemeSlidePixels renders the 3-segment theme pill hover highlight and the
-// smoothly gliding cyan selection capsule using 8x8 supersampled SDF coverage.
+// renderThemeSlidePixels delegates to renderSegmentedSlidePixels with zero inter-segment gap.
 func renderThemeSlidePixels(buf []byte, areaW, h, segW int32, hoverIdx int, hoverARGB, activeARGB uint32, pos, glide float64) {
-	if areaW <= 0 || h <= 0 || segW <= 0 || len(buf) < int(areaW)*int(h)*4 {
-		return
-	}
-	if pos < 0 {
-		pos = 0
-	} else if pos > 2 {
-		pos = 2
-	}
-	if glide < 0 {
-		glide = 0
-	} else if glide > 1 {
-		glide = 1
-	}
-
-	const sub = 8
-	const subF = float64(sub)
-	const invSamples = 1.0 / float64(sub*sub)
-
-	cy := float64(h) / 2.0
-	r := cy
-	baseLeft := pos*float64(segW) + r
-	baseRight := pos*float64(segW) + float64(segW) - r
-	stretch := glide * float64(segW) * 0.08
-	aLeft := math.Max(r, baseLeft-stretch)
-	aRight := math.Min(float64(areaW)-r, baseRight+stretch)
-
-	hasHover := hoverIdx >= 0 && hoverIdx <= 2
-	hLeft := float64(int32(hoverIdx)*segW) + r
-	hRight := float64(int32(hoverIdx+1)*segW) - r
-
-	ha := float64((hoverARGB>>24)&0xFF) / 255.0
-	hr := float64((hoverARGB>>16)&0xFF) * ha
-	hg := float64((hoverARGB>>8)&0xFF) * ha
-	hb := float64(hoverARGB&0xFF) * ha
-
-	aa := float64((activeARGB>>24)&0xFF) / 255.0
-	ar := float64((activeARGB>>16)&0xFF) * aa
-	ag := float64((activeARGB>>8)&0xFF) * aa
-	ab := float64(activeARGB&0xFF) * aa
-
-	aSolidA := clampToggleByte(math.Round(aa * 255.0))
-	aSolidR := clampToggleByte(math.Round(ar))
-	aSolidG := clampToggleByte(math.Round(ag))
-	aSolidB := clampToggleByte(math.Round(ab))
-
-	rSq := r * r
-	for py := int32(0); py < h; py++ {
-		rowOff := int(py) * int(areaW) * 4
-		yc := float64(py) + 0.5
-		for px := int32(0); px < areaW; px++ {
-			xc := float64(px) + 0.5
-			off := rowOff + int(px)*4
-
-			dA := capsuleSDF(xc, yc, aLeft, aRight, cy, r)
-			if dA <= -0.75 {
-				buf[off+0] = aSolidB
-				buf[off+1] = aSolidG
-				buf[off+2] = aSolidR
-				buf[off+3] = aSolidA
-				continue
-			}
-
-			dH := 10.0
-			if hasHover {
-				dH = capsuleSDF(xc, yc, hLeft, hRight, cy, r)
-			}
-			if dA >= 0.75 && dH >= 0.75 {
-				buf[off+0] = 0
-				buf[off+1] = 0
-				buf[off+2] = 0
-				buf[off+3] = 0
-				continue
-			}
-
-			var hoverHits, activeHits int
-			for sy := 0; sy < sub; sy++ {
-				y := float64(py) + (float64(sy)+0.5)/subF
-				dy := y - cy
-				dySq := dy * dy
-				for sx := 0; sx < sub; sx++ {
-					x := float64(px) + (float64(sx)+0.5)/subF
-					cxA := x
-					if cxA < aLeft {
-						cxA = aLeft
-					} else if cxA > aRight {
-						cxA = aRight
-					}
-					dxA := x - cxA
-					if dxA*dxA+dySq <= rSq {
-						activeHits++
-					}
-					if hasHover {
-						cxH := x
-						if cxH < hLeft {
-							cxH = hLeft
-						} else if cxH > hRight {
-							cxH = hRight
-						}
-						dxH := x - cxH
-						if dxH*dxH+dySq <= rSq {
-							hoverHits++
-						}
-					}
-				}
-			}
-			if hoverHits == 0 && activeHits == 0 {
-				buf[off+0] = 0
-				buf[off+1] = 0
-				buf[off+2] = 0
-				buf[off+3] = 0
-				continue
-			}
-
-			hCov := float64(hoverHits) * invSamples
-			aCov := float64(activeHits) * invSamples
-			invA := 1.0 - aCov*aa
-
-			outA := aCov*aa + hCov*ha*invA
-			outR := aCov*ar + hCov*hr*invA
-			outG := aCov*ag + hCov*hg*invA
-			outB := aCov*ab + hCov*hb*invA
-
-			aByte := clampToggleByte(math.Round(outA * 255.0))
-			rByte := clampToggleByte(math.Round(outR))
-			gByte := clampToggleByte(math.Round(outG))
-			bByte := clampToggleByte(math.Round(outB))
-			if rByte > aByte {
-				rByte = aByte
-			}
-			if gByte > aByte {
-				gByte = aByte
-			}
-			if bByte > aByte {
-				bByte = aByte
-			}
-			buf[off+0] = bByte
-			buf[off+1] = gByte
-			buf[off+2] = rByte
-			buf[off+3] = aByte
-		}
-	}
+	renderSegmentedSlidePixels(buf, areaW, h, segW, 0, 3, hoverIdx, hoverARGB, activeARGB, pos, glide)
 }
 
 func (w *SettingsWindow) releaseDrawResources() {

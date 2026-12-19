@@ -164,7 +164,7 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 		X: float32(innerX), Y: float32(curY), Width: float32(titleW), Height: float32(headerH),
 	})
 
-	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, histEnabled, w.hoveredAct == actHistoryToggle, false, 0, bCyan, bPillHover, bSwitchOff, bKnob)
+	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, histEnabled, w.hoveredAct == actHistoryToggle, w.histSwitchAnim.animating, w.histSwitchAnim.pos, bCyan, bPillHover, bSwitchOff, bKnob)
 	toggleTxtBrush := bText
 	if !histEnabled {
 		toggleTxtBrush = bMuted
@@ -193,17 +193,16 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 		}
 		modes[i].bounds = rect{Left: mx, Top: curY, Right: mx + mw, Bottom: curY + ctrlH}
 		w.appendControlInView(modes[i], &scrollClip)
-		brush := bPill
 		txtBrush := bText
+		var dy int32
 		if modes[i].selected {
-			brush = bCyan
+			dy = w.fillAnimatedRoundedRect(gfx, bCyan, pal.brandCyan, pal.brandCyan, pal.isLight, modes[i].action, "", dpi, modes[i].bounds.Left, modes[i].bounds.Top, modes[i].bounds.Width(), ctrlH, ctrlH/2)
 			txtBrush = bAccentTxt
-		} else if w.hoveredAct == modes[i].action {
-			brush = bPillHover
+		} else {
+			dy = w.fillAnimatedRoundedRect(gfx, bPill, pal.pillBG, pal.pillHoverBG, pal.isLight, modes[i].action, "", dpi, modes[i].bounds.Left, modes[i].bounds.Top, modes[i].bounds.Width(), ctrlH, ctrlH/2)
 		}
-		gpFillRoundedRect(gfx, brush, modes[i].bounds.Left, modes[i].bounds.Top, modes[i].bounds.Width(), ctrlH, ctrlH/2)
 		gpDrawString(gfx, w.fontSmall, fmtCenter, txtBrush, modes[i].label, gpRectF{
-			X: float32(modes[i].bounds.Left), Y: float32(modes[i].bounds.Top),
+			X: float32(modes[i].bounds.Left), Y: float32(modes[i].bounds.Top + dy),
 			Width: float32(modes[i].bounds.Width()), Height: float32(ctrlH),
 		})
 		mx += mw + modeGap
@@ -215,18 +214,17 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 		bounds: rect{Left: clearX, Top: curY, Right: clearX + clearW, Bottom: curY + ctrlH},
 		label:  "Clear",
 	}
-	clearBg := bPill
 	clearTxt := bMuted
+	var clearDy int32
 	if hasAnyData {
 		w.appendControlInView(clearCtrl, &scrollClip)
 		clearTxt = bText
-		if w.hoveredAct == actHistClear {
-			clearBg = bPillHover
-		}
+		clearDy = w.fillAnimatedRoundedRect(gfx, bPill, pal.pillBG, pal.pillHoverBG, pal.isLight, actHistClear, "", dpi, clearX, curY, clearW, ctrlH, ctrlH/2)
+	} else {
+		gpFillRoundedRect(gfx, bPill, clearX, curY, clearW, ctrlH, ctrlH/2)
 	}
-	gpFillRoundedRect(gfx, clearBg, clearX, curY, clearW, ctrlH, ctrlH/2)
 	gpDrawString(gfx, w.fontSmall, fmtCenter, clearTxt, "Clear", gpRectF{
-		X: float32(clearX), Y: float32(curY), Width: float32(clearW), Height: float32(ctrlH),
+		X: float32(clearX), Y: float32(curY + clearDy), Width: float32(clearW), Height: float32(ctrlH),
 	})
 
 	// 3. Optional Paused Banner when tracking is disabled over saved records
@@ -316,13 +314,9 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 			label:  moreLabel,
 		}
 		w.appendControlInView(moreCtrl, &scrollClip)
-		moreBg := bPill
-		if w.hoveredAct == actHistShowMore {
-			moreBg = bPillHover
-		}
-		gpFillRoundedRect(gfx, moreBg, btnX, curY, btnW, moreBtnH, moreBtnH/2)
+		moreDy := w.fillAnimatedRoundedRect(gfx, bPill, pal.pillBG, pal.pillHoverBG, pal.isLight, actHistShowMore, "", dpi, btnX, curY, btnW, moreBtnH, moreBtnH/2)
 		gpDrawString(gfx, w.fontSmall, fmtCenter, bText, moreLabel, gpRectF{
-			X: float32(btnX), Y: float32(curY), Width: float32(btnW), Height: float32(moreBtnH),
+			X: float32(btnX), Y: float32(curY + moreDy), Width: float32(btnW), Height: float32(moreBtnH),
 		})
 	}
 
