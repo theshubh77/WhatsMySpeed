@@ -52,7 +52,7 @@
 - **Easy customization:** Choose what to show (`Both`, `Download`, `Upload`, `Hide`), label style (arrows, `U / D`, `Up / Down`), layout, font, size, opacity, spacing, and colors with a live preview.
 - **Flexible placement:** Place the meter near the tray or on the left side, drag it along the taskbar, or lock it in place.
 - **Built for Windows 10 & 11:** Matches Light, Dark, and High Contrast themes, works on top, bottom, left, or right taskbars, and hides during fullscreen apps.
-- **Lightweight and private:** Free, open-source, no ads, and no tracking. Everything stays on your PC.
+- **Lightweight and private:** Uses around 7 MB of RAM in the background (Task Manager), with no ads, no tracking, and everything saved only on your PC.
 
 ## ⚙️ Settings
 
