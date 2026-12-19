@@ -72,7 +72,7 @@ All preferences are saved locally in `%APPDATA%\WhatsMySpeed\config.json` (or in
 }
 ```
 
-See [PRIVACY.md](PRIVACY.md) for privacy details.
+See [PRIVACY.md](PRIVACY.md) for privacy details and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## 🛠️ Build from Source
 
