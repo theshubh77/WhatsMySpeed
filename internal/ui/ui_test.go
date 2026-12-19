@@ -1318,8 +1318,8 @@ func TestCustomPopupMenuLayoutAndRendering(t *testing.T) {
 
 	// Verify submenu flips left cleanly near the right edge of the monitor.
 	parentRect := rect{Left: mx, Top: my, Right: mx + ml.width, Bottom: my + ml.height}
-	itemLocal := rect{Left: 0, Top: ml.itemTops[8], Right: ml.width, Bottom: ml.itemBottoms[8]}
-	subLayout := measurePopupMenu(items[8].children, 120, fontName)
+	itemLocal := rect{Left: 0, Top: ml.itemTops[9], Right: ml.width, Bottom: ml.itemBottoms[9]}
+	subLayout := measurePopupMenu(items[9].children, 120, fontName)
 	sx, sy := computeSubmenuPos(parentRect, itemLocal, subLayout.width, subLayout.height, mon, ml.padY, 120)
 	if sx >= parentRect.Left || sx < mon.Left || sy < mon.Top || sy+subLayout.height > mon.Bottom {
 		t.Fatalf("expected submenu to flip left inside monitor, got (%d,%d) parent=%+v mon=%+v", sx, sy, parentRect, mon)
@@ -1334,7 +1334,7 @@ func TestCustomPopupMenuLayoutAndRendering(t *testing.T) {
 		lvl := &popupMenuLevel{
 			items:       items,
 			layout:      ml,
-			hoveredIdx:  8,
+			hoveredIdx:  9,
 			hasDWMRound: true,
 		}
 		buf := make([]byte, int(ml.width)*int(ml.height)*4)
@@ -3709,5 +3709,62 @@ func TestConsistentTabToggleAndButtonAnimations(t *testing.T) {
 		}
 		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, false)
 		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	}
+}
+
+func TestContextMenuV2OptionsAndResetDefaults(t *testing.T) {
+	cfg := config.Default()
+	cfg.LabelStyle = config.LabelArrows
+	cfg.ArrowStyle = config.ArrowTriangle
+	cfg.HistoryEnabled = false
+	cfg.WidgetPosition = config.PositionLeft
+	cfg.LockPosition = true
+	cfg.PositionOffsetX = 48
+
+	items := buildContextMenuItems(cfg, true)
+
+	var findByID func(list []menuItemSpec, id uint32) (menuItemSpec, bool)
+	findByID = func(list []menuItemSpec, id uint32) (menuItemSpec, bool) {
+		for _, it := range list {
+			if it.id == id {
+				return it, true
+			}
+			if sub, ok := findByID(it.children, id); ok {
+				return sub, true
+			}
+		}
+		return menuItemSpec{}, false
+	}
+
+	for _, id := range []uint32{
+		cmdOpenWindow, cmdRunSpeedTest, cmdCustomizeWidget,
+		cmdArrowClassic, cmdArrowCaret, cmdArrowTriangle, cmdArrowFatFill,
+		cmdLabelUD, cmdLabelWords,
+		cmdToggleHistory, cmdAutoStart, cmdOpenAbout, cmdExit,
+	} {
+		if _, ok := findByID(items, id); !ok {
+			t.Fatalf("expected context menu item id %d to exist", id)
+		}
+	}
+
+	if tri, _ := findByID(items, cmdArrowTriangle); !tri.checked {
+		t.Fatal("expected Solid Triangles arrow style to be checked")
+	}
+	if cls, _ := findByID(items, cmdArrowClassic); cls.checked {
+		t.Fatal("expected Line Arrows to be unchecked when ArrowTriangle is active")
+	}
+	if hist, _ := findByID(items, cmdToggleHistory); hist.checked {
+		t.Fatal("expected Record History to be unchecked when HistoryEnabled=false")
+	}
+	if run, _ := findByID(items, cmdRunSpeedTest); run.text != "Run Speed Test" {
+		t.Fatalf("expected 'Run Speed Test' without ellipsis, got %q", run.text)
+	}
+
+	reset := resetPositionDefaults(cfg)
+	def := config.Default()
+	if reset.WidgetPosition != def.WidgetPosition || reset.LockPosition != def.LockPosition || reset.PositionOffsetX != def.PositionOffsetX {
+		t.Fatalf("resetPositionDefaults mismatch: got pos=%q lock=%v off=%d, want pos=%q lock=%v off=%d",
+			reset.WidgetPosition, reset.LockPosition, reset.PositionOffsetX,
+			def.WidgetPosition, def.LockPosition, def.PositionOffsetX)
 	}
 }

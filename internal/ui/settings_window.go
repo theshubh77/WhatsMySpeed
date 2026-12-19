@@ -443,7 +443,16 @@ func (w *SettingsWindow) isWindowLightTheme() bool {
 
 // Show displays and focuses the WhatsMySpeed window.
 func (w *SettingsWindow) Show(startSpeedTest bool) {
-	w.showWithTab(startSpeedTest, w.activeTab)
+	if startSpeedTest {
+		w.showWithTab(true, tabGeneral)
+		return
+	}
+	w.showWithTab(false, w.activeTab)
+}
+
+// ShowHome opens and focuses the WhatsMySpeed window directly on the Home tab.
+func (w *SettingsWindow) ShowHome() {
+	w.showWithTab(false, tabGeneral)
 }
 
 // ShowCustomize opens and focuses the WhatsMySpeed window directly on the Customize tab.
@@ -454,6 +463,11 @@ func (w *SettingsWindow) ShowCustomize() {
 // ShowPosition opens and focuses the WhatsMySpeed window directly on the Position tab.
 func (w *SettingsWindow) ShowPosition() {
 	w.showWithTab(false, tabPosition)
+}
+
+// ShowAbout opens and focuses the WhatsMySpeed window directly on the About tab.
+func (w *SettingsWindow) ShowAbout() {
+	w.showWithTab(false, tabAbout)
 }
 
 func (w *SettingsWindow) showWithTab(startSpeedTest bool, tab settingsTab) {
@@ -3390,11 +3404,7 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		if w.app == nil {
 			return
 		}
-		cfg := w.app.cfg
-		def := config.Default()
-		cfg.WidgetPosition = def.WidgetPosition
-		cfg.LockPosition = def.LockPosition
-		cfg.PositionOffsetX = def.PositionOffsetX
+		cfg := resetPositionDefaults(w.app.cfg)
 		w.app.lastCustomOffset = 0
 		w.app.hasLastCustomOffset = false
 		w.app.ApplyConfig(cfg)

@@ -17,21 +17,26 @@ const (
 	cmdHideSpeed       uint32 = 1004
 	cmdUnitBytes       uint32 = 1005
 	cmdUnitBits        uint32 = 1006
-	cmdLabelArrows     uint32 = 1007
+	cmdArrowClassic    uint32 = 1007
 	cmdLabelUD         uint32 = 1008
 	cmdLabelWords      uint32 = 1009
+	cmdArrowCaret      uint32 = 1027
+	cmdArrowTriangle   uint32 = 1028
+	cmdArrowFatFill    uint32 = 1029
 	cmdLayoutStackU    uint32 = 1010
 	cmdLayoutStackD    uint32 = 1011
 	cmdLayoutInline    uint32 = 1012
 	cmdLayoutComp      uint32 = 1013
 	cmdRunSpeedTest    uint32 = 1014
 	cmdAutoStart       uint32 = 1015
+	cmdToggleHistory   uint32 = 1030
 	cmdThemeSystem     uint32 = 1016
 	cmdThemeDark       uint32 = 1017
 	cmdThemeLight      uint32 = 1018
 	cmdExit            uint32 = 1019
 	cmdCustomizeWidget uint32 = 1020
 	cmdOpenPosition    uint32 = 1026
+	cmdOpenAbout       uint32 = 1031
 	cmdPosTray         uint32 = 1021
 	cmdPosLeft         uint32 = 1022
 	cmdPosResetOffset  uint32 = 1023
@@ -154,11 +159,19 @@ func (t *TrayManager) Remove() {
 	}
 }
 
+func resetPositionDefaults(cfg config.Config) config.Config {
+	def := config.Default()
+	cfg.WidgetPosition = def.WidgetPosition
+	cfg.LockPosition = def.LockPosition
+	cfg.PositionOffsetX = def.PositionOffsetX
+	return cfg
+}
+
 func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 	return []menuItemSpec{
 		{id: cmdOpenWindow, text: "Open WhatsMySpeed", isDefault: true},
-		{id: cmdRunSpeedTest, text: "Run Speed Test..."},
-		{id: cmdCustomizeWidget, text: "Customize Widget..."},
+		{id: cmdRunSpeedTest, text: "Run Speed Test"},
+		{id: cmdCustomizeWidget, text: "Customize..."},
 		{isSep: true},
 		{id: cmdShowBoth, text: "Show Both", isRadio: true, checked: cfg.DisplayMode == config.ModeBoth},
 		{id: cmdDownloadOnly, text: "Download Only", isRadio: true, checked: cfg.DisplayMode == config.ModeDownload},
@@ -168,16 +181,20 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 		{
 			text: "Label Style",
 			children: []menuItemSpec{
-				{id: cmdLabelArrows, text: "Arrows (↑ ↓)", isRadio: true, checked: cfg.LabelStyle == config.LabelArrows},
-				{id: cmdLabelUD, text: "U / D", isRadio: true, checked: cfg.LabelStyle == config.LabelUD},
-				{id: cmdLabelWords, text: "Up / Down", isRadio: true, checked: cfg.LabelStyle == config.LabelWords},
+				{id: cmdArrowClassic, text: "Line Arrows", isRadio: true, checked: cfg.LabelStyle == config.LabelArrows && cfg.ArrowStyle == config.ArrowClassic},
+				{id: cmdArrowCaret, text: "Angle Chevrons", isRadio: true, checked: cfg.LabelStyle == config.LabelArrows && cfg.ArrowStyle == config.ArrowCaret},
+				{id: cmdArrowTriangle, text: "Solid Triangles", isRadio: true, checked: cfg.LabelStyle == config.LabelArrows && cfg.ArrowStyle == config.ArrowTriangle},
+				{id: cmdArrowFatFill, text: "Bold Arrows", isRadio: true, checked: cfg.LabelStyle == config.LabelArrows && cfg.ArrowStyle == config.ArrowFatFill},
+				{isSep: true},
+				{id: cmdLabelUD, text: "U / D (Short Letters)", isRadio: true, checked: cfg.LabelStyle == config.LabelUD},
+				{id: cmdLabelWords, text: "Up / Down (Full Words)", isRadio: true, checked: cfg.LabelStyle == config.LabelWords},
 			},
 		},
 		{
 			text: "Layout",
 			children: []menuItemSpec{
-				{id: cmdLayoutStackU, text: "Stacked (Up / Down)", isRadio: true, checked: cfg.Layout == config.LayoutStackedUp},
-				{id: cmdLayoutStackD, text: "Stacked (Down / Up)", isRadio: true, checked: cfg.Layout == config.LayoutStackedDown},
+				{id: cmdLayoutStackU, text: "Upload on Top", isRadio: true, checked: cfg.Layout == config.LayoutStackedUp},
+				{id: cmdLayoutStackD, text: "Download on Top", isRadio: true, checked: cfg.Layout == config.LayoutStackedDown},
 				{id: cmdLayoutInline, text: "Inline (Side by Side)", isRadio: true, checked: cfg.Layout == config.LayoutInline},
 				{id: cmdLayoutComp, text: "Compact", isRadio: true, checked: cfg.Layout == config.LayoutCompact},
 			},
@@ -185,11 +202,11 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 		{
 			text: "Position",
 			children: []menuItemSpec{
-				{id: cmdPosTray, text: "Near System Tray", isRadio: true, checked: cfg.WidgetPosition == config.PositionNearTray},
-				{id: cmdPosLeft, text: "Left Side of Taskbar", isRadio: true, checked: cfg.WidgetPosition == config.PositionLeft},
-				{id: cmdPosCustom, text: "Custom (Dragged)", isRadio: true, checked: cfg.WidgetPosition == config.PositionCustom},
+				{id: cmdPosTray, text: "Near Tray", isRadio: true, checked: cfg.WidgetPosition == config.PositionNearTray},
+				{id: cmdPosLeft, text: "Left Side", isRadio: true, checked: cfg.WidgetPosition == config.PositionLeft},
+				{id: cmdPosCustom, text: "Custom", isRadio: true, checked: cfg.WidgetPosition == config.PositionCustom},
 				{isSep: true},
-				{id: cmdLockPosition, text: "Lock Position (Disable Drag)", checked: cfg.LockPosition},
+				{id: cmdLockPosition, text: "Lock Drag", checked: cfg.LockPosition},
 				{id: cmdPosResetOffset, text: "Reset Position"},
 				{isSep: true},
 				{id: cmdOpenPosition, text: "Position Settings..."},
@@ -211,8 +228,10 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 			},
 		},
 		{isSep: true},
+		{id: cmdToggleHistory, text: "Record History", checked: cfg.HistoryEnabled},
 		{id: cmdAutoStart, text: "Start with Windows", checked: autoStart},
 		{isSep: true},
+		{id: cmdOpenAbout, text: "About..."},
 		{id: cmdExit, text: "Exit"},
 	}
 }

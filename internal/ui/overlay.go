@@ -2091,7 +2091,9 @@ func (a *App) openContextMenu() {
 	next := a.cfg
 	switch cmd {
 	case cmdOpenWindow:
-		a.OpenSettingsWindow(false)
+		if a.settings != nil {
+			a.settings.ShowHome()
+		}
 		return
 	case cmdRunSpeedTest:
 		a.OpenSettingsWindow(true)
@@ -2104,6 +2106,11 @@ func (a *App) openContextMenu() {
 	case cmdOpenPosition:
 		if a.settings != nil {
 			a.settings.ShowPosition()
+		}
+		return
+	case cmdOpenAbout:
+		if a.settings != nil {
+			a.settings.ShowAbout()
 		}
 		return
 	case cmdPosTray:
@@ -2130,13 +2137,10 @@ func (a *App) openContextMenu() {
 	case cmdLockPosition:
 		next.LockPosition = !next.LockPosition
 	case cmdPosResetOffset:
-		if !confirmActionNative(a.hostHWND, "Reset Position?", "Widget placement, offset, and saved custom position will return to defaults.") {
+		if !confirmActionNative(a.hostHWND, "Reset Position Settings?", "Widget placement, offset, saved custom position, and drag lock will return to defaults.") {
 			return
 		}
-		if next.WidgetPosition == config.PositionCustom {
-			next.WidgetPosition = config.PositionNearTray
-		}
-		next.PositionOffsetX = 0
+		next = resetPositionDefaults(next)
 		a.hasLastCustomOffset = false
 		a.lastCustomOffset = 0
 	case cmdShowBoth:
@@ -2151,8 +2155,18 @@ func (a *App) openContextMenu() {
 		next.SpeedUnit = config.UnitBytes
 	case cmdUnitBits:
 		next.SpeedUnit = config.UnitBits
-	case cmdLabelArrows:
+	case cmdArrowClassic:
 		next.LabelStyle = config.LabelArrows
+		next.ArrowStyle = config.ArrowClassic
+	case cmdArrowCaret:
+		next.LabelStyle = config.LabelArrows
+		next.ArrowStyle = config.ArrowCaret
+	case cmdArrowTriangle:
+		next.LabelStyle = config.LabelArrows
+		next.ArrowStyle = config.ArrowTriangle
+	case cmdArrowFatFill:
+		next.LabelStyle = config.LabelArrows
+		next.ArrowStyle = config.ArrowFatFill
 	case cmdLabelUD:
 		next.LabelStyle = config.LabelUD
 	case cmdLabelWords:
@@ -2171,6 +2185,11 @@ func (a *App) openContextMenu() {
 		next.Theme = config.ThemeDark
 	case cmdThemeLight:
 		next.Theme = config.ThemeLight
+	case cmdToggleHistory:
+		if next.HistoryEnabled && a.history != nil {
+			_ = a.history.Flush()
+		}
+		next.HistoryEnabled = !next.HistoryEnabled
 	case cmdAutoStart:
 		next.StartWithWindows = !a.cfg.StartWithWindows
 	case cmdExit:
