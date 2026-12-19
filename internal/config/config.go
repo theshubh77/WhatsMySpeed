@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	AppName   = "WhatsMySpeed"
-	AppAuthor = "Shubham Bhamare"
+	AppName    = "WhatsMySpeed"
+	AppVersion = "2.0.0"
+	AppAuthor  = "Shubham Bhamare"
 )
 
 // DisplayMode controls how speeds are shown on the Windows taskbar.

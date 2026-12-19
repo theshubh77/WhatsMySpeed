@@ -38,6 +38,8 @@ func controlTooltipText(act controlAction, dataStr string, cfg config.Config, ru
 		return "Change taskbar widget style, layout, font, and colors"
 	case actTabPosition:
 		return "Adjust taskbar placement, offset, and drag lock"
+	case actTabAbout:
+		return "About WhatsMySpeed, support, rating, and updates"
 
 	// Home tab
 	case actSpeedTestToggle:
@@ -159,6 +161,16 @@ func controlTooltipText(act controlAction, dataStr string, cfg config.Config, ru
 		return "Reset horizontal offset to 0 px"
 	case actLockPosition:
 		return "Prevent accidental dragging on the taskbar"
+
+	// About tab
+	case actAboutCoffee:
+		return "Support on Buy Me a Coffee (buymeacoffee.com/theshubh77)"
+	case actAboutRate:
+		return "Rate WhatsMySpeed on the Microsoft Store"
+	case actAboutCheckUpdate:
+		return "Check GitHub for a newer release"
+	case actAboutPrivacy:
+		return "Read the local-only privacy policy"
 
 	// Shared footer
 	case actAutoStart:

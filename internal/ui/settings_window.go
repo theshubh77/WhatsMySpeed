@@ -18,7 +18,14 @@ import (
 const (
 	settingsClassName = "WhatsMySpeedDashboardWindow"
 	sponsorURL        = "https://github.com/sponsors/theshubh77"
+	buyMeACoffeeURL   = "https://buymeacoffee.com/theshubh77"
 	repoURL           = "https://github.com/theshubh77/WhatsMySpeed"
+	storeURL          = "https://apps.microsoft.com/store/detail/9NJJNDC6VC3Q?cid=DevShareMCLPCS"
+	storeReviewURL    = "ms-windows-store://review/?ProductId=9NJJNDC6VC3Q"
+	storeUpdatesURL   = "ms-windows-store://downloadsandupdates"
+	releasesURL       = repoURL + "/releases/latest"
+	latestReleaseAPI  = "https://api.github.com/repos/theshubh77/WhatsMySpeed/releases/latest"
+	privacyURL        = repoURL + "/blob/main/PRIVACY.md"
 	linkedinURL       = "https://www.linkedin.com/in/theshubh77"
 
 	baseWindowW        = 636
@@ -34,6 +41,7 @@ const (
 	tabGeneral settingsTab = iota
 	tabCustomize
 	tabPosition
+	tabAbout
 )
 
 type labelArrowBitmapPair struct {
@@ -56,6 +64,7 @@ const (
 	actTabGeneral
 	actTabCustomize
 	actTabPosition
+	actTabAbout
 	actPreviewDarkBg
 	actPreviewLightBg
 	actPageScrollbar
@@ -142,6 +151,10 @@ const (
 	actGitHub
 	actSponsor
 	actLinkedIn
+	actAboutCoffee
+	actAboutRate
+	actAboutCheckUpdate
+	actAboutPrivacy
 )
 
 type uiControl struct {
@@ -269,8 +282,8 @@ type SettingsWindow struct {
 	historyExpanded bool
 	pendingConfirm  confirmKind
 
-	pageScroll         [3]int32
-	pageMaxScroll      [3]int32
+	pageScroll         [4]int32
+	pageMaxScroll      [4]int32
 	pageScrollTrack    rect
 	pageScrollDragging bool
 
@@ -294,6 +307,8 @@ type SettingsWindow struct {
 	fontPillMetric    uintptr
 	logoBmp           uintptr
 	logoBuf           []byte
+	aboutLogoBmp      uintptr
+	aboutLogoBuf      []byte
 	sunBmp            uintptr
 	sunBuf            []byte
 	sunSelBmp         uintptr
@@ -343,6 +358,11 @@ type SettingsWindow struct {
 	stCancel        context.CancelFunc
 	stProgress      speedtest.Progress
 	stGaugeScaleMax float64
+
+	updMu         sync.Mutex
+	updState      updateCheckState
+	updLatestTag  string
+	updReleaseURL string
 	animTimerOn     bool
 	animLastTick    time.Time
 	animGaugeFrac   float64
@@ -1031,6 +1051,10 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.invalidate()
 		return 0
 
+	case wmUpdateCheckDone:
+		w.invalidate()
+		return 0
+
 	case wmTimer:
 		switch wParam {
 		case timerAnimID:
@@ -1330,6 +1354,15 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 			w.invalidate()
 		}
 		return
+	case actTabAbout:
+		w.fontPickerOpen = false
+		w.labelPickerOpen = false
+		w.pendingConfirm = confirmNone
+		if w.activeTab != tabAbout {
+			w.activeTab = tabAbout
+			w.invalidate()
+		}
+		return
 	case actPreviewDarkBg:
 		w.previewBgOverride = 1
 		w.invalidate()
@@ -1604,6 +1637,18 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		return
 	case actLinkedIn:
 		openExternalURL(w.hwnd, linkedinURL)
+		return
+	case actAboutCoffee:
+		openExternalURL(w.hwnd, buyMeACoffeeURL)
+		return
+	case actAboutRate:
+		openExternalURLWithFallback(w.hwnd, storeReviewURL, storeURL)
+		return
+	case actAboutCheckUpdate:
+		w.startUpdateCheck()
+		return
+	case actAboutPrivacy:
+		openExternalURL(w.hwnd, privacyURL)
 		return
 	default:
 		return
@@ -2043,6 +2088,15 @@ func (w *SettingsWindow) ensureDrawResources(dpi uint32, isLight bool) {
 		}
 		if w.logoBmp == 0 {
 			w.logoBmp, w.logoBuf, _ = RasterizeSVGToBitmap(assets.IconGaugeBold, logoPx, logoPx, pal.brandCyan)
+		}
+
+		aboutLogoPx := scaleDPIInt(68, dpi)
+		w.aboutLogoBmp, w.aboutLogoBuf, _ = DecodePNGToBitmap(assets.AppLogoMarkPNG, aboutLogoPx, aboutLogoPx)
+		if w.aboutLogoBmp == 0 {
+			w.aboutLogoBmp, w.aboutLogoBuf, _ = DecodePNGToBitmap(assets.AppLogoPNG, aboutLogoPx, aboutLogoPx)
+		}
+		if w.aboutLogoBmp == 0 {
+			w.aboutLogoBmp, w.aboutLogoBuf, _ = RasterizeSVGToBitmap(assets.IconGaugeBold, aboutLogoPx, aboutLogoPx, pal.brandCyan)
 		}
 
 		thPx := scaleDPIInt(20, dpi)
@@ -2718,21 +2772,22 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 
 	cfg := w.app.cfg
 
-	// 2. Minimal Top Navigation Capsule ([General | Customize | Position] + contextual Reset)
+	// 2. Minimal Top Navigation Capsule ([Home | Customize | Position | About] + contextual Reset)
 	navY := s(66)
 	navH := s(38)
 	navCapPad := s(3)
-	navTabW := s(106)
+	navTabW := s(102)
 	navTabGap := s(4)
-	navCapW := navTabW*3 + navTabGap*2 + navCapPad*2
-	gpFillRoundedRect(gfx, bBadge, marginX, navY, navCapW, navH, navH/2)
-
-	navTabH := navH - navCapPad*2
 	navTabs := []uiControl{
 		{action: actTabGeneral, label: "Home", selected: w.activeTab == tabGeneral},
 		{action: actTabCustomize, label: "Customize", selected: w.activeTab == tabCustomize},
 		{action: actTabPosition, label: "Position", selected: w.activeTab == tabPosition},
+		{action: actTabAbout, label: "About", selected: w.activeTab == tabAbout},
 	}
+	navCapW := navTabW*int32(len(navTabs)) + navTabGap*int32(len(navTabs)-1) + navCapPad*2
+	gpFillRoundedRect(gfx, bBadge, marginX, navY, navCapW, navH, navH/2)
+
+	navTabH := navH - navCapPad*2
 	for i := range navTabs {
 		tx := marginX + navCapPad + int32(i)*(navTabW+navTabGap)
 		navTabs[i].bounds = rect{Left: tx, Top: navY + navCapPad, Right: tx + navTabW, Bottom: navY + navCapPad + navTabH}
@@ -2802,6 +2857,12 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		bottomCardEnd = w.drawPositionScrollableContent(
 			gfx, pal, dpi, marginX, cardW, contentStartY, scrollClip, cfg,
 			bBorder, bCard, bPill, bPillHover, bCyan, bSwitchOff, bKnob, bText, bMuted, bAccentTxt,
+			fmtNear, fmtCenter, fmtTypo,
+		)
+	case tabAbout:
+		bottomCardEnd = w.drawAboutScrollableContent(
+			gfx, pal, isLight, dpi, marginX, cardW, contentStartY, scrollClip,
+			bBorder, bFaintBorder, bCard, bBadge, bPill, bPillHover, bCyan, bText, bMuted, bAccentTxt,
 			fmtNear, fmtCenter, fmtTypo,
 		)
 	default:
@@ -3014,32 +3075,45 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	pillFootH := s(36)
 	pillFootY := footY + (footTopH-pillFootH)/2
 
-	spW := s(128)
-	spX := marginX + cardW - s(16) - spW
-	spCtrl := uiControl{
-		action:   actSponsor,
-		bounds:   rect{Left: spX, Top: pillFootY, Right: spX + spW, Bottom: pillFootY + pillFootH},
-		label:    "Sponsor",
-		iconBmp:  w.heartBmp,
-		iconSize: s(18),
-	}
-	w.appendControlInView(spCtrl, &scrollClip)
-	drawPill(spCtrl)
-
-	ghW := s(116)
-	ghX := spX - s(8) - ghW
-	ghCtrl := uiControl{
-		action:   actGitHub,
-		bounds:   rect{Left: ghX, Top: pillFootY, Right: ghX + ghW, Bottom: pillFootY + pillFootH},
-		label:    "GitHub",
-		iconBmp:  w.githubBmp,
-		iconSize: s(18),
-	}
-	w.appendControlInView(ghCtrl, &scrollClip)
-	drawPill(ghCtrl)
-
 	autoLabelX := swX + swW + s(12)
-	autoLabelW := ghX - s(10) - autoLabelX
+	var autoLabelW int32
+	if w.activeTab == tabAbout {
+		privW := s(134)
+		privX := marginX + cardW - s(16) - privW
+		privCtrl := uiControl{
+			action: actAboutPrivacy,
+			bounds: rect{Left: privX, Top: pillFootY, Right: privX + privW, Bottom: pillFootY + pillFootH},
+			label:  "Privacy Policy",
+		}
+		w.appendControlInView(privCtrl, &scrollClip)
+		drawPill(privCtrl)
+		autoLabelW = privX - s(10) - autoLabelX
+	} else {
+		spW := s(128)
+		spX := marginX + cardW - s(16) - spW
+		spCtrl := uiControl{
+			action:   actSponsor,
+			bounds:   rect{Left: spX, Top: pillFootY, Right: spX + spW, Bottom: pillFootY + pillFootH},
+			label:    "Sponsor",
+			iconBmp:  w.heartBmp,
+			iconSize: s(18),
+		}
+		w.appendControlInView(spCtrl, &scrollClip)
+		drawPill(spCtrl)
+
+		ghW := s(116)
+		ghX := spX - s(8) - ghW
+		ghCtrl := uiControl{
+			action:   actGitHub,
+			bounds:   rect{Left: ghX, Top: pillFootY, Right: ghX + ghW, Bottom: pillFootY + pillFootH},
+			label:    "GitHub",
+			iconBmp:  w.githubBmp,
+			iconSize: s(18),
+		}
+		w.appendControlInView(ghCtrl, &scrollClip)
+		drawPill(ghCtrl)
+		autoLabelW = ghX - s(10) - autoLabelX
+	}
 	if autoLabelW < s(120) {
 		autoLabelW = s(120)
 	}
@@ -3271,7 +3345,7 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 		}
 	}
 	for _, b := range []*uintptr{
-		&w.logoBmp, &w.sunBmp, &w.sunSelBmp,
+		&w.logoBmp, &w.aboutLogoBmp, &w.sunBmp, &w.sunSelBmp,
 		&w.moonBmp, &w.moonSelBmp, &w.monBmp, &w.monSelBmp,
 		&w.githubBmp, &w.heartBmp, &w.madeHeartBmp,
 		&w.dlSmallBmp, &w.ulSmallBmp, &w.dlMetricBmp, &w.ulMetricBmp,
@@ -3283,7 +3357,7 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 			*b = 0
 		}
 	}
-	w.logoBuf = nil
+	w.logoBuf, w.aboutLogoBuf = nil, nil
 	w.sunBuf, w.sunSelBuf = nil, nil
 	w.moonBuf, w.moonSelBuf = nil, nil
 	w.monBuf, w.monSelBuf = nil, nil

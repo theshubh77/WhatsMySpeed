@@ -3464,3 +3464,120 @@ func TestWindows10TaskbarAndDarkModeFallbacks(t *testing.T) {
 		t.Fatalf("expected vertically centered y=1043 on 40px Windows 10 taskbar, got %d", y)
 	}
 }
+
+func TestAboutTabNavigationAndRendering(t *testing.T) {
+	if config.AppVersion != "2.0.0" {
+		t.Fatalf("expected config.AppVersion=2.0.0, got %q", config.AppVersion)
+	}
+	if int(tabAbout) >= len((&SettingsWindow{}).pageScroll) {
+		t.Fatalf("tabAbout (%d) exceeds pageScroll capacity", tabAbout)
+	}
+
+	tok, err := StartupGDIPlus()
+	if err != nil {
+		t.Skipf("GDI+ unavailable: %v", err)
+	}
+	defer ShutdownGDIPlus(tok)
+
+	app := NewApp(config.Default(), "", network.NewMonitor(), false)
+	sw := NewSettingsWindow(app)
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	defer sw.releaseDrawResources()
+
+	render := func(isLight bool) {
+		sw.ensureDrawResources(96, isLight)
+		if sw.gpBitmap == 0 {
+			t.Fatal("expected initialized settings bitmap")
+		}
+		var gfx uintptr
+		if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx))); st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+		}
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	}
+
+	// Verify About tab sits right after Position and clears Reset button on Customize.
+	sw.handleAction(actTabCustomize)
+	render(false)
+	var posBounds, aboutBounds, resetBounds rect
+	for _, c := range sw.controls {
+		switch c.action {
+		case actTabPosition:
+			posBounds = c.bounds
+		case actTabAbout:
+			aboutBounds = c.bounds
+		case actResetCustom:
+			resetBounds = c.bounds
+		}
+	}
+	if aboutBounds.Empty() || aboutBounds.Left <= posBounds.Right {
+		t.Fatalf("expected About tab immediately right of Position tab (pos=%+v about=%+v)", posBounds, aboutBounds)
+	}
+	if aboutBounds.Right+8 >= resetBounds.Left {
+		t.Fatalf("About tab too close to or overlapping Reset button (about=%+v reset=%+v)", aboutBounds, resetBounds)
+	}
+
+	// Switch to About tab and render Dark + Light themes.
+	sw.handleAction(actTabAbout)
+	if sw.activeTab != tabAbout {
+		t.Fatalf("expected activeTab=tabAbout, got %d", sw.activeTab)
+	}
+
+	outDir := os.Getenv("WMS_PREVIEW_DIR")
+	render(false)
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "about_dark.png"))
+	}
+	found := map[controlAction]bool{}
+	for _, c := range sw.controls {
+		found[c.action] = true
+	}
+	required := []controlAction{
+		actTabAbout,
+		actSponsor,
+		actAboutCoffee,
+		actGitHub,
+		actAboutRate,
+		actAboutCheckUpdate,
+		actAboutPrivacy,
+		actLinkedIn,
+	}
+	for _, act := range required {
+		if !found[act] {
+			t.Fatalf("expected control action %d to be present on About page", act)
+		}
+		if tip := controlTooltipText(act, "", app.cfg, false, false); tip == "" {
+			t.Fatalf("expected non-empty tooltip for About action %d", act)
+		}
+	}
+
+	render(true)
+	if outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "about_light.png"))
+	}
+}
+
+func TestCompareSemverAndUpdateBadgeState(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+		ok   bool
+	}{
+		{"2.0.0", "v2.0.0", 0, true},
+		{"2.0.0", "v2.0.1", -1, true},
+		{"2.0.0", "v2.1.0", -1, true},
+		{"2.0.0", "v3.0.0", -1, true},
+		{"2.0.0", "v1.9.9", 1, true},
+		{"2.0.0", "v2.0.0.0", 0, true},
+		{"2.0.0", "invalid", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := compareSemver(tc.a, tc.b)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("compareSemver(%q, %q) = (%d, %v), want (%d, %v)", tc.a, tc.b, got, ok, tc.want, tc.ok)
+		}
+	}
+}

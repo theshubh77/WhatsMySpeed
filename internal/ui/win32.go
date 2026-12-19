@@ -133,6 +133,7 @@ const (
 	wmSpeedTestUpdate = wmApp + 2
 	wmSyncOverlay     = wmApp + 3
 	wmShowDashboard   = wmApp + 4
+	wmUpdateCheckDone = wmApp + 5
 
 	swHide         = 0
 	swShowNormal   = 1
