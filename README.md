@@ -117,7 +117,7 @@ Build an MSIX package:
 Override Store identity flags when packaging a release:
 
 ```powershell
-.\build-msix.ps1 -IdentityName "YourPublisher.WhatsMySpeed" -Publisher "CN=YOUR_PUBLISHER_ID" -PublisherDisplayName "Your Publisher Name" -Version "1.0.0.0"
+.\build-msix.ps1 -IdentityName "YourPublisher.WhatsMySpeed" -Publisher "CN=YOUR_PUBLISHER_ID" -PublisherDisplayName "Your Publisher Name" -Version "2.0.0.0"
 ```
 
 </details>
