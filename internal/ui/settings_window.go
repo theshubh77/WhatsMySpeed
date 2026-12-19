@@ -96,17 +96,13 @@ const (
 	actOffsetReset
 	actOffsetPlus
 	actResetPosition
-	actFontPrev
-	actFontNext
 	actFontDropdown
 	actFontOption
 	actFontDropdownDismiss
 	actFontSearchFocus
 	actFontSearchClear
 	actFontScrollbar
-	actFontSizeMinus
 	actFontSizeReset
-	actFontSizePlus
 	actSliderFontSize
 	actSliderOpacity
 	actSliderItemSpacing
@@ -118,12 +114,6 @@ const (
 	actWeightBold
 	actFontItalic
 	actPillToggle
-	actPadTight
-	actPadNormal
-	actPadWide
-	actStyleSeamless
-	actStyleSoft
-	actStylePill
 	actColorTargetBoth
 	actColorTargetIcon
 	actColorTargetValue
@@ -131,12 +121,6 @@ const (
 	actDownloadColorPicker
 	actUploadColorOption
 	actUploadColorPicker
-	actColorAuto
-	actColorBrand
-	actColorCyan
-	actColorLime
-	actColorAmber
-	actColorRose
 	actResetCustom
 	actAutoStart
 	actHistoryToggle
@@ -1556,14 +1540,6 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actResetPosition:
 		w.requestConfirm(confirmResetPosition)
 		return
-	case actFontPrev:
-		cfg.FontFamily = cycleFontFamily(w.cachedFontFamilies(), cfg.FontFamily, -1)
-	case actFontNext:
-		cfg.FontFamily = cycleFontFamily(w.cachedFontFamilies(), cfg.FontFamily, 1)
-	case actFontSizeMinus:
-		cfg.FontSize = stepOverlayFontSize(cfg.FontSize, -1)
-	case actFontSizePlus:
-		cfg.FontSize = stepOverlayFontSize(cfg.FontSize, 1)
 	case actFontSizeReset:
 		cfg.FontSize = 0
 	case actItemSpacingReset:
@@ -1584,18 +1560,6 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		} else {
 			cfg.WidgetStyle = config.StylePill
 		}
-	case actPadTight:
-		cfg.WidgetPadding = config.PaddingTight
-	case actPadNormal:
-		cfg.WidgetPadding = config.PaddingNormal
-	case actPadWide:
-		cfg.WidgetPadding = config.PaddingWide
-	case actStyleSeamless:
-		cfg.WidgetStyle = config.StyleSeamless
-	case actStyleSoft:
-		cfg.WidgetStyle = config.StyleSoft
-	case actStylePill:
-		cfg.WidgetStyle = config.StylePill
 	case actColorTargetBoth:
 		cfg.ColorTarget = config.ColorTargetBoth
 	case actColorTargetIcon:
@@ -1616,18 +1580,6 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 			w.app.ApplyConfig(cfg)
 		}
 		return
-	case actColorAuto:
-		cfg.WidgetColor = config.ColorAuto
-	case actColorBrand:
-		cfg.WidgetColor = config.ColorBrand
-	case actColorCyan:
-		cfg.WidgetColor = config.ColorCyan
-	case actColorLime:
-		cfg.WidgetColor = config.ColorLime
-	case actColorAmber:
-		cfg.WidgetColor = config.ColorAmber
-	case actColorRose:
-		cfg.WidgetColor = config.ColorRose
 	case actResetCustom:
 		w.requestConfirm(confirmResetCustom)
 		return
@@ -1714,42 +1666,6 @@ func (w *SettingsWindow) cachedFontFamilies() []string {
 	return w.fontFamilies
 }
 
-func cycleFontFamily(families []string, current string, delta int) string {
-	if len(families) == 0 {
-		return ""
-	}
-	normCur := config.NormalizeFontFamily(current)
-	curIdx := 0
-	if normCur != "" {
-		for i, f := range families {
-			if strings.EqualFold(f, normCur) {
-				curIdx = i
-				break
-			}
-		}
-	}
-	nextIdx := (curIdx + delta) % len(families)
-	if nextIdx < 0 {
-		nextIdx += len(families)
-	}
-	return config.NormalizeFontFamily(families[nextIdx])
-}
-
-func stepOverlayFontSize(cur int, delta int) int {
-	base := cur
-	if base <= 0 {
-		base = 14
-	}
-	next := base + delta
-	if next < config.MinFontSize {
-		return config.MinFontSize
-	}
-	if next > config.MaxFontSize {
-		return config.MaxFontSize
-	}
-	return next
-}
-
 func formatOffsetLabel(offset int) string {
 	if offset == 0 {
 		return "0 px"
@@ -1758,24 +1674,6 @@ func formatOffsetLabel(offset int) string {
 		return fmt.Sprintf("+%d px", offset)
 	}
 	return fmt.Sprintf("%d px", offset)
-}
-
-func formatFontFamilyLabel(family string) string {
-	norm := config.NormalizeFontFamily(family)
-	if norm == "" {
-		return "Auto"
-	}
-	if norm == "Segoe UI Variable Text" {
-		return "Segoe UI Var"
-	}
-	return norm
-}
-
-func formatFontSizeLabel(sz int) string {
-	if sz <= 0 {
-		return "Auto"
-	}
-	return fmt.Sprintf("%d px", sz)
 }
 
 func openExternalURL(hwnd uintptr, rawURL string) {

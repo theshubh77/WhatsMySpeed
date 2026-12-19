@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"unsafe"
 
+	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
 	"golang.org/x/sys/windows"
 )
 
@@ -95,7 +96,7 @@ func resolveOSProxy(target *url.URL) (*url.URL, error) {
 }
 
 func resolvePACProxy(targetURL, pacURL string) (proxyStr, bypassStr string, ok bool) {
-	uaPtr, err := windows.UTF16PtrFromString("WhatsMySpeed/1.0")
+	uaPtr, err := windows.UTF16PtrFromString("WhatsMySpeed/" + config.AppVersion)
 	if err != nil {
 		return "", "", false
 	}
