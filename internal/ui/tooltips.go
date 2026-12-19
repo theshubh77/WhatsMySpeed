@@ -169,6 +169,8 @@ func controlTooltipText(act controlAction, dataStr string, cfg config.Config, ru
 		return "Rate WhatsMySpeed on the Microsoft Store"
 	case actAboutCheckUpdate:
 		return "Check GitHub for a newer release"
+	case actAboutChangelog:
+		return "View what changed in each version"
 	case actAboutPrivacy:
 		return "Read the local-only privacy policy"
 

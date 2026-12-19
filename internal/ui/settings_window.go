@@ -25,6 +25,7 @@ const (
 	storeUpdatesURL   = "ms-windows-store://downloadsandupdates"
 	releasesURL       = repoURL + "/releases/latest"
 	latestReleaseAPI  = "https://api.github.com/repos/theshubh77/WhatsMySpeed/releases/latest"
+	changelogURL      = repoURL + "/blob/main/CHANGELOG.md"
 	privacyURL        = repoURL + "/blob/main/PRIVACY.md"
 	linkedinURL       = "https://www.linkedin.com/in/theshubh77"
 
@@ -154,6 +155,7 @@ const (
 	actAboutCoffee
 	actAboutRate
 	actAboutCheckUpdate
+	actAboutChangelog
 	actAboutPrivacy
 )
 
@@ -325,6 +327,10 @@ type SettingsWindow struct {
 	githubBuf         []byte
 	heartBmp          uintptr
 	heartBuf          []byte
+	ghSponsorBmp      uintptr
+	ghSponsorBuf      []byte
+	bmcBmp            uintptr
+	bmcBuf            []byte
 	madeHeartBmp      uintptr
 	madeHeartBuf      []byte
 	dlSmallBmp        uintptr
@@ -1647,6 +1653,9 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actAboutCheckUpdate:
 		w.startUpdateCheck()
 		return
+	case actAboutChangelog:
+		openExternalURL(w.hwnd, changelogURL)
+		return
 	case actAboutPrivacy:
 		openExternalURL(w.hwnd, privacyURL)
 		return
@@ -2112,6 +2121,11 @@ func (w *SettingsWindow) ensureDrawResources(dpi uint32, isLight bool) {
 		w.githubBmp, w.githubBuf, _ = RasterizeSVGToBitmap(assets.IconGitHubLogoBold, ghPx, ghPx, pal.textPrimary)
 		htPx := scaleDPIInt(18, dpi)
 		w.heartBmp, w.heartBuf, _ = RasterizeSVGToBitmap(assets.IconHeartBold, htPx, htPx, pal.heartPink)
+		spBadgePx := scaleDPIInt(19, dpi)
+		w.ghSponsorBmp, w.ghSponsorBuf, _ = RasterizeSVGToBitmap(assets.IconGitHubSponsors, spBadgePx, spBadgePx, 0xFFFFFFFF)
+		bmcH := scaleDPIInt(28, dpi)
+		bmcW := int32(math.Round(float64(bmcH) * 904.0 / 204.0))
+		w.bmcBmp, w.bmcBuf, _ = DecodePNGToBitmap(assets.BMCWordmarkPNG, bmcW, bmcH)
 		mhPx := scaleDPIInt(18, dpi)
 		w.madeHeartBmp, w.madeHeartBuf, _ = RasterizeSVGToGradientBitmap(assets.IconHeartFill, mhPx, mhPx, pal.brandCyan, pal.brandLime)
 
@@ -3078,16 +3092,28 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	autoLabelX := swX + swW + s(12)
 	var autoLabelW int32
 	if w.activeTab == tabAbout {
-		privW := s(134)
-		privX := marginX + cardW - s(16) - privW
+		btnH := s(34)
+		btnY := footY + (footTopH-btnH)/2
+		privW := s(136)
+		privX := marginX + cardW - s(18) - privW
 		privCtrl := uiControl{
 			action: actAboutPrivacy,
-			bounds: rect{Left: privX, Top: pillFootY, Right: privX + privW, Bottom: pillFootY + pillFootH},
+			bounds: rect{Left: privX, Top: btnY, Right: privX + privW, Bottom: btnY + btnH},
 			label:  "Privacy Policy",
 		}
 		w.appendControlInView(privCtrl, &scrollClip)
 		drawPill(privCtrl)
-		autoLabelW = privX - s(10) - autoLabelX
+
+		chgW := s(136)
+		chgX := privX - s(8) - chgW
+		chgCtrl := uiControl{
+			action: actAboutChangelog,
+			bounds: rect{Left: chgX, Top: btnY, Right: chgX + chgW, Bottom: btnY + btnH},
+			label:  "Changelog",
+		}
+		w.appendControlInView(chgCtrl, &scrollClip)
+		drawPill(chgCtrl)
+		autoLabelW = chgX - s(10) - autoLabelX
 	} else {
 		spW := s(128)
 		spX := marginX + cardW - s(16) - spW
@@ -3347,7 +3373,7 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 	for _, b := range []*uintptr{
 		&w.logoBmp, &w.aboutLogoBmp, &w.sunBmp, &w.sunSelBmp,
 		&w.moonBmp, &w.moonSelBmp, &w.monBmp, &w.monSelBmp,
-		&w.githubBmp, &w.heartBmp, &w.madeHeartBmp,
+		&w.githubBmp, &w.heartBmp, &w.ghSponsorBmp, &w.bmcBmp, &w.madeHeartBmp,
 		&w.dlSmallBmp, &w.ulSmallBmp, &w.dlMetricBmp, &w.ulMetricBmp,
 		&w.caretLeftBmp, &w.caretRightBmp,
 		&w.switchOnBmp, &w.switchOffBmp, &w.switchOffHoverBmp,
@@ -3361,7 +3387,7 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 	w.sunBuf, w.sunSelBuf = nil, nil
 	w.moonBuf, w.moonSelBuf = nil, nil
 	w.monBuf, w.monSelBuf = nil, nil
-	w.githubBuf, w.heartBuf, w.madeHeartBuf = nil, nil, nil
+	w.githubBuf, w.heartBuf, w.ghSponsorBuf, w.bmcBuf, w.madeHeartBuf = nil, nil, nil, nil, nil
 	w.dlSmallBuf, w.ulSmallBuf = nil, nil
 	w.dlMetricBuf, w.ulMetricBuf = nil, nil
 	w.caretLeftBuf, w.caretRightBuf = nil, nil

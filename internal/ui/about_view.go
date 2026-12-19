@@ -170,75 +170,6 @@ func gpCreateWrapStringFormat(hAlign, vAlign int32) (uintptr, error) {
 	return fmtHandle, nil
 }
 
-// drawCoffeeCupIcon renders a crisp vector coffee cup badge glyph using pure integer paths.
-func drawCoffeeCupIcon(gfx, brush uintptr, x, y, sz int32) {
-	if gfx == 0 || brush == 0 || sz <= 0 {
-		return
-	}
-	cupPoly := []gpPointI{
-		{X: 20, Y: 36},
-		{X: 72, Y: 36},
-		{X: 66, Y: 82},
-		{X: 26, Y: 82},
-	}
-	gpFillScaledPolygon(gfx, brush, cupPoly, 100, x, y, sz, sz)
-
-	// Handle loop on the right side of the cup
-	handlePoly := []gpPointI{
-		{X: 70, Y: 44},
-		{X: 84, Y: 44},
-		{X: 88, Y: 52},
-		{X: 86, Y: 66},
-		{X: 80, Y: 72},
-		{X: 68, Y: 72},
-		{X: 68, Y: 65},
-		{X: 78, Y: 65},
-		{X: 81, Y: 59},
-		{X: 79, Y: 50},
-		{X: 70, Y: 50},
-	}
-	gpFillScaledPolygon(gfx, brush, handlePoly, 100, x, y, sz, sz)
-
-	// Saucer base
-	saucerPoly := []gpPointI{
-		{X: 16, Y: 86},
-		{X: 76, Y: 86},
-		{X: 73, Y: 93},
-		{X: 19, Y: 93},
-	}
-	gpFillScaledPolygon(gfx, brush, saucerPoly, 100, x, y, sz, sz)
-
-	// Subtle lid / steam strokes
-	steam1 := []gpPointI{{X: 33, Y: 14}, {X: 39, Y: 14}, {X: 36, Y: 29}, {X: 30, Y: 29}}
-	steam2 := []gpPointI{{X: 48, Y: 10}, {X: 54, Y: 10}, {X: 51, Y: 29}, {X: 45, Y: 29}}
-	steam3 := []gpPointI{{X: 62, Y: 16}, {X: 67, Y: 16}, {X: 64, Y: 29}, {X: 59, Y: 29}}
-	gpFillScaledPolygon(gfx, brush, steam1, 100, x, y, sz, sz)
-	gpFillScaledPolygon(gfx, brush, steam2, 100, x, y, sz, sz)
-	gpFillScaledPolygon(gfx, brush, steam3, 100, x, y, sz, sz)
-}
-
-// drawStarIcon renders a crisp 5-point star icon using pure integer polygon coordinates.
-func drawStarIcon(gfx, brush uintptr, x, y, sz int32) {
-	if gfx == 0 || brush == 0 || sz <= 0 {
-		return
-	}
-	starPoly := make([]gpPointI, 10)
-	const cx, cy = 50.0, 52.0
-	const rOuter, rInner = 44.0, 19.0
-	for i := 0; i < 10; i++ {
-		r := rOuter
-		if i%2 == 1 {
-			r = rInner
-		}
-		ang := (-90.0 + float64(i)*36.0) * math.Pi / 180.0
-		starPoly[i] = gpPointI{
-			X: int32(math.Round(cx + r*math.Cos(ang))),
-			Y: int32(math.Round(cy + r*math.Sin(ang))),
-		}
-	}
-	gpFillScaledPolygon(gfx, brush, starPoly, 100, x, y, sz, sz)
-}
-
 func (w *SettingsWindow) drawAboutScrollableContent(
 	gfx uintptr,
 	pal dashboardPalette,
@@ -349,20 +280,13 @@ func (w *SettingsWindow) drawAboutScrollableContent(
 	badgeH := s(40)
 	badgeGap := s(12)
 	badgeW := (innerW - badgeGap) / 2
-	badgeR := s(12)
+	badgeR := s(8)
 
-	// Badge 1: GitHub Sponsors
-	spFill := uint32(0x26EA4AAA)
-	spBorder := uint32(0x70EA4AAA)
-	if isLight {
-		spFill = 0x18DB2777
-		spBorder = 0x60DB2777
-	}
+	// Badge 1: Official GitHub Sponsors badge (#EA4AAA with white official heart icon)
+	spFill := uint32(0xFFEA4AAA)
+	spBorder := uint32(0xFFD63B98)
 	if w.hoveredAct == actSponsor {
-		spFill = uint32(0x38EA4AAA)
-		if isLight {
-			spFill = 0x26DB2777
-		}
+		spFill = 0xFFEF5EB5
 	}
 	spRect := rect{Left: marginX + padX, Top: badgeY, Right: marginX + padX + badgeW, Bottom: badgeY + badgeH}
 	w.appendControlInView(uiControl{action: actSponsor, bounds: spRect, label: "GitHub Sponsors"}, &scrollClip)
@@ -374,54 +298,52 @@ func (w *SettingsWindow) drawAboutScrollableContent(
 		gpFillRoundedRect(gfx, bSpFill, spRect.Left+1, spRect.Top+1, badgeW-2, badgeH-2, badgeR-1)
 		_, _, _ = procGdipDeleteBrush.Call(bSpFill)
 	}
-	spIconSz := s(18)
-	spLabel := "GitHub Sponsors"
-	spTxtWF, _ := gpMeasureString(gfx, w.fontSmall, fmtTypo, spLabel)
-	spTxtW := int32(math.Ceil(float64(spTxtWF)))
-	spTotalW := spIconSz + s(8) + spTxtW
-	spStartX := spRect.Left + (badgeW-spTotalW)/2
-	if w.heartBmp != 0 {
-		_, _, _ = procGdipDrawImageRectI.Call(gfx, w.heartBmp, uintptr(spStartX), uintptr(spRect.Top+(badgeH-spIconSz)/2), uintptr(spIconSz), uintptr(spIconSz))
+	if bSpInk, err := gpCreateSolidBrush(0xFFFFFFFF); err == nil {
+		spIconSz := s(19)
+		spLabel := "GitHub Sponsors"
+		spTxtWF, _ := gpMeasureString(gfx, w.fontSmall, fmtTypo, spLabel)
+		spTxtW := int32(math.Ceil(float64(spTxtWF)))
+		spTotalW := spIconSz + s(9) + spTxtW
+		spStartX := spRect.Left + (badgeW-spTotalW)/2
+		spIconBmp := w.ghSponsorBmp
+		if spIconBmp == 0 {
+			spIconBmp = w.heartBmp
+		}
+		if spIconBmp != 0 {
+			_, _, _ = procGdipDrawImageRectI.Call(gfx, spIconBmp, uintptr(spStartX), uintptr(spRect.Top+(badgeH-spIconSz)/2), uintptr(spIconSz), uintptr(spIconSz))
+		}
+		gpDrawString(gfx, w.fontSmall, fmtTypo, bSpInk, spLabel, gpRectF{
+			X:      float32(spStartX + spIconSz + s(9)),
+			Y:      float32(spRect.Top),
+			Width:  float32(spTxtW + s(4)),
+			Height: float32(badgeH),
+		})
+		_, _, _ = procGdipDeleteBrush.Call(bSpInk)
 	}
-	gpDrawString(gfx, w.fontSmall, fmtTypo, bText, spLabel, gpRectF{
-		X:      float32(spStartX + spIconSz + s(8)),
-		Y:      float32(spRect.Top),
-		Width:  float32(spTxtW + s(4)),
-		Height: float32(badgeH),
-	})
 
-	// Badge 2: Buy Me a Coffee (official warm yellow style)
+	// Badge 2: Buy Me a Coffee button from documonk (bmc-button.svg)
 	bmcFill := uint32(0xFFFFDD00)
-	bmcBorder := uint32(0xFFE0C200)
+	bmcBorder := uint32(0xFFE5C600)
 	if w.hoveredAct == actAboutCoffee {
-		bmcFill = 0xFFFFE433
+		bmcFill = 0xFFFFE53B
 	}
 	bmcRect := rect{Left: spRect.Right + badgeGap, Top: badgeY, Right: marginX + padX + innerW, Bottom: badgeY + badgeH}
-	bmcW := bmcRect.Width()
+	bmcBtnW := bmcRect.Width()
 	w.appendControlInView(uiControl{action: actAboutCoffee, bounds: bmcRect, label: "Buy Me a Coffee"}, &scrollClip)
 	if bBmcBorder, err := gpCreateSolidBrush(bmcBorder); err == nil {
-		gpFillRoundedRect(gfx, bBmcBorder, bmcRect.Left, bmcRect.Top, bmcW, badgeH, badgeR)
+		gpFillRoundedRect(gfx, bBmcBorder, bmcRect.Left, bmcRect.Top, bmcBtnW, badgeH, badgeR)
 		_, _, _ = procGdipDeleteBrush.Call(bBmcBorder)
 	}
 	if bBmcFill, err := gpCreateSolidBrush(bmcFill); err == nil {
-		gpFillRoundedRect(gfx, bBmcFill, bmcRect.Left+1, bmcRect.Top+1, bmcW-2, badgeH-2, badgeR-1)
+		gpFillRoundedRect(gfx, bBmcFill, bmcRect.Left+1, bmcRect.Top+1, bmcBtnW-2, badgeH-2, badgeR-1)
 		_, _, _ = procGdipDeleteBrush.Call(bBmcFill)
 	}
-	if bBmcInk, err := gpCreateSolidBrush(0xFF111827); err == nil {
-		cupSz := s(20)
-		bmcLabel := "Buy Me a Coffee"
-		bmcTxtWF, _ := gpMeasureString(gfx, w.fontSmall, fmtTypo, bmcLabel)
-		bmcTxtW := int32(math.Ceil(float64(bmcTxtWF)))
-		bmcTotalW := cupSz + s(8) + bmcTxtW
-		bmcStartX := bmcRect.Left + (bmcW-bmcTotalW)/2
-		drawCoffeeCupIcon(gfx, bBmcInk, bmcStartX, bmcRect.Top+(badgeH-cupSz)/2, cupSz)
-		gpDrawString(gfx, w.fontSmall, fmtTypo, bBmcInk, bmcLabel, gpRectF{
-			X:      float32(bmcStartX + cupSz + s(8)),
-			Y:      float32(bmcRect.Top),
-			Width:  float32(bmcTxtW + s(4)),
-			Height: float32(badgeH),
-		})
-		_, _, _ = procGdipDeleteBrush.Call(bBmcInk)
+	if w.bmcBmp != 0 {
+		bmcImgH := s(28)
+		bmcImgW := int32(math.Round(float64(bmcImgH) * 904.0 / 204.0))
+		ix := bmcRect.Left + (bmcBtnW-bmcImgW)/2
+		iy := bmcRect.Top + (badgeH-bmcImgH)/2
+		_, _, _ = procGdipDrawImageRectI.Call(gfx, w.bmcBmp, uintptr(ix), uintptr(iy), uintptr(bmcImgW), uintptr(bmcImgH))
 	}
 
 	// Card 3: Open source, rating, and updates
@@ -436,7 +358,7 @@ func (w *SettingsWindow) drawAboutScrollableContent(
 	w.updMu.Unlock()
 
 	updSub := "Current version: v" + config.AppVersion
-	updBtn := "Check Update"
+	updBtn := "Check Now"
 	updSelected := false
 	updSubBrush := bMuted
 	if config.IsPackaged() {
@@ -468,7 +390,6 @@ func (w *SettingsWindow) drawAboutScrollableContent(
 		btnLabel string
 		act      controlAction
 		selected bool
-		showStar bool
 	}
 	rows := []aboutActionRow{
 		{
@@ -484,7 +405,6 @@ func (w *SettingsWindow) drawAboutScrollableContent(
 			subBrush: bMuted,
 			btnLabel: "Rate App",
 			act:      actAboutRate,
-			showStar: true,
 		},
 		{
 			title:    "Updates",
@@ -531,29 +451,6 @@ func (w *SettingsWindow) drawAboutScrollableContent(
 			pillBrush = bPillHover
 		}
 		gpFillRoundedRect(gfx, pillBrush, bx, by, btnW, btnH, btnH/2)
-
-		if row.showStar {
-			starColor := uint32(0xFFFBBF24)
-			if isLight {
-				starColor = 0xFFD97706
-			}
-			if bStar, err := gpCreateSolidBrush(starColor); err == nil {
-				starSz := s(15)
-				lblWF, _ := gpMeasureString(gfx, w.fontSmall, fmtTypo, row.btnLabel)
-				lblW := int32(math.Ceil(float64(lblWF)))
-				totalW := starSz + s(6) + lblW
-				sx := bx + (btnW-totalW)/2
-				drawStarIcon(gfx, bStar, sx, by+(btnH-starSz)/2, starSz)
-				gpDrawString(gfx, w.fontSmall, fmtTypo, txtBrush, row.btnLabel, gpRectF{
-					X:      float32(sx + starSz + s(6)),
-					Y:      float32(by),
-					Width:  float32(lblW + s(4)),
-					Height: float32(btnH),
-				})
-				_, _, _ = procGdipDeleteBrush.Call(bStar)
-				continue
-			}
-		}
 
 		gpDrawString(gfx, w.fontSmall, fmtCenter, txtBrush, row.btnLabel, gpRectF{
 			X:      float32(bx),

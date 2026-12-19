@@ -3528,6 +3528,9 @@ func TestAboutTabNavigationAndRendering(t *testing.T) {
 
 	outDir := os.Getenv("WMS_PREVIEW_DIR")
 	render(false)
+	if sw.ghSponsorBmp == 0 || sw.bmcBmp == 0 {
+		t.Fatalf("expected official badge icons loaded (ghSponsorBmp=%d bmcBmp=%d)", sw.ghSponsorBmp, sw.bmcBmp)
+	}
 	if outDir != "" {
 		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "about_dark.png"))
 	}
@@ -3542,6 +3545,7 @@ func TestAboutTabNavigationAndRendering(t *testing.T) {
 		actGitHub,
 		actAboutRate,
 		actAboutCheckUpdate,
+		actAboutChangelog,
 		actAboutPrivacy,
 		actLinkedIn,
 	}

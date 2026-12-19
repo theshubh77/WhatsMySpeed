@@ -14,6 +14,9 @@ var AppLogoPNG []byte
 //go:embed app/logo-mark.png
 var AppLogoMarkPNG []byte
 
+//go:embed app/bmc-wordmark.png
+var BMCWordmarkPNG []byte
+
 // Icon asset paths within the embedded filesystem.
 const (
 	IconArrowUpBold      = "icons/arrow-up-bold.svg"
@@ -31,6 +34,7 @@ const (
 	IconMoonBold         = "icons/moon-bold.svg"
 	IconMonitorBold      = "icons/monitor-bold.svg"
 	IconGitHubLogoBold   = "icons/github-logo-bold.svg"
+	IconGitHubSponsors   = "icons/github-sponsors.svg"
 	IconHeartBold        = "icons/heart-bold.svg"
 	IconHeartFill        = "icons/heart-fill.svg"
 )
