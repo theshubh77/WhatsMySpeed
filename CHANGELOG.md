@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.0.0 (Unreleased)
+## v2.0.0 (December 19, 2026)
 
 - Now works on both Windows 10 and Windows 11.
 - Added a **History** section on Home to see hourly data usage, daily totals, and past speed tests, with a toggle to pause recording.
