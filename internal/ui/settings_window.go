@@ -240,6 +240,8 @@ type SettingsWindow struct {
 	clientH        int32
 	hoveredAct     controlAction
 	hoveredDataStr string
+	hoveredBounds  rect
+	tooltipReady   bool
 	tracking       bool
 	activeTab      settingsTab
 	fontFamilies   []string
@@ -819,11 +821,13 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		ctrl := w.hitTestControl(x, y)
 		act := actNone
 		dataStr := ""
+		var hoverBounds rect
 		hoverFontIdx := -1
 		hoverLabelIdx := -1
 		if ctrl != nil {
 			act = ctrl.action
 			dataStr = ctrl.dataStr
+			hoverBounds = ctrl.bounds
 			switch act {
 			case actFontOption:
 				hoverFontIdx = ctrl.dataInt
@@ -831,11 +835,12 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				hoverLabelIdx = ctrl.dataInt
 			}
 		}
-		if act != w.hoveredAct || !strings.EqualFold(dataStr, w.hoveredDataStr) || hoverFontIdx != w.hoveredFontIdx || hoverLabelIdx != w.hoveredLabelIdx {
+		if act != w.hoveredAct || !strings.EqualFold(dataStr, w.hoveredDataStr) || hoverBounds != w.hoveredBounds || hoverFontIdx != w.hoveredFontIdx || hoverLabelIdx != w.hoveredLabelIdx {
 			w.hoveredAct = act
 			w.hoveredDataStr = dataStr
 			w.hoveredFontIdx = hoverFontIdx
 			w.hoveredLabelIdx = hoverLabelIdx
+			w.scheduleTooltipForHover(act, dataStr, hoverBounds)
 			w.invalidate()
 		}
 		if !w.tracking {
@@ -851,9 +856,11 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 
 	case wmMouseLeave:
 		w.tracking = false
-		if w.hoveredAct != actNone || w.hoveredDataStr != "" || w.hoveredFontIdx != -1 || w.hoveredLabelIdx != -1 {
+		w.resetTooltipHover()
+		if w.hoveredAct != actNone || w.hoveredDataStr != "" || !w.hoveredBounds.Empty() || w.hoveredFontIdx != -1 || w.hoveredLabelIdx != -1 {
 			w.hoveredAct = actNone
 			w.hoveredDataStr = ""
+			w.hoveredBounds = rect{}
 			w.hoveredFontIdx = -1
 			w.hoveredLabelIdx = -1
 			w.invalidate()
@@ -870,6 +877,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		}
 
 	case wmLButtonDown:
+		w.resetTooltipHover()
 		x := int32(int16(lParam & 0xFFFF))
 		y := int32(int16((lParam >> 16) & 0xFFFF))
 		if ctrl := w.hitTestControl(x, y); ctrl != nil {
@@ -935,6 +943,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		return 0
 
 	case wmMouseWheel:
+		w.resetTooltipHover()
 		if w.pendingConfirm != confirmNone {
 			return 0
 		}
@@ -1035,8 +1044,15 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		return 0
 
 	case wmTimer:
-		if wParam == timerAnimID {
+		switch wParam {
+		case timerAnimID:
 			w.stepAnimation()
+		case timerDashTooltipID:
+			w.stopTooltipTimer()
+			if w.hoveredAct != actNone && !w.tooltipSuppressed() {
+				w.tooltipReady = true
+				w.invalidate()
+			}
 		}
 		return 0
 
@@ -1050,8 +1066,10 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		return 0
 
 	case wmClose:
+		w.resetTooltipHover()
 		w.hoveredAct = actNone
 		w.hoveredDataStr = ""
+		w.hoveredBounds = rect{}
 		w.hoveredFontIdx = -1
 		w.hoveredLabelIdx = -1
 		w.tracking = false
@@ -3147,42 +3165,7 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 		w.pageScrollTrack = rect{}
 	}
 
-	if tipText := themeTooltipText(w.hoveredAct); tipText != "" {
-		for _, c := range w.controls {
-			if c.action == w.hoveredAct {
-				tipPal := resolveTooltipPalette(isLight)
-				tipTextW, _ := gpMeasureString(gfx, w.fontSmall, fmtTypo, tipText)
-				tipW := int32(math.Ceil(float64(tipTextW))) + s(20)
-				tipH := s(28)
-				tipX := c.bounds.Left + (c.bounds.Width()-tipW)/2
-				if tipX+tipW > width-marginX {
-					tipX = width - marginX - tipW
-				}
-				if tipX < marginX {
-					tipX = marginX
-				}
-				tipY := themeCapY + themeCapH + s(5)
-				bTipBorder, _ := gpCreateSolidBrush(tipPal.border)
-				bTipBG, _ := gpCreateSolidBrush(tipPal.bg)
-				bTipTxt, _ := gpCreateSolidBrush(tipPal.textColor)
-				if bTipBorder != 0 {
-					gpFillRoundedRect(gfx, bTipBorder, tipX, tipY, tipW, tipH, s(8))
-					_, _, _ = procGdipDeleteBrush.Call(bTipBorder)
-				}
-				if bTipBG != 0 {
-					gpFillRoundedRect(gfx, bTipBG, tipX+1, tipY+1, tipW-2, tipH-2, s(7))
-					_, _, _ = procGdipDeleteBrush.Call(bTipBG)
-				}
-				if bTipTxt != 0 {
-					gpDrawString(gfx, w.fontSmall, fmtCenter, bTipTxt, tipText, gpRectF{
-						X: float32(tipX), Y: float32(tipY), Width: float32(tipW), Height: float32(tipH),
-					})
-					_, _, _ = procGdipDeleteBrush.Call(bTipTxt)
-				}
-				break
-			}
-		}
-	}
+	w.drawDashboardTooltip(gfx, width, height, dpi, marginX, isLight, fmtCenter, fmtTypo)
 
 	if w.activeTab == tabCustomize && w.labelPickerOpen {
 		w.drawLabelPickerPopover(gfx, pal, width, height, dpi, cfg, bCard, bCyan, bBorder, bPillHover, bText, bAccentTxt, fmtNear, fmtTypo)
@@ -3204,10 +3187,12 @@ func (w *SettingsWindow) hasHistoryData() bool {
 }
 
 func (w *SettingsWindow) requestConfirm(kind confirmKind) {
+	w.resetTooltipHover()
 	w.fontPickerOpen = false
 	w.labelPickerOpen = false
 	w.hoveredAct = actNone
 	w.hoveredDataStr = ""
+	w.hoveredBounds = rect{}
 	w.hoveredFontIdx = -1
 	w.hoveredLabelIdx = -1
 	w.pendingConfirm = kind

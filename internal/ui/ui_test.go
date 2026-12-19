@@ -3277,3 +3277,132 @@ func TestArrowToValueGapIsCompactEvenAtIdle(t *testing.T) {
 	}
 	t.Logf("Verified compact arrow-to-value visual gaps: idleAuto=%dpx idleZero=%dpx activeAuto=%dpx", autoIdleGap, zeroGap, autoActiveGap)
 }
+
+func TestDashboardTooltipsCoverageAndPositioning(t *testing.T) {
+	cfg := config.Default()
+	requiredActions := []controlAction{
+		actTabGeneral, actTabCustomize, actTabPosition,
+		actThemeLight, actThemeDark, actThemeSystem,
+		actSpeedTestToggle, actHistoryToggle,
+		actHistModeHourly, actHistModeDaily, actHistModeTests, actHistClear, actHistShowMore,
+		actResetCustom, actPreviewDarkBg, actPreviewLightBg,
+		actModeBoth, actModeDownload, actModeUpload, actModeHide,
+		actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
+		actLabelDropdown, actUnitBytes, actUnitBits,
+		actFontDropdown, actWeightRegular, actWeightMedium, actWeightBold, actFontItalic,
+		actSliderFontSize, actFontSizeReset, actSliderOpacity, actPillToggle,
+		actSliderItemSpacing, actItemSpacingReset, actSliderLabelGap, actLabelGapReset,
+		actColorTargetIcon, actColorTargetValue, actColorTargetBoth,
+		actDownloadColorPicker, actUploadColorPicker,
+		actResetPosition, actPosTray, actPosLeft, actPosCustom,
+		actOffsetMinus, actOffsetPlus, actOffsetReset, actLockPosition,
+		actAutoStart, actGitHub, actSponsor, actLinkedIn,
+	}
+	for _, act := range requiredActions {
+		tip := controlTooltipText(act, "", cfg, false, false)
+		if tip == "" {
+			t.Fatalf("expected non-empty tooltip for action %d", act)
+		}
+		if strings.ContainsAny(tip, "\u2013\u2014") {
+			t.Fatalf("tooltip for action %d contains forbidden en/em dash: %q", act, tip)
+		}
+	}
+
+	// Verify dynamic state tooltips and swatch label formatting.
+	if got := controlTooltipText(actSpeedTestToggle, "", cfg, true, false); got == controlTooltipText(actSpeedTestToggle, "", cfg, false, false) {
+		t.Fatalf("expected distinct speed test tooltip while running: %q", got)
+	}
+	cfgPaused := cfg
+	cfgPaused.HistoryEnabled = false
+	if got := controlTooltipText(actHistoryToggle, "", cfgPaused, false, false); !strings.Contains(strings.ToLower(got), "resume") {
+		t.Fatalf("expected resume tooltip when history paused, got %q", got)
+	}
+	if got := controlTooltipText(actHistShowMore, "", cfg, false, true); !strings.Contains(strings.ToLower(got), "collapse") {
+		t.Fatalf("expected collapse tooltip when history expanded, got %q", got)
+	}
+	if got := controlTooltipText(actDownloadColorOption, "auto", cfg, false, false); !strings.Contains(strings.ToLower(got), "theme") {
+		t.Fatalf("expected auto download swatch tooltip, got %q", got)
+	}
+	if got := controlTooltipText(actDownloadColorOption, "#22D3EE", cfg, false, false); !strings.Contains(got, "Cyan") {
+		t.Fatalf("expected Cyan preset tooltip, got %q", got)
+	}
+	if got := controlTooltipText(actUploadColorOption, "#123456", cfg, false, false); !strings.Contains(got, "#123456") {
+		t.Fatalf("expected custom hex swatch tooltip, got %q", got)
+	}
+
+	// Positioning: places below normally, flips above near bottom edge, clamps horizontally.
+	rBelow := computeDashboardTooltipRect(rect{Left: 200, Top: 120, Right: 300, Bottom: 156}, 180, 30, 636, 668, 18, 6, 10)
+	if rBelow.Top != 162 || rBelow.Bottom != 192 {
+		t.Fatalf("expected tooltip below anchor at y=162..192, got %+v", rBelow)
+	}
+	rFlip := computeDashboardTooltipRect(rect{Left: 520, Top: 620, Right: 618, Bottom: 656}, 260, 30, 636, 668, 18, 6, 10)
+	if rFlip.Bottom != 614 || rFlip.Right != 618 {
+		t.Fatalf("expected bottom-right tooltip flipped above and clamped right, got %+v", rFlip)
+	}
+
+	// Suppression checks and visual preview rendering across dark/light themes.
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	app := NewApp(config.Default(), "", network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	sw := NewSettingsWindow(app)
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	defer sw.releaseDrawResources()
+
+	sw.fontPickerOpen = true
+	if !sw.tooltipSuppressed() {
+		t.Fatal("expected tooltip suppressed while fontPickerOpen")
+	}
+	sw.fontPickerOpen = false
+	sw.pendingConfirm = confirmClearHistory
+	if !sw.tooltipSuppressed() {
+		t.Fatal("expected tooltip suppressed while confirm modal is open")
+	}
+	sw.pendingConfirm = confirmNone
+
+	outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR")
+	renderTip := func(tab settingsTab, act controlAction, isLight bool, scrollBottom bool, outName string) {
+		sw.activeTab = tab
+		sw.pageScroll[tab] = 0
+		sw.hoveredAct = actNone
+		sw.hoveredBounds = rect{}
+		sw.tooltipReady = false
+		sw.ensureDrawResources(96, isLight)
+		renderPass := func() {
+			var gfx uintptr
+			st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+			if st != 0 || gfx == 0 {
+				t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+			}
+			sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+			_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		}
+		renderPass()
+		if scrollBottom && sw.pageMaxScroll[tab] > 0 {
+			sw.pageScroll[tab] = sw.pageMaxScroll[tab]
+			renderPass()
+		}
+		for _, c := range sw.controls {
+			if c.action == act {
+				sw.hoveredAct = act
+				sw.hoveredBounds = c.bounds
+				sw.tooltipReady = true
+				break
+			}
+		}
+		renderPass()
+		if outDir != "" && outName != "" {
+			saveSettingsPreviewPNG(sw, filepath.Join(outDir, outName))
+		}
+	}
+
+	renderTip(tabGeneral, actHistoryToggle, false, false, "tooltip_history_dark.png")
+	renderTip(tabGeneral, actSponsor, false, true, "tooltip_footer_dark.png")
+	renderTip(tabCustomize, actModeHide, true, false, "tooltip_customize_light.png")
+}
