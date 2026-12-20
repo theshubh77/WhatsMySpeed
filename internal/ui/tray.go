@@ -17,6 +17,14 @@ const (
 	cmdHideSpeed       uint32 = 1004
 	cmdUnitBytes       uint32 = 1005
 	cmdUnitBits        uint32 = 1006
+	cmdScaleAuto       uint32 = 1032
+	cmdScaleKilo       uint32 = 1033
+	cmdScaleMega       uint32 = 1034
+	cmdScaleGiga       uint32 = 1035
+	cmdDecAuto         uint32 = 1036
+	cmdDec0            uint32 = 1037
+	cmdDec1            uint32 = 1038
+	cmdDec2            uint32 = 1039
 	cmdArrowClassic    uint32 = 1007
 	cmdLabelUD         uint32 = 1008
 	cmdLabelWords      uint32 = 1009
@@ -217,6 +225,21 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 			children: []menuItemSpec{
 				{id: cmdUnitBytes, text: "Bytes/s (KB/s, MB/s)", isRadio: true, checked: cfg.SpeedUnit == config.UnitBytes},
 				{id: cmdUnitBits, text: "Bits/s (Kbps, Mbps)", isRadio: true, checked: cfg.SpeedUnit == config.UnitBits},
+				{isSep: true},
+				{
+					text: "Advanced",
+					children: []menuItemSpec{
+						{id: cmdScaleAuto, text: "Unit: Auto", isRadio: true, checked: cfg.SpeedScale == config.ScaleAuto},
+						{id: cmdScaleKilo, text: "Lock to " + unitTierLabel(cfg.SpeedUnit, config.ScaleKilo), isRadio: true, checked: cfg.SpeedScale == config.ScaleKilo},
+						{id: cmdScaleMega, text: "Lock to " + unitTierLabel(cfg.SpeedUnit, config.ScaleMega), isRadio: true, checked: cfg.SpeedScale == config.ScaleMega},
+						{id: cmdScaleGiga, text: "Lock to " + unitTierLabel(cfg.SpeedUnit, config.ScaleGiga), isRadio: true, checked: cfg.SpeedScale == config.ScaleGiga},
+						{isSep: true},
+						{id: cmdDecAuto, text: "Decimals: Auto", isRadio: true, checked: cfg.SpeedDecimals == config.DecimalsAuto},
+						{id: cmdDec0, text: "Decimals: 0", isRadio: true, checked: cfg.SpeedDecimals == config.Decimals0},
+						{id: cmdDec1, text: "Decimals: 0.1", isRadio: true, checked: cfg.SpeedDecimals == config.Decimals1},
+						{id: cmdDec2, text: "Decimals: 0.12", isRadio: true, checked: cfg.SpeedDecimals == config.Decimals2},
+					},
+				},
 			},
 		},
 		{

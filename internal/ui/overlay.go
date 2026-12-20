@@ -680,11 +680,37 @@ func (a *App) onSampleTick() {
 	}
 }
 
-func (a *App) formatRate(bytesPerSec float64) network.FormattedSpeed {
-	if a.cfg.SpeedUnit == config.UnitBits {
-		return network.FormatSpeedBits(bytesPerSec)
+func formatOptionsFromConfig(cfg config.Config) network.FormatOptions {
+	scale := network.UnitScaleAuto
+	switch cfg.SpeedScale {
+	case config.ScaleKilo:
+		scale = network.UnitScaleKilo
+	case config.ScaleMega:
+		scale = network.UnitScaleMega
+	case config.ScaleGiga:
+		scale = network.UnitScaleGiga
 	}
-	return network.FormatSpeed(bytesPerSec)
+	dec := network.AutoDecimals
+	switch cfg.SpeedDecimals {
+	case config.Decimals0:
+		dec = 0
+	case config.Decimals1:
+		dec = 1
+	case config.Decimals2:
+		dec = 2
+	}
+	return network.FormatOptions{
+		Scale:    scale,
+		Decimals: dec,
+	}
+}
+
+func (a *App) formatRate(bytesPerSec float64) network.FormattedSpeed {
+	opts := formatOptionsFromConfig(a.cfg)
+	if a.cfg.SpeedUnit == config.UnitBits {
+		return network.FormatSpeedBitsWithOptions(bytesPerSec, opts)
+	}
+	return network.FormatSpeedWithOptions(bytesPerSec, opts)
 }
 
 func (a *App) updateTrayTooltip() {
@@ -1155,8 +1181,26 @@ func (a *App) measureColumns(dpi uint32, fontPx, unitFontPx, iconSize int32) (in
 		indW = int32(math.Ceil(float64(maxW))) + scaleDPIInt(1, dpi)
 	}
 
+	valSamples := []string{"999.9", "888.8", "1023", "88.8", "8.88"}
+	if a.cfg.SpeedScale != config.ScaleAuto || a.cfg.SpeedDecimals != config.DecimalsAuto {
+		switch {
+		case a.cfg.SpeedScale == config.ScaleKilo && a.cfg.SpeedDecimals == config.Decimals2:
+			valSamples = []string{"9999.99", "8888.88"}
+		case a.cfg.SpeedScale == config.ScaleKilo && a.cfg.SpeedDecimals == config.Decimals1:
+			valSamples = []string{"9999.9", "8888.8"}
+		case a.cfg.SpeedScale == config.ScaleKilo:
+			valSamples = []string{"9999", "8888", "99.9", "9.99"}
+		case a.cfg.SpeedDecimals == config.Decimals2:
+			valSamples = []string{"999.99", "888.88", "1023.99"}
+		case a.cfg.SpeedDecimals == config.Decimals1:
+			valSamples = []string{"999.9", "888.8", "1023.9"}
+		case a.cfg.SpeedDecimals == config.Decimals0:
+			valSamples = []string{"999", "1023"}
+		}
+	}
+
 	var maxValW float32
-	for _, sample := range []string{"999.9", "888.8", "1023", "88.8", "8.88"} {
+	for _, sample := range valSamples {
 		w, _ := gpMeasureString(gfx, font, strFmt, sample)
 		if w > maxValW {
 			maxValW = w
@@ -1166,6 +1210,14 @@ func (a *App) measureColumns(dpi uint32, fontPx, unitFontPx, iconSize int32) (in
 	unitLabels := []string{"B/s", "KB/s", "MB/s", "GB/s"}
 	if a.cfg.SpeedUnit == config.UnitBits {
 		unitLabels = []string{"bps", "Kbps", "Mbps", "Gbps"}
+	}
+	switch a.cfg.SpeedScale {
+	case config.ScaleKilo:
+		unitLabels = unitLabels[1:2]
+	case config.ScaleMega:
+		unitLabels = unitLabels[2:3]
+	case config.ScaleGiga:
+		unitLabels = unitLabels[3:4]
 	}
 
 	unitFont := font
@@ -2158,6 +2210,22 @@ func (a *App) openContextMenu() {
 		next.SpeedUnit = config.UnitBytes
 	case cmdUnitBits:
 		next.SpeedUnit = config.UnitBits
+	case cmdScaleAuto:
+		next.SpeedScale = config.ScaleAuto
+	case cmdScaleKilo:
+		next.SpeedScale = config.ScaleKilo
+	case cmdScaleMega:
+		next.SpeedScale = config.ScaleMega
+	case cmdScaleGiga:
+		next.SpeedScale = config.ScaleGiga
+	case cmdDecAuto:
+		next.SpeedDecimals = config.DecimalsAuto
+	case cmdDec0:
+		next.SpeedDecimals = config.Decimals0
+	case cmdDec1:
+		next.SpeedDecimals = config.Decimals1
+	case cmdDec2:
+		next.SpeedDecimals = config.Decimals2
 	case cmdArrowClassic:
 		next.LabelStyle = config.LabelArrows
 		next.ArrowStyle = config.ArrowClassic
@@ -2225,6 +2293,12 @@ func (a *App) applyConfig(next config.Config, save bool) {
 	}
 	if !config.ValidSpeedUnit(next.SpeedUnit) {
 		next.SpeedUnit = a.cfg.SpeedUnit
+	}
+	if !config.ValidSpeedScale(next.SpeedScale) {
+		next.SpeedScale = a.cfg.SpeedScale
+	}
+	if !config.ValidSpeedDecimals(next.SpeedDecimals) {
+		next.SpeedDecimals = a.cfg.SpeedDecimals
 	}
 	if !config.ValidLabelStyle(next.LabelStyle) {
 		next.LabelStyle = a.cfg.LabelStyle

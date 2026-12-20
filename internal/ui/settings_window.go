@@ -89,6 +89,15 @@ const (
 	actLayoutCompact
 	actUnitBytes
 	actUnitBits
+	actCustomizeAdvancedToggle
+	actScaleAuto
+	actScaleKilo
+	actScaleMega
+	actScaleGiga
+	actDecAuto
+	actDec0
+	actDec1
+	actDec2
 	actPosTray
 	actPosLeft
 	actPosCustom
@@ -259,11 +268,12 @@ type SettingsWindow struct {
 	fontPickerVisible  int
 	fontPickerTotal    int
 
-	labelPickerOpen    bool
-	hoveredLabelIdx    int
-	labelTriggerBounds rect
-	previewBgOverride  int
-	labelArrowCache    []labelArrowBitmapPair
+	labelPickerOpen       bool
+	hoveredLabelIdx       int
+	labelTriggerBounds    rect
+	previewBgOverride     int
+	labelArrowCache       []labelArrowBitmapPair
+	customizeAdvancedOpen bool
 
 	historyMode     historyViewMode
 	historyExpanded bool
@@ -1498,6 +1508,26 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		cfg.SpeedUnit = config.UnitBytes
 	case actUnitBits:
 		cfg.SpeedUnit = config.UnitBits
+	case actCustomizeAdvancedToggle:
+		w.customizeAdvancedOpen = !w.customizeAdvancedOpen
+		w.invalidate()
+		return
+	case actScaleAuto:
+		cfg.SpeedScale = config.ScaleAuto
+	case actScaleKilo:
+		cfg.SpeedScale = config.ScaleKilo
+	case actScaleMega:
+		cfg.SpeedScale = config.ScaleMega
+	case actScaleGiga:
+		cfg.SpeedScale = config.ScaleGiga
+	case actDecAuto:
+		cfg.SpeedDecimals = config.DecimalsAuto
+	case actDec0:
+		cfg.SpeedDecimals = config.Decimals0
+	case actDec1:
+		cfg.SpeedDecimals = config.Decimals1
+	case actDec2:
+		cfg.SpeedDecimals = config.Decimals2
 	case actPosTray:
 		if cfg.WidgetPosition == config.PositionCustom {
 			cfg.PositionOffsetX = 0
@@ -3322,6 +3352,8 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		cfg.ArrowStyle = def.ArrowStyle
 		cfg.Layout = def.Layout
 		cfg.SpeedUnit = def.SpeedUnit
+		cfg.SpeedScale = def.SpeedScale
+		cfg.SpeedDecimals = def.SpeedDecimals
 		cfg.FontFamily = def.FontFamily
 		cfg.FontWeight = def.FontWeight
 		cfg.FontItalic = def.FontItalic
@@ -3338,6 +3370,7 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		w.fontPickerOpen = false
 		w.fontSearch = ""
 		w.labelPickerOpen = false
+		w.customizeAdvancedOpen = false
 		w.app.ApplyConfig(cfg)
 	}
 }

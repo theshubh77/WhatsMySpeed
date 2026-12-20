@@ -94,6 +94,47 @@ func formatOpacityLabel(opacity int) string {
 	return fmt.Sprintf("%d%%", config.NormalizeWidgetOpacity(opacity))
 }
 
+func unitTierLabel(unit config.SpeedUnit, scale config.SpeedScale) string {
+	switch scale {
+	case config.ScaleKilo:
+		if unit == config.UnitBits {
+			return "Kbps"
+		}
+		return "KB/s"
+	case config.ScaleMega:
+		if unit == config.UnitBits {
+			return "Mbps"
+		}
+		return "MB/s"
+	case config.ScaleGiga:
+		if unit == config.UnitBits {
+			return "Gbps"
+		}
+		return "GB/s"
+	default:
+		return "Auto"
+	}
+}
+
+func formatAdvancedUnitSummary(cfg config.Config) string {
+	parts := make([]string, 0, 2)
+	if cfg.SpeedScale != config.ScaleAuto {
+		parts = append(parts, unitTierLabel(cfg.SpeedUnit, cfg.SpeedScale))
+	}
+	switch cfg.SpeedDecimals {
+	case config.Decimals0:
+		parts = append(parts, "0")
+	case config.Decimals1:
+		parts = append(parts, "0.1")
+	case config.Decimals2:
+		parts = append(parts, "0.12")
+	}
+	if len(parts) == 0 {
+		return "Auto"
+	}
+	return strings.Join(parts, ", ")
+}
+
 func formatSpacingLabel(val int) string {
 	if val < 0 {
 		return "Auto"
@@ -734,8 +775,11 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 
 	curY := startY
 
-	// Card 1: Display, Layout, Label (Phosphor icon dropdown), Unit
-	c1H := s(226)
+	// Card 1: Display, Layout, Label (Phosphor icon dropdown), Unit, collapsible Advanced formatting
+	c1H := s(266)
+	if w.customizeAdvancedOpen {
+		c1H = s(362)
+	}
 	drawCard(marginX, curY, cardW, c1H, s(16))
 	gpDrawString(gfx, w.fontCaps, fmtNear, bMuted, "CONTENT & LAYOUT", gpRectF{
 		X: float32(marginX + s(16)), Y: float32(curY + s(10)), Width: float32(s(180)), Height: float32(s(16)),
@@ -773,6 +817,75 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 		{action: actUnitBytes, label: "Bytes/s (MB/s)", selected: cfg.SpeedUnit == config.UnitBytes},
 		{action: actUnitBits, label: "Bits/s (Mbps)", selected: cfg.SpeedUnit == config.UnitBits},
 	})
+
+	y += rowStep - s(2)
+	advBarH := s(32)
+	advBounds := rect{Left: marginX + s(16), Top: y, Right: marginX + cardW - s(16), Bottom: y + advBarH}
+	w.appendControlInView(uiControl{
+		action:   actCustomizeAdvancedToggle,
+		bounds:   advBounds,
+		label:    "Advanced",
+		selected: w.customizeAdvancedOpen,
+	}, &scrollClip)
+	advDy := w.fillAnimatedRoundedRect(gfx, bPill, pal.pillBG, pal.pillHoverBG, pal.isLight, actCustomizeAdvancedToggle, "", dpi, advBounds.Left, advBounds.Top, advBounds.Width(), advBounds.Height(), s(10))
+	advTitleBr := bMuted
+	if w.customizeAdvancedOpen || w.hoveredAct == actCustomizeAdvancedToggle {
+		advTitleBr = bText
+	}
+	gpDrawString(gfx, w.fontSmall, fmtNear, advTitleBr, "Advanced", gpRectF{
+		X: float32(advBounds.Left + s(12)), Y: float32(advBounds.Top + advDy), Width: float32(s(120)), Height: float32(advBarH),
+	})
+	advSummary := formatAdvancedUnitSummary(cfg)
+	advCustom := cfg.SpeedScale != config.ScaleAuto || cfg.SpeedDecimals != config.DecimalsAuto
+	advSumBr := bMuted
+	if advCustom {
+		advSumBr = bCyan
+	}
+	chevW := s(9)
+	chevH := s(5)
+	chevX := advBounds.Right - s(12) - chevW
+	chevY := advBounds.Top + advDy + (advBarH-chevH)/2
+	if w.customizeAdvancedOpen {
+		// Point upward when expanded.
+		upChevPoly := []gpPointI{
+			{X: 12, Y: 72}, {X: 50, Y: 32}, {X: 88, Y: 72},
+			{X: 96, Y: 62}, {X: 50, Y: 14}, {X: 4, Y: 62},
+		}
+		gpFillScaledPolygon(gfx, bCyan, upChevPoly, 100, chevX, chevY, chevW, chevH)
+	} else {
+		gpFillScaledPolygon(gfx, advSumBr, downChevronGlyphPoly, 100, chevX, chevY, chevW, chevH)
+	}
+	if fmtRight, err := gpCreateTypographicStringFormat(gpStringAlignmentFar, gpStringAlignmentCenter); err == nil && fmtRight != 0 {
+		sumRight := chevX - s(8)
+		sumLeft := advBounds.Left + s(130)
+		gpDrawString(gfx, w.fontCaption, fmtRight, advSumBr, advSummary, gpRectF{
+			X: float32(sumLeft), Y: float32(advBounds.Top + advDy), Width: float32(sumRight - sumLeft), Height: float32(advBarH),
+		})
+		_, _, _ = procGdipDeleteStringFormat.Call(fmtRight)
+	} else {
+		sumWF, _ := gpMeasureString(gfx, w.fontCaption, fmtTypo, advSummary)
+		sumW := int32(math.Ceil(float64(sumWF))) + s(12)
+		gpDrawString(gfx, w.fontCaption, fmtTypo, advSumBr, advSummary, gpRectF{
+			X: float32(chevX - s(8) - sumW), Y: float32(advBounds.Top + advDy), Width: float32(sumW), Height: float32(advBarH),
+		})
+	}
+
+	if w.customizeAdvancedOpen {
+		y += advBarH + s(12)
+		drawEqualPillsRow(y, "Lock Unit", false, []uiControl{
+			{action: actScaleAuto, label: "Auto", selected: cfg.SpeedScale == config.ScaleAuto},
+			{action: actScaleKilo, label: unitTierLabel(cfg.SpeedUnit, config.ScaleKilo), selected: cfg.SpeedScale == config.ScaleKilo},
+			{action: actScaleMega, label: unitTierLabel(cfg.SpeedUnit, config.ScaleMega), selected: cfg.SpeedScale == config.ScaleMega},
+			{action: actScaleGiga, label: unitTierLabel(cfg.SpeedUnit, config.ScaleGiga), selected: cfg.SpeedScale == config.ScaleGiga},
+		})
+		y += rowStep
+		drawEqualPillsRow(y, "Decimals", false, []uiControl{
+			{action: actDecAuto, label: "Auto", selected: cfg.SpeedDecimals == config.DecimalsAuto},
+			{action: actDec0, label: "0", selected: cfg.SpeedDecimals == config.Decimals0},
+			{action: actDec1, label: "0.1", selected: cfg.SpeedDecimals == config.Decimals1},
+			{action: actDec2, label: "0.12", selected: cfg.SpeedDecimals == config.Decimals2},
+		})
+	}
 
 	curY += c1H + s(12)
 

@@ -24,15 +24,44 @@ var (
 	dataSizeUnits = []string{"B", "KB", "MB", "GB", "TB"}
 )
 
+// AutoDecimals preserves dynamic decimal precision based on value magnitude.
+const AutoDecimals = -1
+
+// UnitScale controls whether a speed readout auto-scales or stays locked to a fixed tier.
+type UnitScale int
+
+const (
+	UnitScaleAuto UnitScale = iota
+	UnitScaleKilo
+	UnitScaleMega
+	UnitScaleGiga
+)
+
+// FormatOptions customizes unit locking and decimal precision for live speed readouts.
+type FormatOptions struct {
+	Scale    UnitScale
+	Decimals int
+}
+
 // FormatSpeed scales bytesPerSec across B/s, KB/s, MB/s, and GB/s (binary 1024 steps).
 func FormatSpeed(bytesPerSec float64) FormattedSpeed {
 	return formatRate(bytesPerSec, 1024.0, byteUnits)
+}
+
+// FormatSpeedWithOptions formats bytesPerSec in bytes/sec units using optional fixed scale and decimals.
+func FormatSpeedWithOptions(bytesPerSec float64, opts FormatOptions) FormattedSpeed {
+	return formatRateWithOptions(bytesPerSec, 1024.0, byteUnits, opts)
 }
 
 // FormatSpeedBits converts bytesPerSec into bits/sec and scales across bps, Kbps, Mbps, and Gbps
 // using SI decimal 1000 steps matching ISP plans, speed tests, and Windows Task Manager.
 func FormatSpeedBits(bytesPerSec float64) FormattedSpeed {
 	return formatRate(bytesPerSec*8.0, 1000.0, bitUnits)
+}
+
+// FormatSpeedBitsWithOptions formats bytesPerSec in bits/sec units using optional fixed scale and decimals.
+func FormatSpeedBitsWithOptions(bytesPerSec float64, opts FormatOptions) FormattedSpeed {
+	return formatRateWithOptions(bytesPerSec*8.0, 1000.0, bitUnits, opts)
 }
 
 // FormatBytes formats an accumulated byte count cleanly across B, KB, MB, GB, and TB (binary 1024 steps).
@@ -88,4 +117,102 @@ func formatRate(val, step float64, units []string) FormattedSpeed {
 		Value: numStr,
 		Unit:  units[unitIdx],
 	}
+}
+
+func formatRateWithOptions(val, step float64, units []string, opts FormatOptions) FormattedSpeed {
+	if opts.Scale == UnitScaleAuto && opts.Decimals < 0 {
+		return formatRate(val, step, units)
+	}
+	if len(units) == 0 {
+		return FormattedSpeed{Value: "0", Unit: "B/s"}
+	}
+
+	dec := opts.Decimals
+	if dec >= 0 {
+		if dec > 2 {
+			dec = 2
+		}
+	}
+
+	if opts.Scale != UnitScaleAuto {
+		unitIdx := 0
+		switch opts.Scale {
+		case UnitScaleKilo:
+			unitIdx = 1
+		case UnitScaleMega:
+			unitIdx = 2
+		case UnitScaleGiga:
+			unitIdx = 3
+		}
+		if unitIdx >= len(units) {
+			unitIdx = len(units) - 1
+		}
+		if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+			val = 0
+		} else {
+			val /= math.Pow(step, float64(unitIdx))
+		}
+		if dec >= 0 {
+			return FormattedSpeed{
+				Value: formatFixedDecimals(val, dec),
+				Unit:  units[unitIdx],
+			}
+		}
+		return FormattedSpeed{
+			Value: formatAutoDecimals(val),
+			Unit:  units[unitIdx],
+		}
+	}
+
+	// Auto unit scale with fixed decimal precision.
+	if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+		return FormattedSpeed{
+			Value: formatFixedDecimals(0, dec),
+			Unit:  units[0],
+		}
+	}
+
+	unitIdx := 0
+	for unitIdx < len(units)-1 && val >= step {
+		val /= step
+		unitIdx++
+	}
+	if unitIdx < len(units)-1 && roundToDecimals(val, dec) >= step {
+		val /= step
+		unitIdx++
+	}
+	return FormattedSpeed{
+		Value: formatFixedDecimals(val, dec),
+		Unit:  units[unitIdx],
+	}
+}
+
+func formatAutoDecimals(val float64) string {
+	switch {
+	case val < 9.995:
+		return formatFixedDecimals(val, 2)
+	case val < 99.95:
+		return formatFixedDecimals(val, 1)
+	default:
+		return formatFixedDecimals(val, 0)
+	}
+}
+
+func formatFixedDecimals(val float64, dec int) string {
+	if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+		val = 0
+	}
+	rounded := roundToDecimals(val, dec)
+	if rounded <= 0 {
+		rounded = 0
+	}
+	return fmt.Sprintf("%.*f", dec, rounded)
+}
+
+func roundToDecimals(val float64, dec int) float64 {
+	if dec <= 0 {
+		return math.Round(val)
+	}
+	pow := math.Pow(10, float64(dec))
+	return math.Round(val*pow) / pow
 }

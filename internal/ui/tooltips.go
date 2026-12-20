@@ -97,6 +97,24 @@ func controlTooltipText(act controlAction, dataStr string, cfg config.Config, ru
 		return "Display speeds in B/s, KB/s, MB/s, GB/s"
 	case actUnitBits:
 		return "Display speeds in bps, Kbps, Mbps, Gbps"
+	case actCustomizeAdvancedToggle:
+		return "Show or hide unit lock and decimal digit options"
+	case actScaleAuto:
+		return "Automatically switch speed units as speed changes"
+	case actScaleKilo:
+		return "Keep live speed locked to " + unitTierLabel(cfg.SpeedUnit, config.ScaleKilo)
+	case actScaleMega:
+		return "Keep live speed locked to " + unitTierLabel(cfg.SpeedUnit, config.ScaleMega)
+	case actScaleGiga:
+		return "Keep live speed locked to " + unitTierLabel(cfg.SpeedUnit, config.ScaleGiga)
+	case actDecAuto:
+		return "Adjust decimal digits automatically for readability"
+	case actDec0:
+		return "Show whole numbers only (for example, 12)"
+	case actDec1:
+		return "Show one decimal digit (for example, 12.3)"
+	case actDec2:
+		return "Show two decimal digits (for example, 12.34)"
 
 	// Customize tab: typography and surface
 	case actFontDropdown:
