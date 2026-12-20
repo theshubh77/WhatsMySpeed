@@ -81,6 +81,7 @@ type popupMenuLevel struct {
 	items       []menuItemSpec
 	layout      menuLayout
 	hoveredIdx  int
+	openSubIdx  int
 	tracking    bool
 	hasDWMRound bool
 
@@ -91,15 +92,13 @@ type popupMenuLevel struct {
 }
 
 type popupMenuSession struct {
-	ownerHWND  uintptr
-	dpi        uint32
-	fontName   string
-	pal        menuPalette
-	main       *popupMenuLevel
-	sub        *popupMenuLevel
-	openSubIdx int
-	chosenID   uint32
-	done       bool
+	ownerHWND uintptr
+	dpi       uint32
+	fontName  string
+	pal       menuPalette
+	levels    []*popupMenuLevel
+	chosenID  uint32
+	done      bool
 }
 
 func resolveMenuPalette(cfg config.Config) menuPalette {
@@ -574,83 +573,117 @@ func createPopupMenuLevel(items []menuItemSpec, dpi uint32, fontName string, pal
 		items:       items,
 		layout:      ml,
 		hoveredIdx:  -1,
+		openSubIdx:  -1,
 		hasDWMRound: hasRound,
 	}, nil
 }
 
-func (s *popupMenuSession) levelForHWND(hwnd uintptr) (*popupMenuLevel, bool) {
-	if s.main != nil && hwnd == s.main.hwnd {
-		return s.main, true
+func (s *popupMenuSession) depthForHWND(hwnd uintptr) (*popupMenuLevel, int) {
+	for i, lvl := range s.levels {
+		if lvl != nil && lvl.hwnd == hwnd {
+			return lvl, i
+		}
 	}
-	if s.sub != nil && hwnd == s.sub.hwnd {
-		return s.sub, false
-	}
-	return nil, false
+	return nil, -1
 }
 
 func (s *popupMenuSession) isOwnMenuHWND(hwnd uintptr) bool {
-	return (s.main != nil && hwnd == s.main.hwnd) || (s.sub != nil && hwnd == s.sub.hwnd)
+	_, depth := s.depthForHWND(hwnd)
+	return depth >= 0
 }
 
-func (s *popupMenuSession) invalidateMain() {
-	if s.main != nil && s.main.hwnd != 0 {
-		_, _, _ = procInvalidateRect.Call(s.main.hwnd, 0, 0)
+func (s *popupMenuSession) topLevel() (*popupMenuLevel, int) {
+	if len(s.levels) == 0 {
+		return nil, -1
 	}
+	idx := len(s.levels) - 1
+	return s.levels[idx], idx
 }
 
-func (s *popupMenuSession) closeSubmenu() {
-	if s.main != nil && s.main.hwnd != 0 {
-		_, _, _ = procKillTimer.Call(s.main.hwnd, timerMenuSubOpenID)
-		_, _, _ = procKillTimer.Call(s.main.hwnd, timerMenuSubCloseID)
+func (s *popupMenuSession) hasDescendantHover(depth int) bool {
+	for i := depth + 1; i < len(s.levels); i++ {
+		if s.levels[i] != nil && s.levels[i].hoveredIdx >= 0 {
+			return true
+		}
 	}
-	if s.sub != nil {
-		s.sub.destroy()
-		s.sub = nil
-	}
-	if s.openSubIdx != -1 {
-		s.openSubIdx = -1
-		s.invalidateMain()
-	}
+	return false
 }
 
-func (s *popupMenuSession) openSubmenuForIdx(idx int, selectFirst bool) {
-	if s.main == nil || idx < 0 || idx >= len(s.main.items) {
+func (s *popupMenuSession) closeFromDepth(minDepth int) {
+	if minDepth < 1 {
+		minDepth = 1
+	}
+	if minDepth-1 < len(s.levels) && s.levels[minDepth-1] != nil {
+		parent := s.levels[minDepth-1]
+		if parent.hwnd != 0 {
+			_, _, _ = procKillTimer.Call(parent.hwnd, timerMenuSubOpenID)
+			_, _, _ = procKillTimer.Call(parent.hwnd, timerMenuSubCloseID)
+		}
+		if parent.openSubIdx != -1 {
+			parent.openSubIdx = -1
+			if parent.hwnd != 0 {
+				_, _, _ = procInvalidateRect.Call(parent.hwnd, 0, 0)
+			}
+		}
+	}
+	if minDepth >= len(s.levels) {
 		return
 	}
-	spec := s.main.items[idx]
+	for i := len(s.levels) - 1; i >= minDepth; i-- {
+		lvl := s.levels[i]
+		if lvl != nil {
+			if lvl.hwnd != 0 {
+				_, _, _ = procKillTimer.Call(lvl.hwnd, timerMenuSubOpenID)
+				_, _, _ = procKillTimer.Call(lvl.hwnd, timerMenuSubCloseID)
+			}
+			lvl.destroy()
+		}
+	}
+	s.levels = s.levels[:minDepth]
+}
+
+func (s *popupMenuSession) openSubmenuAtDepth(depth, idx int, selectFirst bool) {
+	if depth < 0 || depth >= len(s.levels) {
+		return
+	}
+	parent := s.levels[depth]
+	if parent == nil || idx < 0 || idx >= len(parent.items) {
+		return
+	}
+	spec := parent.items[idx]
 	if len(spec.children) == 0 {
 		return
 	}
-	if s.sub != nil && s.openSubIdx == idx {
+	if depth+1 < len(s.levels) && parent.openSubIdx == idx {
 		if selectFirst {
-			s.moveSelection(s.sub, 1)
+			s.moveSelection(s.levels[depth+1], 1)
 		}
 		return
 	}
-	s.closeSubmenu()
+	s.closeFromDepth(depth + 1)
 
-	parentRect, ok := getWindowRect(s.main.hwnd)
+	parentRect, ok := getWindowRect(parent.hwnd)
 	if !ok {
 		return
 	}
 	subLayout := measurePopupMenu(spec.children, s.dpi, s.fontName)
-	mon, ok := monitorBoundsForWindow(s.main.hwnd)
+	mon, ok := monitorBoundsForWindow(parent.hwnd)
 	if !ok {
 		mon = rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080}
 	}
 	itemLocal := rect{
 		Left:   0,
-		Top:    s.main.layout.itemTops[idx],
-		Right:  s.main.layout.width,
-		Bottom: s.main.layout.itemBottoms[idx],
+		Top:    parent.layout.itemTops[idx],
+		Right:  parent.layout.width,
+		Bottom: parent.layout.itemBottoms[idx],
 	}
-	sx, sy := computeSubmenuPos(parentRect, itemLocal, subLayout.width, subLayout.height, mon, s.main.layout.padY, s.dpi)
+	sx, sy := computeSubmenuPos(parentRect, itemLocal, subLayout.width, subLayout.height, mon, parent.layout.padY, s.dpi)
 	sub, err := createPopupMenuLevel(spec.children, s.dpi, s.fontName, s.pal, sx, sy, true)
 	if err != nil {
 		return
 	}
-	s.sub = sub
-	s.openSubIdx = idx
+	s.levels = append(s.levels, sub)
+	parent.openSubIdx = idx
 	if selectFirst {
 		for i, ch := range sub.items {
 			if !ch.isSep {
@@ -659,7 +692,9 @@ func (s *popupMenuSession) openSubmenuForIdx(idx int, selectFirst bool) {
 			}
 		}
 	}
-	s.invalidateMain()
+	if parent.hwnd != 0 {
+		_, _, _ = procInvalidateRect.Call(parent.hwnd, 0, 0)
+	}
 	_, _, _ = procSetWindowPos.Call(sub.hwnd, hwndTopmost, uintptr(sx), uintptr(sy), uintptr(sub.layout.width), uintptr(sub.layout.height), swpNoActivate|swpShowWindow)
 }
 
@@ -691,11 +726,9 @@ func (s *popupMenuSession) dismiss() {
 		return
 	}
 	s.done = true
-	s.closeSubmenu()
-	if s.main != nil {
-		if s.main.hwnd != 0 {
-			_, _, _ = procPostMessageW.Call(s.main.hwnd, wmNull, 0, 0)
-		}
+	s.closeFromDepth(1)
+	if len(s.levels) > 0 && s.levels[0] != nil && s.levels[0].hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(s.levels[0].hwnd, wmNull, 0, 0)
 	}
 }
 
@@ -708,11 +741,12 @@ func popupMenuWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 		ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(message), wParam, lParam)
 		return ret
 	}
-	lvl, isMain := sess.levelForHWND(hwnd)
-	if lvl == nil {
+	lvl, depth := sess.depthForHWND(hwnd)
+	if lvl == nil || depth < 0 {
 		ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(message), wParam, lParam)
 		return ret
 	}
+	isMain := depth == 0
 
 	switch message {
 	case wmMouseActivate:
@@ -727,11 +761,7 @@ func popupMenuWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 		var ps paintStruct
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		if hdc != 0 {
-			activeParent := -1
-			if isMain {
-				activeParent = sess.openSubIdx
-			}
-			lvl.paint(hdc, sess.pal, sess.dpi, sess.fontName, activeParent)
+			lvl.paint(hdc, sess.pal, sess.dpi, sess.fontName, lvl.openSubIdx)
 			_, _, _ = procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		}
 		return 0
@@ -746,24 +776,24 @@ func popupMenuWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 			ok, _, _ := procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			lvl.tracking = ok != 0
 		}
-		if !isMain && sess.main != nil && sess.main.hwnd != 0 {
-			_, _, _ = procKillTimer.Call(sess.main.hwnd, timerMenuSubCloseID)
+		for i := 0; i <= depth; i++ {
+			if anc := sess.levels[i]; anc != nil && anc.hwnd != 0 {
+				_, _, _ = procKillTimer.Call(anc.hwnd, timerMenuSubCloseID)
+			}
 		}
 		y := int32(int16((lParam >> 16) & 0xFFFF))
 		idx := lvl.hitTest(y)
 		if idx != lvl.hoveredIdx {
 			lvl.hoveredIdx = idx
 			_, _, _ = procInvalidateRect.Call(hwnd, 0, 0)
-			if isMain {
-				_, _, _ = procKillTimer.Call(sess.main.hwnd, timerMenuSubOpenID)
-				_, _, _ = procKillTimer.Call(sess.main.hwnd, timerMenuSubCloseID)
-				if idx >= 0 && len(lvl.items[idx].children) > 0 {
-					if sess.openSubIdx != idx {
-						_, _, _ = procSetTimer.Call(sess.main.hwnd, timerMenuSubOpenID, menuHoverDelayMs, 0)
-					}
-				} else if sess.sub != nil {
-					_, _, _ = procSetTimer.Call(sess.main.hwnd, timerMenuSubCloseID, menuHoverDelayMs, 0)
+			_, _, _ = procKillTimer.Call(hwnd, timerMenuSubOpenID)
+			_, _, _ = procKillTimer.Call(hwnd, timerMenuSubCloseID)
+			if idx >= 0 && len(lvl.items[idx].children) > 0 {
+				if lvl.openSubIdx != idx {
+					_, _, _ = procSetTimer.Call(hwnd, timerMenuSubOpenID, menuHoverDelayMs, 0)
 				}
+			} else if lvl.openSubIdx != -1 {
+				_, _, _ = procSetTimer.Call(hwnd, timerMenuSubCloseID, menuHoverDelayMs, 0)
 			}
 		}
 		return 0
@@ -774,24 +804,20 @@ func popupMenuWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 			lvl.hoveredIdx = -1
 			_, _, _ = procInvalidateRect.Call(hwnd, 0, 0)
 		}
-		if isMain && sess.sub != nil {
-			_, _, _ = procKillTimer.Call(sess.main.hwnd, timerMenuSubOpenID)
-		}
+		_, _, _ = procKillTimer.Call(hwnd, timerMenuSubOpenID)
 		return 0
 
 	case wmTimer:
-		if isMain {
-			switch wParam {
-			case timerMenuSubOpenID:
-				_, _, _ = procKillTimer.Call(sess.main.hwnd, timerMenuSubOpenID)
-				if lvl.hoveredIdx >= 0 && len(lvl.items[lvl.hoveredIdx].children) > 0 {
-					sess.openSubmenuForIdx(lvl.hoveredIdx, false)
-				}
-			case timerMenuSubCloseID:
-				_, _, _ = procKillTimer.Call(sess.main.hwnd, timerMenuSubCloseID)
-				if sess.sub != nil && sess.sub.hoveredIdx < 0 && lvl.hoveredIdx != sess.openSubIdx {
-					sess.closeSubmenu()
-				}
+		switch wParam {
+		case timerMenuSubOpenID:
+			_, _, _ = procKillTimer.Call(hwnd, timerMenuSubOpenID)
+			if lvl.hoveredIdx >= 0 && lvl.hoveredIdx < len(lvl.items) && len(lvl.items[lvl.hoveredIdx].children) > 0 {
+				sess.openSubmenuAtDepth(depth, lvl.hoveredIdx, false)
+			}
+		case timerMenuSubCloseID:
+			_, _, _ = procKillTimer.Call(hwnd, timerMenuSubCloseID)
+			if depth+1 < len(sess.levels) && !sess.hasDescendantHover(depth) && lvl.hoveredIdx != lvl.openSubIdx {
+				sess.closeFromDepth(depth + 1)
 			}
 		}
 		return 0
@@ -799,8 +825,8 @@ func popupMenuWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 	case wmLButtonDown, wmRButtonDown:
 		y := int32(int16((lParam >> 16) & 0xFFFF))
 		idx := lvl.hitTest(y)
-		if isMain && idx >= 0 && len(lvl.items[idx].children) > 0 {
-			sess.openSubmenuForIdx(idx, false)
+		if idx >= 0 && len(lvl.items[idx].children) > 0 {
+			sess.openSubmenuAtDepth(depth, idx, false)
 		}
 		return 0
 
@@ -810,9 +836,7 @@ func popupMenuWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 		if idx >= 0 {
 			spec := lvl.items[idx]
 			if len(spec.children) > 0 {
-				if isMain {
-					sess.openSubmenuForIdx(idx, false)
-				}
+				sess.openSubmenuAtDepth(depth, idx, false)
 				return 0
 			}
 			if !spec.isSep && spec.id != 0 {
@@ -825,44 +849,32 @@ func popupMenuWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 	case wmKeyDown:
 		switch wParam {
 		case vkEscape:
-			if sess.sub != nil {
-				sess.closeSubmenu()
+			if len(sess.levels) > 1 {
+				sess.closeFromDepth(len(sess.levels) - 1)
 			} else {
 				sess.dismiss()
 			}
 		case vkLeft:
-			if sess.sub != nil {
-				sess.closeSubmenu()
+			if len(sess.levels) > 1 {
+				sess.closeFromDepth(len(sess.levels) - 1)
 			}
 		case vkRight:
-			if sess.sub == nil && sess.main.hoveredIdx >= 0 && len(sess.main.items[sess.main.hoveredIdx].children) > 0 {
-				sess.openSubmenuForIdx(sess.main.hoveredIdx, true)
+			if top, topDepth := sess.topLevel(); top != nil && top.hoveredIdx >= 0 && len(top.items[top.hoveredIdx].children) > 0 {
+				sess.openSubmenuAtDepth(topDepth, top.hoveredIdx, true)
 			}
 		case vkUp:
-			target := sess.main
-			if sess.sub != nil {
-				target = sess.sub
+			if top, _ := sess.topLevel(); top != nil {
+				sess.moveSelection(top, -1)
 			}
-			sess.moveSelection(target, -1)
 		case vkDown:
-			target := sess.main
-			if sess.sub != nil {
-				target = sess.sub
+			if top, _ := sess.topLevel(); top != nil {
+				sess.moveSelection(top, 1)
 			}
-			sess.moveSelection(target, 1)
 		case vkReturn, vkSpace:
-			target := sess.main
-			targetIsMain := true
-			if sess.sub != nil {
-				target = sess.sub
-				targetIsMain = false
-			}
-			if target.hoveredIdx >= 0 && target.hoveredIdx < len(target.items) {
-				spec := target.items[target.hoveredIdx]
+			if top, topDepth := sess.topLevel(); top != nil && top.hoveredIdx >= 0 && top.hoveredIdx < len(top.items) {
+				spec := top.items[top.hoveredIdx]
 				if len(spec.children) > 0 {
-					if targetIsMain {
-						sess.openSubmenuForIdx(target.hoveredIdx, true)
-					}
+					sess.openSubmenuAtDepth(topDepth, top.hoveredIdx, true)
 				} else if !spec.isSep && spec.id != 0 {
 					sess.chosenID = spec.id
 					sess.dismiss()
@@ -904,18 +916,17 @@ func showCustomPopupMenu(ownerHWND uintptr, anchor point, dpi uint32, fontName s
 	mx, my := computeMainMenuPos(anchor, mainLayout.width, mainLayout.height, mon, dpi)
 
 	sess := &popupMenuSession{
-		ownerHWND:  ownerHWND,
-		dpi:        dpi,
-		fontName:   fontName,
-		pal:        pal,
-		openSubIdx: -1,
+		ownerHWND: ownerHWND,
+		dpi:       dpi,
+		fontName:  fontName,
+		pal:       pal,
 	}
 
 	mainLvl, err := createPopupMenuLevel(items, dpi, fontName, pal, mx, my, false)
 	if err != nil {
 		return 0
 	}
-	sess.main = mainLvl
+	sess.levels = []*popupMenuLevel{mainLvl}
 
 	activeMenuMu.Lock()
 	prev := activeMenu
@@ -926,9 +937,10 @@ func showCustomPopupMenu(ownerHWND uintptr, anchor point, dpi uint32, fontName s
 	}
 
 	defer func() {
-		sess.closeSubmenu()
-		if sess.main != nil {
-			sess.main.destroy()
+		sess.closeFromDepth(1)
+		if len(sess.levels) > 0 && sess.levels[0] != nil {
+			sess.levels[0].destroy()
+			sess.levels = nil
 		}
 		activeMenuMu.Lock()
 		if activeMenu == sess {

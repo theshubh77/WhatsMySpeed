@@ -3892,4 +3892,122 @@ func TestCustomizeAdvancedUnitAndDecimalsUX(t *testing.T) {
 		t.Fatalf("expected reset to restore auto/auto and collapse Advanced: scale=%q dec=%q open=%v",
 			app.cfg.SpeedScale, app.cfg.SpeedDecimals, sw.customizeAdvancedOpen)
 	}
+
+	// Closing animation renders submenu smoothly without emitting clickable controls.
+	sw.customizeAdvancedOpen = false
+	sw.advancedAnim = tweenState{pos: 0.55, from: 1.0, target: 0.0, elapsed: 0.05, dur: accordionCloseDuration, animating: true}
+	if !sw.hasActiveAnimations() {
+		t.Fatal("expected hasActiveAnimations true while Advanced collapses")
+	}
+	render(false, "")
+	if hasControl(actScaleMega) || hasControl(actDec2) {
+		t.Fatal("expected no clickable submenu controls while Advanced is closing")
+	}
+	sw.advancedAnim.snap(0)
+
+	// Chevron rotates smoothly from down (0) to up (1).
+	downPts := rotatedChevronPolygon(0)
+	upPts := rotatedChevronPolygon(1)
+	if downPts[1].Y <= downPts[0].Y || upPts[1].Y >= upPts[0].Y {
+		t.Fatalf("unexpected chevron rotation: down=%+v up=%+v", downPts, upPts)
+	}
+
+	// Tooltip fade-out stays active while fading and clears when suppressed.
+	sw.hoveredAct = actModeBoth
+	sw.hoveredBounds = rect{Left: 100, Top: 100, Right: 180, Bottom: 136}
+	sw.tooltipReady = true
+	sw.tooltipAnim = tweenState{pos: 0.6, from: 1.0, target: 0.0, elapsed: 0.04, dur: tooltipCloseDuration, animating: true}
+	if !sw.hasActiveAnimations() {
+		t.Fatal("expected hasActiveAnimations true while tooltip fades out")
+	}
+	sw.pendingConfirm = confirmClearHistory
+	sw.resetTooltipHover()
+	if sw.tooltipAnim.pos != 0 || sw.tooltipAnim.animating || sw.lastTipText != "" {
+		t.Fatalf("expected suppressed tooltip to clear immediately, got pos=%v anim=%v text=%q", sw.tooltipAnim.pos, sw.tooltipAnim.animating, sw.lastTipText)
+	}
+	sw.pendingConfirm = confirmNone
+}
+
+func TestPopupMenuNestedSubmenuStack(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	items := buildContextMenuItems(config.Default(), false)
+	speedUnitIdx := -1
+	advIdx := -1
+	for i, it := range items {
+		if it.text == "Speed Unit" {
+			speedUnitIdx = i
+			for j, ch := range it.children {
+				if ch.text == "Advanced" {
+					advIdx = j
+					break
+				}
+			}
+			break
+		}
+	}
+	if speedUnitIdx < 0 || advIdx < 0 {
+		t.Fatalf("expected Speed Unit -> Advanced nested menu, got speedUnitIdx=%d advIdx=%d", speedUnitIdx, advIdx)
+	}
+
+	pal := resolveMenuPalette(config.Default())
+	fontName := ResolveTaskbarFontName()
+	sess := &popupMenuSession{
+		dpi:      96,
+		fontName: fontName,
+		pal:      pal,
+	}
+	activeMenuMu.Lock()
+	prev := activeMenu
+	activeMenu = sess
+	activeMenuMu.Unlock()
+	defer func() {
+		sess.closeFromDepth(1)
+		for _, lvl := range sess.levels {
+			lvl.destroy()
+		}
+		activeMenuMu.Lock()
+		activeMenu = prev
+		activeMenuMu.Unlock()
+	}()
+
+	mainLvl, err := createPopupMenuLevel(items, 96, fontName, pal, 40, 40, false)
+	if err != nil {
+		t.Fatalf("createPopupMenuLevel(main) failed: %v", err)
+	}
+	sess.levels = []*popupMenuLevel{mainLvl}
+
+	// Open level 1: Speed Unit.
+	sess.openSubmenuAtDepth(0, speedUnitIdx, false)
+	if len(sess.levels) != 2 || sess.levels[0].openSubIdx != speedUnitIdx {
+		t.Fatalf("expected level 1 Speed Unit submenu open, len=%d openSubIdx=%d", len(sess.levels), sess.levels[0].openSubIdx)
+	}
+
+	// Open level 2: Speed Unit -> Advanced.
+	sess.openSubmenuAtDepth(1, advIdx, true)
+	if len(sess.levels) != 3 || sess.levels[1].openSubIdx != advIdx {
+		t.Fatalf("expected level 2 Advanced submenu open, len=%d openSubIdx=%d", len(sess.levels), sess.levels[1].openSubIdx)
+	}
+	if !sess.isOwnMenuHWND(sess.levels[2].hwnd) {
+		t.Fatal("expected level 2 HWND recognized by isOwnMenuHWND")
+	}
+	if top, d := sess.topLevel(); d != 2 || top != sess.levels[2] {
+		t.Fatalf("expected topLevel depth=2, got %d", d)
+	}
+
+	// Closing depth 2 leaves Speed Unit (level 1) open.
+	sess.closeFromDepth(2)
+	if len(sess.levels) != 2 || sess.levels[1].openSubIdx != -1 {
+		t.Fatalf("expected level 1 still open with openSubIdx=-1, len=%d openSubIdx=%d", len(sess.levels), sess.levels[1].openSubIdx)
+	}
+
+	// Closing depth 1 leaves only main menu.
+	sess.closeFromDepth(1)
+	if len(sess.levels) != 1 || sess.levels[0].openSubIdx != -1 {
+		t.Fatalf("expected only main menu open, len=%d openSubIdx=%d", len(sess.levels), sess.levels[0].openSubIdx)
+	}
 }

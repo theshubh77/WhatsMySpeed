@@ -386,6 +386,10 @@ type SettingsWindow struct {
 	histSwitchAnim   tweenState
 	pillSwitchAnim   tweenState
 	lockSwitchAnim   tweenState
+	advancedAnim     tweenState
+	tooltipAnim      tweenState
+	lastTipText      string
+	lastTipAnchor    rect
 	hoverFade        tweenState
 	prevHoverAct     controlAction
 	prevHoverDataStr string
@@ -1102,7 +1106,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		case timerDashTooltipID:
 			w.stopTooltipTimer()
 			if w.hoveredAct != actNone && !w.tooltipSuppressed() {
-				w.tooltipReady = true
+				w.activateTooltip(w.hoveredAct, w.hoveredDataStr, w.hoveredBounds)
 				w.invalidate()
 			}
 		}
@@ -1509,7 +1513,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actUnitBits:
 		cfg.SpeedUnit = config.UnitBits
 	case actCustomizeAdvancedToggle:
-		w.customizeAdvancedOpen = !w.customizeAdvancedOpen
+		w.setCustomizeAdvancedOpen(!w.customizeAdvancedOpen, true)
 		w.invalidate()
 		return
 	case actScaleAuto:
@@ -1968,6 +1972,12 @@ func (w *SettingsWindow) stepAnimation() {
 	histDone := w.histSwitchAnim.step(dt)
 	pillDone := w.pillSwitchAnim.step(dt)
 	lockDone := w.lockSwitchAnim.step(dt)
+	advDone := w.advancedAnim.step(dt)
+	tipDone := w.tooltipAnim.step(dt)
+	if tipDone && w.tooltipAnim.pos <= 0.005 && !w.tooltipReady {
+		w.lastTipText = ""
+		w.lastTipAnchor = rect{}
+	}
 	hoverDone := w.hoverFade.step(dt)
 	prevHoverDone := w.prevHoverFade.step(dt)
 	if prevHoverDone && w.prevHoverFade.pos <= 0.001 {
@@ -1995,7 +2005,7 @@ func (w *SettingsWindow) stepAnimation() {
 		w.animGaugeFrac = targetFrac
 		w.animDisplay = targetVal
 	}
-	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && hoverDone && prevHoverDone && pressDone {
+	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && advDone && tipDone && hoverDone && prevHoverDone && pressDone {
 		w.stopAnimTimer()
 	}
 	w.invalidate()
@@ -3370,7 +3380,7 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		w.fontPickerOpen = false
 		w.fontSearch = ""
 		w.labelPickerOpen = false
-		w.customizeAdvancedOpen = false
+		w.setCustomizeAdvancedOpen(false, false)
 		w.app.ApplyConfig(cfg)
 	}
 }

@@ -214,7 +214,44 @@ func (w *SettingsWindow) stopTooltipTimer() {
 
 func (w *SettingsWindow) resetTooltipHover() {
 	w.stopTooltipTimer()
+	wasReady := w.tooltipReady
 	w.tooltipReady = false
+	if w.tooltipSuppressed() || !w.isVisible() {
+		w.tooltipAnim.snap(0.0)
+		w.lastTipText = ""
+		w.lastTipAnchor = rect{}
+		return
+	}
+	if wasReady || w.tooltipAnim.pos > 0.005 {
+		w.tooltipAnim.setTarget(0.0, tooltipCloseDuration, true)
+		w.startAnimTimer()
+	}
+}
+
+func (w *SettingsWindow) activateTooltip(act controlAction, dataStr string, bounds rect) {
+	if w.app == nil || w.tooltipSuppressed() {
+		return
+	}
+	w.stMu.Lock()
+	running := w.stRunning
+	w.stMu.Unlock()
+	tipText := controlTooltipText(act, dataStr, w.app.cfg, running, w.historyExpanded)
+	if tipText == "" {
+		return
+	}
+	w.tooltipReady = true
+	w.lastTipText = tipText
+	if !bounds.Empty() {
+		w.lastTipAnchor = bounds
+	} else if a, ok := w.resolveTooltipAnchor(act, dataStr); ok {
+		w.lastTipAnchor = a
+	}
+	if !w.isVisible() {
+		w.tooltipAnim.snap(1.0)
+		return
+	}
+	w.tooltipAnim.setTarget(1.0, tooltipOpenDuration, true)
+	w.startAnimTimer()
 }
 
 func (w *SettingsWindow) tooltipSuppressed() bool {
@@ -232,11 +269,23 @@ func (w *SettingsWindow) scheduleTooltipForHover(act controlAction, dataStr stri
 	w.hoveredBounds = bounds
 
 	if act == actNone || w.tooltipSuppressed() || w.app == nil {
+		if w.tooltipSuppressed() || !w.isVisible() {
+			w.tooltipAnim.snap(0.0)
+			w.lastTipText = ""
+			w.lastTipAnchor = rect{}
+		} else if w.tooltipAnim.pos > 0.005 {
+			w.tooltipAnim.setTarget(0.0, tooltipCloseDuration, true)
+			w.startAnimTimer()
+		}
 		return
 	}
 	if themeTooltipText(act) != "" {
-		w.tooltipReady = true
+		w.activateTooltip(act, dataStr, bounds)
 		return
+	}
+	if w.tooltipAnim.pos > 0.005 && w.isVisible() {
+		w.tooltipAnim.setTarget(0.0, tooltipCloseDuration, true)
+		w.startAnimTimer()
 	}
 	w.stMu.Lock()
 	running := w.stRunning
@@ -293,23 +342,44 @@ func (w *SettingsWindow) drawDashboardTooltip(
 	isLight bool,
 	fmtCenter, fmtTypo uintptr,
 ) {
-	if w.hoveredAct == actNone || w.tooltipSuppressed() || w.app == nil {
-		return
-	}
-	// Theme buttons stay instant; other dashboard controls wait for dashTooltipDelayMs unless tooltipReady is set.
-	if themeTooltipText(w.hoveredAct) == "" && !w.tooltipReady {
+	if w.tooltipSuppressed() || w.app == nil {
 		return
 	}
 
-	w.stMu.Lock()
-	running := w.stRunning
-	w.stMu.Unlock()
-	tipText := controlTooltipText(w.hoveredAct, w.hoveredDataStr, w.app.cfg, running, w.historyExpanded)
-	if tipText == "" {
+	tipText := ""
+	anchor := rect{}
+	alpha := 0.0
+
+	activeReady := w.hoveredAct != actNone && (themeTooltipText(w.hoveredAct) != "" || w.tooltipReady)
+	if activeReady {
+		w.stMu.Lock()
+		running := w.stRunning
+		w.stMu.Unlock()
+		tipText = controlTooltipText(w.hoveredAct, w.hoveredDataStr, w.app.cfg, running, w.historyExpanded)
+		if tipText == "" {
+			return
+		}
+		var ok bool
+		anchor, ok = w.resolveTooltipAnchor(w.hoveredAct, w.hoveredDataStr)
+		if !ok {
+			return
+		}
+		w.lastTipText = tipText
+		w.lastTipAnchor = anchor
+		if w.tooltipAnim.animating || w.tooltipAnim.pos > 0.005 {
+			alpha = clamp01(w.tooltipAnim.pos)
+		} else {
+			// Direct render without hover timer (e.g., preview tests setting tooltipReady directly).
+			alpha = 1.0
+		}
+	} else if w.tooltipAnim.animating && w.tooltipAnim.pos > 0.005 && w.lastTipText != "" && !w.lastTipAnchor.Empty() {
+		tipText = w.lastTipText
+		anchor = w.lastTipAnchor
+		alpha = clamp01(w.tooltipAnim.pos)
+	} else {
 		return
 	}
-	anchor, ok := w.resolveTooltipAnchor(w.hoveredAct, w.hoveredDataStr)
-	if !ok {
+	if alpha <= 0.005 {
 		return
 	}
 
@@ -328,16 +398,25 @@ func (w *SettingsWindow) drawDashboardTooltip(
 	tipH := s(30)
 	tipRect := computeDashboardTooltipRect(anchor, tipW, tipH, width, height, marginX, s(6), s(10))
 
+	slide := int32(math.Round(float64(s(4)) * (1.0 - alpha)))
+	if tipRect.Bottom <= anchor.Top {
+		tipRect.Top += slide
+		tipRect.Bottom += slide
+	} else {
+		tipRect.Top -= slide
+		tipRect.Bottom -= slide
+	}
+
 	tipPal := resolveTooltipPalette(isLight)
 	shadowARGB := uint32(0x30000000)
 	if isLight {
 		shadowARGB = 0x1A0F172A
 	}
 
-	bShadow, _ := gpCreateSolidBrush(shadowARGB)
-	bTipBorder, _ := gpCreateSolidBrush(tipPal.border)
-	bTipBG, _ := gpCreateSolidBrush(tipPal.bg)
-	bTipTxt, _ := gpCreateSolidBrush(tipPal.textColor)
+	bShadow, _ := gpCreateSolidBrush(scaleARGBAlpha(shadowARGB, alpha))
+	bTipBorder, _ := gpCreateSolidBrush(scaleARGBAlpha(tipPal.border, alpha))
+	bTipBG, _ := gpCreateSolidBrush(scaleARGBAlpha(tipPal.bg, alpha))
+	bTipTxt, _ := gpCreateSolidBrush(scaleARGBAlpha(tipPal.textColor, alpha))
 	defer func() {
 		for _, b := range []uintptr{bShadow, bTipBorder, bTipBG, bTipTxt} {
 			if b != 0 {
