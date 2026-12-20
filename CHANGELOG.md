@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.1.0 (December 20, 2026)
+
+- Added an **Advanced** section under **Customize -> Unit** and **Speed Unit -> Advanced** in the right-click menu.
+- You can now lock the speed unit (`KB/s`, `MB/s`, `GB/s` or `Kbps`, `Mbps`, `Gbps`) instead of always auto-scaling.
+- You can now pick how many decimal digits to show (`Auto`, `0`, `0.1`, or `0.12`) to keep tiny background traffic calm and readable.
+- Added smooth animations for the **Advanced** menu and hover tooltips.
+- Fixed nested submenus in the right-click menu so **Speed Unit -> Advanced** opens cleanly.
+
 ## v2.0.0 (December 19, 2026)
 
 - Now works on both Windows 10 and Windows 11.

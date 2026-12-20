@@ -9,13 +9,13 @@
     tools\winsdk-x64 if Windows SDK tools are not already installed, and creates the .msix under dist\.
 
 .EXAMPLE
-    .\build-msix.ps1 -IdentityName "YourPublisher.WhatsMySpeed" -Publisher "CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX" -PublisherDisplayName "Your Publisher Name" -Version "2.0.0.0"
+    .\build-msix.ps1 -IdentityName "YourPublisher.WhatsMySpeed" -Publisher "CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX" -PublisherDisplayName "Your Publisher Name" -Version "2.1.0.0"
 #>
 param(
     [string]$IdentityName = "WhatsMySpeed.WhatsMySpeed",
     [string]$Publisher = "CN=WhatsMySpeed Contributors",
     [string]$PublisherDisplayName = "WhatsMySpeed Contributors",
-    [string]$Version = "2.0.0.0",
+    [string]$Version = "2.1.0.0",
     [string]$Out = "dist\WhatsMySpeed_x64.msix",
     [string]$BuildToolsVersion = "10.0.28000.2957",
     [switch]$SignSelf
