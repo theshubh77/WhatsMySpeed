@@ -641,3 +641,65 @@ var errForcedRead = errString("forced read error")
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestFormatSpeedWithOptions(t *testing.T) {
+	// Default auto/auto matches existing helpers verbatim.
+	for _, sample := range []float64{0, 512, 1024, 1500000, 125000000} {
+		opts := FormatOptions{Scale: UnitScaleAuto, Decimals: AutoDecimals}
+		if got, want := FormatSpeedWithOptions(sample, opts), FormatSpeed(sample); got != want {
+			t.Errorf("bytes auto(%v) = %+v, want %+v", sample, got, want)
+		}
+		if got, want := FormatSpeedBitsWithOptions(sample, opts), FormatSpeedBits(sample); got != want {
+			t.Errorf("bits auto(%v) = %+v, want %+v", sample, got, want)
+		}
+	}
+
+	byteCases := []struct {
+		name string
+		bps  float64
+		opts FormatOptions
+		val  string
+		unit string
+	}{
+		{"zero locked MB auto dec", 0, FormatOptions{Scale: UnitScaleMega, Decimals: AutoDecimals}, "0.00", "MB/s"},
+		{"neg locked KB dec2", -10, FormatOptions{Scale: UnitScaleKilo, Decimals: 2}, "0.00", "KB/s"},
+		{"NaN locked GB dec1", math.NaN(), FormatOptions{Scale: UnitScaleGiga, Decimals: 1}, "0.0", "GB/s"},
+		{"Inf locked MB dec0", math.Inf(1), FormatOptions{Scale: UnitScaleMega, Decimals: 0}, "0", "MB/s"},
+		{"small noise locked MB dec2", 500, FormatOptions{Scale: UnitScaleMega, Decimals: 2}, "0.00", "MB/s"},
+		{"1.5 MB locked KB stays KB", 1.5 * 1024 * 1024, FormatOptions{Scale: UnitScaleKilo, Decimals: 0}, "1536", "KB/s"},
+		{"1.5 MB locked KB dec1", 1.5 * 1024 * 1024, FormatOptions{Scale: UnitScaleKilo, Decimals: 1}, "1536.0", "KB/s"},
+		{"12.34 MB locked MB dec2", 12.34 * 1024 * 1024, FormatOptions{Scale: UnitScaleMega, Decimals: 2}, "12.34", "MB/s"},
+		{"12.34 MB locked MB dec1", 12.34 * 1024 * 1024, FormatOptions{Scale: UnitScaleMega, Decimals: 1}, "12.3", "MB/s"},
+		{"560 MB locked MB auto dec", 560 * 1024 * 1024, FormatOptions{Scale: UnitScaleMega, Decimals: AutoDecimals}, "560", "MB/s"},
+		{"auto scale dec0 promotes boundary", 1023.9, FormatOptions{Scale: UnitScaleAuto, Decimals: 0}, "1", "KB/s"},
+		{"auto scale dec2 promotes boundary", 1023.996 * 1024, FormatOptions{Scale: UnitScaleAuto, Decimals: 2}, "1.00", "MB/s"},
+		{"auto scale dec2 base", 500, FormatOptions{Scale: UnitScaleAuto, Decimals: 2}, "500.00", "B/s"},
+	}
+	for _, tc := range byteCases {
+		got := FormatSpeedWithOptions(tc.bps, tc.opts)
+		if got.Value != tc.val || got.Unit != tc.unit {
+			t.Errorf("%s: got %q %q, want %q %q", tc.name, got.Value, got.Unit, tc.val, tc.unit)
+		}
+	}
+
+	bitCases := []struct {
+		name string
+		bps  float64
+		opts FormatOptions
+		val  string
+		unit string
+	}{
+		{"noise 0.004 Mbps dec2", 500, FormatOptions{Scale: UnitScaleMega, Decimals: 2}, "0.00", "Mbps"},
+		{"560 Mbps locked Mbps dec0", 70_000_000, FormatOptions{Scale: UnitScaleMega, Decimals: 0}, "560", "Mbps"},
+		{"560 Mbps locked Kbps dec0", 70_000_000, FormatOptions{Scale: UnitScaleKilo, Decimals: 0}, "560000", "Kbps"},
+		{"1.25 Gbps locked Mbps dec1", 156_250_000, FormatOptions{Scale: UnitScaleMega, Decimals: 1}, "1250.0", "Mbps"},
+		{"1.25 Gbps locked Gbps dec2", 156_250_000, FormatOptions{Scale: UnitScaleGiga, Decimals: 2}, "1.25", "Gbps"},
+		{"zero locked Mbps dec2", 0, FormatOptions{Scale: UnitScaleMega, Decimals: 2}, "0.00", "Mbps"},
+	}
+	for _, tc := range bitCases {
+		got := FormatSpeedBitsWithOptions(tc.bps, tc.opts)
+		if got.Value != tc.val || got.Unit != tc.unit {
+			t.Errorf("%s: got %q %q, want %q %q", tc.name, got.Value, got.Unit, tc.val, tc.unit)
+		}
+	}
+}

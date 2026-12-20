@@ -3768,3 +3768,246 @@ func TestContextMenuV2OptionsAndResetDefaults(t *testing.T) {
 			def.WidgetPosition, def.LockPosition, def.PositionOffsetX)
 	}
 }
+
+func TestCustomizeAdvancedUnitAndDecimalsUX(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	cfg := config.Default()
+	app := NewApp(cfg, filepath.Join(t.TempDir(), "config.json"), network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	app.isLightTheme = false
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 500, UploadBytesPerSec: 1_500_000}
+	sw := NewSettingsWindow(app)
+	app.settings = sw
+	sw.activeTab = tabCustomize
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	defer sw.releaseDrawResources()
+
+	render := func(isLight bool, outName string) {
+		t.Helper()
+		sw.ensureDrawResources(96, isLight)
+		if sw.gpBitmap == 0 {
+			t.Fatal("failed to allocate DIB for preview")
+		}
+		var gfx uintptr
+		st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+		}
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" && outName != "" {
+			saveSettingsPreviewPNG(sw, filepath.Join(outDir, outName))
+		}
+	}
+
+	hasControl := func(act controlAction) bool {
+		for _, c := range sw.controls {
+			if c.action == act {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Starts collapsed so normal users see a simple Customize tab.
+	if sw.customizeAdvancedOpen {
+		t.Fatal("expected Advanced section to start collapsed")
+	}
+	render(false, "customize_advanced_collapsed_dark.png")
+	if !hasControl(actCustomizeAdvancedToggle) {
+		t.Fatal("expected Advanced disclosure toggle control")
+	}
+	if hasControl(actScaleMega) || hasControl(actDec2) {
+		t.Fatal("expected Lock Unit and Decimals controls to stay hidden when collapsed")
+	}
+	if got := formatAdvancedUnitSummary(app.cfg); got != "Auto" {
+		t.Fatalf("expected default summary 'Auto', got %q", got)
+	}
+
+	// Expand Advanced and verify all controls and tooltips appear.
+	sw.handleAction(actCustomizeAdvancedToggle)
+	if !sw.customizeAdvancedOpen {
+		t.Fatal("expected Advanced section to expand")
+	}
+	render(false, "customize_advanced_open_dark.png")
+	for _, act := range []controlAction{
+		actScaleAuto, actScaleKilo, actScaleMega, actScaleGiga,
+		actDecAuto, actDec0, actDec1, actDec2,
+	} {
+		if !hasControl(act) {
+			t.Fatalf("expected control %d when Advanced is expanded", act)
+		}
+		if tip := controlTooltipText(act, "", app.cfg, false, false); tip == "" {
+			t.Fatalf("expected non-empty tooltip for action %d", act)
+		}
+	}
+
+	// Switch to Bits/s + lock to Mbps + 2 decimals (0.12).
+	sw.handleAction(actUnitBits)
+	sw.handleAction(actScaleMega)
+	sw.handleAction(actDec2)
+	if app.cfg.SpeedUnit != config.UnitBits || app.cfg.SpeedScale != config.ScaleMega || app.cfg.SpeedDecimals != config.Decimals2 {
+		t.Fatalf("unexpected cfg after actions: %+v", app.cfg)
+	}
+	if got := formatAdvancedUnitSummary(app.cfg); got != "Mbps, 0.12" {
+		t.Fatalf("expected summary 'Mbps, 0.12', got %q", got)
+	}
+	if got := app.formatRate(500); got.Value != "0.00" || got.Unit != "Mbps" {
+		t.Fatalf("expected noise smoothed to 0.00 Mbps, got %+v", got)
+	}
+	render(true, "customize_advanced_open_light.png")
+
+	// Verify tray context menu Speed Unit -> Advanced reflects active selections.
+	items := buildContextMenuItems(app.cfg, false)
+	var findByID func(list []menuItemSpec, id uint32) (menuItemSpec, bool)
+	findByID = func(list []menuItemSpec, id uint32) (menuItemSpec, bool) {
+		for _, it := range list {
+			if it.id == id {
+				return it, true
+			}
+			if sub, ok := findByID(it.children, id); ok {
+				return sub, true
+			}
+		}
+		return menuItemSpec{}, false
+	}
+	if mbps, ok := findByID(items, cmdScaleMega); !ok || !mbps.checked || mbps.text != "Lock to Mbps" {
+		t.Fatalf("unexpected cmdScaleMega item: ok=%v %+v", ok, mbps)
+	}
+	if dec2, ok := findByID(items, cmdDec2); !ok || !dec2.checked || dec2.text != "Decimals: 0.12" {
+		t.Fatalf("unexpected cmdDec2 item: ok=%v %+v", ok, dec2)
+	}
+
+	// Confirming Reset Customize restores Auto/Auto and collapses Advanced.
+	sw.handleAction(actResetCustom)
+	sw.handleAction(actConfirmYes)
+	if app.cfg.SpeedScale != config.ScaleAuto || app.cfg.SpeedDecimals != config.DecimalsAuto || sw.customizeAdvancedOpen {
+		t.Fatalf("expected reset to restore auto/auto and collapse Advanced: scale=%q dec=%q open=%v",
+			app.cfg.SpeedScale, app.cfg.SpeedDecimals, sw.customizeAdvancedOpen)
+	}
+
+	// Closing animation renders submenu smoothly without emitting clickable controls.
+	sw.customizeAdvancedOpen = false
+	sw.advancedAnim = tweenState{pos: 0.55, from: 1.0, target: 0.0, elapsed: 0.05, dur: accordionCloseDuration, animating: true}
+	if !sw.hasActiveAnimations() {
+		t.Fatal("expected hasActiveAnimations true while Advanced collapses")
+	}
+	render(false, "")
+	if hasControl(actScaleMega) || hasControl(actDec2) {
+		t.Fatal("expected no clickable submenu controls while Advanced is closing")
+	}
+	sw.advancedAnim.snap(0)
+
+	// Chevron rotates smoothly from down (0) to up (1).
+	downPts := rotatedChevronPolygon(0)
+	upPts := rotatedChevronPolygon(1)
+	if downPts[1].Y <= downPts[0].Y || upPts[1].Y >= upPts[0].Y {
+		t.Fatalf("unexpected chevron rotation: down=%+v up=%+v", downPts, upPts)
+	}
+
+	// Tooltip fade-out stays active while fading and clears when suppressed.
+	sw.hoveredAct = actModeBoth
+	sw.hoveredBounds = rect{Left: 100, Top: 100, Right: 180, Bottom: 136}
+	sw.tooltipReady = true
+	sw.tooltipAnim = tweenState{pos: 0.6, from: 1.0, target: 0.0, elapsed: 0.04, dur: tooltipCloseDuration, animating: true}
+	if !sw.hasActiveAnimations() {
+		t.Fatal("expected hasActiveAnimations true while tooltip fades out")
+	}
+	sw.pendingConfirm = confirmClearHistory
+	sw.resetTooltipHover()
+	if sw.tooltipAnim.pos != 0 || sw.tooltipAnim.animating || sw.lastTipText != "" {
+		t.Fatalf("expected suppressed tooltip to clear immediately, got pos=%v anim=%v text=%q", sw.tooltipAnim.pos, sw.tooltipAnim.animating, sw.lastTipText)
+	}
+	sw.pendingConfirm = confirmNone
+}
+
+func TestPopupMenuNestedSubmenuStack(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	items := buildContextMenuItems(config.Default(), false)
+	speedUnitIdx := -1
+	advIdx := -1
+	for i, it := range items {
+		if it.text == "Speed Unit" {
+			speedUnitIdx = i
+			for j, ch := range it.children {
+				if ch.text == "Advanced" {
+					advIdx = j
+					break
+				}
+			}
+			break
+		}
+	}
+	if speedUnitIdx < 0 || advIdx < 0 {
+		t.Fatalf("expected Speed Unit -> Advanced nested menu, got speedUnitIdx=%d advIdx=%d", speedUnitIdx, advIdx)
+	}
+
+	pal := resolveMenuPalette(config.Default())
+	fontName := ResolveTaskbarFontName()
+	sess := &popupMenuSession{
+		dpi:      96,
+		fontName: fontName,
+		pal:      pal,
+	}
+	activeMenuMu.Lock()
+	prev := activeMenu
+	activeMenu = sess
+	activeMenuMu.Unlock()
+	defer func() {
+		sess.closeFromDepth(1)
+		for _, lvl := range sess.levels {
+			lvl.destroy()
+		}
+		activeMenuMu.Lock()
+		activeMenu = prev
+		activeMenuMu.Unlock()
+	}()
+
+	mainLvl, err := createPopupMenuLevel(items, 96, fontName, pal, 40, 40, false)
+	if err != nil {
+		t.Fatalf("createPopupMenuLevel(main) failed: %v", err)
+	}
+	sess.levels = []*popupMenuLevel{mainLvl}
+
+	// Open level 1: Speed Unit.
+	sess.openSubmenuAtDepth(0, speedUnitIdx, false)
+	if len(sess.levels) != 2 || sess.levels[0].openSubIdx != speedUnitIdx {
+		t.Fatalf("expected level 1 Speed Unit submenu open, len=%d openSubIdx=%d", len(sess.levels), sess.levels[0].openSubIdx)
+	}
+
+	// Open level 2: Speed Unit -> Advanced.
+	sess.openSubmenuAtDepth(1, advIdx, true)
+	if len(sess.levels) != 3 || sess.levels[1].openSubIdx != advIdx {
+		t.Fatalf("expected level 2 Advanced submenu open, len=%d openSubIdx=%d", len(sess.levels), sess.levels[1].openSubIdx)
+	}
+	if !sess.isOwnMenuHWND(sess.levels[2].hwnd) {
+		t.Fatal("expected level 2 HWND recognized by isOwnMenuHWND")
+	}
+	if top, d := sess.topLevel(); d != 2 || top != sess.levels[2] {
+		t.Fatalf("expected topLevel depth=2, got %d", d)
+	}
+
+	// Closing depth 2 leaves Speed Unit (level 1) open.
+	sess.closeFromDepth(2)
+	if len(sess.levels) != 2 || sess.levels[1].openSubIdx != -1 {
+		t.Fatalf("expected level 1 still open with openSubIdx=-1, len=%d openSubIdx=%d", len(sess.levels), sess.levels[1].openSubIdx)
+	}
+
+	// Closing depth 1 leaves only main menu.
+	sess.closeFromDepth(1)
+	if len(sess.levels) != 1 || sess.levels[0].openSubIdx != -1 {
+		t.Fatalf("expected only main menu open, len=%d openSubIdx=%d", len(sess.levels), sess.levels[0].openSubIdx)
+	}
+}

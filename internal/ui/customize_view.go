@@ -94,6 +94,47 @@ func formatOpacityLabel(opacity int) string {
 	return fmt.Sprintf("%d%%", config.NormalizeWidgetOpacity(opacity))
 }
 
+func unitTierLabel(unit config.SpeedUnit, scale config.SpeedScale) string {
+	switch scale {
+	case config.ScaleKilo:
+		if unit == config.UnitBits {
+			return "Kbps"
+		}
+		return "KB/s"
+	case config.ScaleMega:
+		if unit == config.UnitBits {
+			return "Mbps"
+		}
+		return "MB/s"
+	case config.ScaleGiga:
+		if unit == config.UnitBits {
+			return "Gbps"
+		}
+		return "GB/s"
+	default:
+		return "Auto"
+	}
+}
+
+func formatAdvancedUnitSummary(cfg config.Config) string {
+	parts := make([]string, 0, 2)
+	if cfg.SpeedScale != config.ScaleAuto {
+		parts = append(parts, unitTierLabel(cfg.SpeedUnit, cfg.SpeedScale))
+	}
+	switch cfg.SpeedDecimals {
+	case config.Decimals0:
+		parts = append(parts, "0")
+	case config.Decimals1:
+		parts = append(parts, "0.1")
+	case config.Decimals2:
+		parts = append(parts, "0.12")
+	}
+	if len(parts) == 0 {
+		return "Auto"
+	}
+	return strings.Join(parts, ", ")
+}
+
 func formatSpacingLabel(val int) string {
 	if val < 0 {
 		return "Auto"
@@ -734,8 +775,11 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 
 	curY := startY
 
-	// Card 1: Display, Layout, Label (Phosphor icon dropdown), Unit
-	c1H := s(226)
+	// Card 1: Display, Layout, Label (Phosphor icon dropdown), Unit, collapsible Advanced formatting
+	advP := w.advancedAnimProgress()
+	advSubH := s(96)
+	advExtraH := int32(math.Round(float64(advSubH) * advP))
+	c1H := s(272) + advExtraH
 	drawCard(marginX, curY, cardW, c1H, s(16))
 	gpDrawString(gfx, w.fontCaps, fmtNear, bMuted, "CONTENT & LAYOUT", gpRectF{
 		X: float32(marginX + s(16)), Y: float32(curY + s(10)), Width: float32(s(180)), Height: float32(s(16)),
@@ -773,6 +817,145 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 		{action: actUnitBytes, label: "Bytes/s (MB/s)", selected: cfg.SpeedUnit == config.UnitBytes},
 		{action: actUnitBits, label: "Bits/s (Mbps)", selected: cfg.SpeedUnit == config.UnitBits},
 	})
+
+	y += rowStep
+	advBarH := rowH
+	advR := advBarH / 2
+	advBounds := rect{Left: marginX + s(16), Top: y, Right: marginX + cardW - s(16), Bottom: y + advBarH}
+	w.appendControlInView(uiControl{
+		action:   actCustomizeAdvancedToggle,
+		bounds:   advBounds,
+		label:    "Advanced",
+		selected: w.customizeAdvancedOpen,
+	}, &scrollClip)
+	advSummary := formatAdvancedUnitSummary(cfg)
+	advCustom := cfg.SpeedScale != config.ScaleAuto || cfg.SpeedDecimals != config.DecimalsAuto
+	borderMix := advP
+	if advCustom && borderMix < 0.5 {
+		borderMix = 0.5
+	}
+	advBorderCol := lerpARGB(pal.cardBorder, pal.brandCyan, borderMix)
+	if bAB, err := gpCreateSolidBrush(advBorderCol); err == nil {
+		gpFillRoundedRect(gfx, bAB, advBounds.Left, advBounds.Top, advBounds.Width(), advBounds.Height(), advR)
+		_, _, _ = procGdipDeleteBrush.Call(bAB)
+	}
+	advBaseFill := lerpARGB(pal.pillBG, pal.cardBG, advP*0.55)
+	advHoverFill := lerpARGB(pal.pillHoverBG, pal.pillBG, advP*0.30)
+	advDy := w.fillAnimatedRoundedRect(gfx, bPill, advBaseFill, advHoverFill, pal.isLight, actCustomizeAdvancedToggle, "", dpi, advBounds.Left+1, advBounds.Top+1, advBounds.Width()-2, advBounds.Height()-2, advR-1)
+
+	advTitleBr := bMuted
+	if w.customizeAdvancedOpen || advCustom || w.hoveredAct == actCustomizeAdvancedToggle {
+		advTitleBr = bText
+	}
+	gpDrawString(gfx, w.fontSmall, fmtNear, advTitleBr, "Advanced", gpRectF{
+		X: float32(advBounds.Left + s(15)), Y: float32(advBounds.Top + advDy), Width: float32(s(120)), Height: float32(advBarH),
+	})
+
+	chevSz := s(11)
+	chevX := advBounds.Right - s(14) - chevSz
+	chevY := advBounds.Top + advDy + (advBarH-chevSz)/2
+	chevMix := advP
+	if advCustom && chevMix < 0.7 {
+		chevMix = 0.7
+	}
+	chevCol := lerpARGB(pal.textMuted, pal.brandCyan, chevMix)
+	if bChev, err := gpCreateSolidBrush(chevCol); err == nil {
+		drawRotatingChevron(gfx, bChev, chevX, chevY, chevSz, advP)
+		_, _, _ = procGdipDeleteBrush.Call(bChev)
+	}
+
+	advSumBr := bMuted
+	if advCustom {
+		advSumBr = bCyan
+	}
+	if fmtRight, err := gpCreateTypographicStringFormat(gpStringAlignmentFar, gpStringAlignmentCenter); err == nil && fmtRight != 0 {
+		sumRight := chevX - s(8)
+		sumLeft := advBounds.Left + s(130)
+		gpDrawString(gfx, w.fontCaption, fmtRight, advSumBr, advSummary, gpRectF{
+			X: float32(sumLeft), Y: float32(advBounds.Top + advDy), Width: float32(sumRight - sumLeft), Height: float32(advBarH),
+		})
+		_, _, _ = procGdipDeleteStringFormat.Call(fmtRight)
+	}
+
+	if advP > 0.01 && advExtraH > s(2) {
+		subClip := rect{
+			Left:   marginX + s(12),
+			Top:    advBounds.Bottom + s(1),
+			Right:  marginX + cardW - s(12),
+			Bottom: advBounds.Bottom + advExtraH,
+		}
+		if subClip.Left < scrollClip.Left {
+			subClip.Left = scrollClip.Left
+		}
+		if subClip.Top < scrollClip.Top {
+			subClip.Top = scrollClip.Top
+		}
+		if subClip.Right > scrollClip.Right {
+			subClip.Right = scrollClip.Right
+		}
+		if subClip.Bottom > scrollClip.Bottom {
+			subClip.Bottom = scrollClip.Bottom
+		}
+		if !subClip.Empty() {
+			gpSetClipRect(gfx, subClip)
+			slideY := int32(math.Round(float64(-s(8)) * (1.0 - advP)))
+			drawAdvRow := func(ry int32, title string, items []uiControl) {
+				if bLbl, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textMuted, advP)); err == nil {
+					gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, title, gpRectF{
+						X: float32(marginX + s(16)), Y: float32(ry), Width: float32(labelColW - s(4)), Height: float32(rowH),
+					})
+					_, _, _ = procGdipDeleteBrush.Call(bLbl)
+				}
+				gap := s(8)
+				n := int32(len(items))
+				pw := (ctrlW - gap*(n-1)) / n
+				cur := ctrlX
+				for i := range items {
+					cw := pw
+					if i == len(items)-1 {
+						cw = ctrlX + ctrlW - cur
+					}
+					items[i].bounds = rect{Left: cur, Top: ry, Right: cur + cw, Bottom: ry + rowH}
+					if w.customizeAdvancedOpen {
+						w.appendControlInView(items[i], &subClip)
+					}
+					r := rowH / 2
+					baseCol := pal.pillBG
+					hovCol := pal.pillHoverBG
+					txtCol := pal.textPrimary
+					if items[i].selected {
+						baseCol = pal.brandCyan
+						hovCol = pal.brandCyan
+						txtCol = pal.accentText
+					}
+					dy := w.fillAnimatedRoundedRect(gfx, 0, scaleARGBAlpha(baseCol, advP), scaleARGBAlpha(hovCol, advP), pal.isLight, items[i].action, items[i].dataStr, dpi, items[i].bounds.Left, items[i].bounds.Top, items[i].bounds.Width(), items[i].bounds.Height(), r)
+					if bTxt, err := gpCreateSolidBrush(scaleARGBAlpha(txtCol, advP)); err == nil {
+						gpDrawString(gfx, w.fontSmall, fmtCenter, bTxt, fitTextToWidth(gfx, w.fontSmall, fmtTypo, items[i].label, float32(cw-s(10))), gpRectF{
+							X: float32(items[i].bounds.Left), Y: float32(items[i].bounds.Top + dy), Width: float32(cw), Height: float32(rowH),
+						})
+						_, _, _ = procGdipDeleteBrush.Call(bTxt)
+					}
+					cur += cw + gap
+				}
+			}
+
+			ry := advBounds.Bottom + s(12) + slideY
+			drawAdvRow(ry, "Lock Unit", []uiControl{
+				{action: actScaleAuto, label: "Auto", selected: cfg.SpeedScale == config.ScaleAuto},
+				{action: actScaleKilo, label: unitTierLabel(cfg.SpeedUnit, config.ScaleKilo), selected: cfg.SpeedScale == config.ScaleKilo},
+				{action: actScaleMega, label: unitTierLabel(cfg.SpeedUnit, config.ScaleMega), selected: cfg.SpeedScale == config.ScaleMega},
+				{action: actScaleGiga, label: unitTierLabel(cfg.SpeedUnit, config.ScaleGiga), selected: cfg.SpeedScale == config.ScaleGiga},
+			})
+			ry += rowStep
+			drawAdvRow(ry, "Decimals", []uiControl{
+				{action: actDecAuto, label: "Auto", selected: cfg.SpeedDecimals == config.DecimalsAuto},
+				{action: actDec0, label: "0", selected: cfg.SpeedDecimals == config.Decimals0},
+				{action: actDec1, label: "0.1", selected: cfg.SpeedDecimals == config.Decimals1},
+				{action: actDec2, label: "0.12", selected: cfg.SpeedDecimals == config.Decimals2},
+			})
+			gpSetClipRect(gfx, scrollClip)
+		}
+	}
 
 	curY += c1H + s(12)
 

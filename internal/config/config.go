@@ -36,6 +36,26 @@ const (
 	UnitBits  SpeedUnit = "bits"
 )
 
+// SpeedScale locks live speed readouts to a fixed magnitude tier or lets them auto-scale.
+type SpeedScale string
+
+const (
+	ScaleAuto SpeedScale = "auto"
+	ScaleKilo SpeedScale = "kb"
+	ScaleMega SpeedScale = "mb"
+	ScaleGiga SpeedScale = "gb"
+)
+
+// SpeedDecimals controls decimal digits for live speed readouts.
+type SpeedDecimals string
+
+const (
+	DecimalsAuto SpeedDecimals = "auto"
+	Decimals0    SpeedDecimals = "0"
+	Decimals1    SpeedDecimals = "1"
+	Decimals2    SpeedDecimals = "2"
+)
+
 // LabelStyle controls how upload and download indicators are rendered on the taskbar.
 type LabelStyle string
 
@@ -149,6 +169,8 @@ const (
 type Config struct {
 	DisplayMode      DisplayMode    `json:"display_mode"`
 	SpeedUnit        SpeedUnit      `json:"speed_unit"`
+	SpeedScale       SpeedScale     `json:"speed_scale"`
+	SpeedDecimals    SpeedDecimals  `json:"speed_decimals"`
 	LabelStyle       LabelStyle     `json:"label_style"`
 	ArrowStyle       ArrowStyle     `json:"arrow_style"`
 	Layout           OverlayLayout  `json:"layout"`
@@ -178,6 +200,8 @@ func Default() Config {
 	return Config{
 		DisplayMode:      ModeBoth,
 		SpeedUnit:        UnitBytes,
+		SpeedScale:       ScaleAuto,
+		SpeedDecimals:    DecimalsAuto,
 		LabelStyle:       LabelArrows,
 		ArrowStyle:       ArrowClassic,
 		Layout:           LayoutStackedUp,
@@ -216,6 +240,26 @@ func ValidDisplayMode(mode DisplayMode) bool {
 func ValidSpeedUnit(unit SpeedUnit) bool {
 	switch unit {
 	case UnitBytes, UnitBits:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidSpeedScale reports whether scale is one of the supported fixed-unit scale tiers.
+func ValidSpeedScale(scale SpeedScale) bool {
+	switch scale {
+	case ScaleAuto, ScaleKilo, ScaleMega, ScaleGiga:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidSpeedDecimals reports whether dec is one of the supported decimal precision settings.
+func ValidSpeedDecimals(dec SpeedDecimals) bool {
+	switch dec {
+	case DecimalsAuto, Decimals0, Decimals1, Decimals2:
 		return true
 	default:
 		return false
@@ -412,6 +456,12 @@ func Normalize(cfg Config) Config {
 	}
 	if !ValidSpeedUnit(cfg.SpeedUnit) {
 		cfg.SpeedUnit = UnitBytes
+	}
+	if !ValidSpeedScale(cfg.SpeedScale) {
+		cfg.SpeedScale = ScaleAuto
+	}
+	if !ValidSpeedDecimals(cfg.SpeedDecimals) {
+		cfg.SpeedDecimals = DecimalsAuto
 	}
 	if !ValidLabelStyle(cfg.LabelStyle) {
 		cfg.LabelStyle = LabelArrows

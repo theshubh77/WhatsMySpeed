@@ -89,6 +89,15 @@ const (
 	actLayoutCompact
 	actUnitBytes
 	actUnitBits
+	actCustomizeAdvancedToggle
+	actScaleAuto
+	actScaleKilo
+	actScaleMega
+	actScaleGiga
+	actDecAuto
+	actDec0
+	actDec1
+	actDec2
 	actPosTray
 	actPosLeft
 	actPosCustom
@@ -259,11 +268,12 @@ type SettingsWindow struct {
 	fontPickerVisible  int
 	fontPickerTotal    int
 
-	labelPickerOpen    bool
-	hoveredLabelIdx    int
-	labelTriggerBounds rect
-	previewBgOverride  int
-	labelArrowCache    []labelArrowBitmapPair
+	labelPickerOpen       bool
+	hoveredLabelIdx       int
+	labelTriggerBounds    rect
+	previewBgOverride     int
+	labelArrowCache       []labelArrowBitmapPair
+	customizeAdvancedOpen bool
 
 	historyMode     historyViewMode
 	historyExpanded bool
@@ -376,6 +386,10 @@ type SettingsWindow struct {
 	histSwitchAnim   tweenState
 	pillSwitchAnim   tweenState
 	lockSwitchAnim   tweenState
+	advancedAnim     tweenState
+	tooltipAnim      tweenState
+	lastTipText      string
+	lastTipAnchor    rect
 	hoverFade        tweenState
 	prevHoverAct     controlAction
 	prevHoverDataStr string
@@ -1092,7 +1106,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		case timerDashTooltipID:
 			w.stopTooltipTimer()
 			if w.hoveredAct != actNone && !w.tooltipSuppressed() {
-				w.tooltipReady = true
+				w.activateTooltip(w.hoveredAct, w.hoveredDataStr, w.hoveredBounds)
 				w.invalidate()
 			}
 		}
@@ -1498,6 +1512,26 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		cfg.SpeedUnit = config.UnitBytes
 	case actUnitBits:
 		cfg.SpeedUnit = config.UnitBits
+	case actCustomizeAdvancedToggle:
+		w.setCustomizeAdvancedOpen(!w.customizeAdvancedOpen, true)
+		w.invalidate()
+		return
+	case actScaleAuto:
+		cfg.SpeedScale = config.ScaleAuto
+	case actScaleKilo:
+		cfg.SpeedScale = config.ScaleKilo
+	case actScaleMega:
+		cfg.SpeedScale = config.ScaleMega
+	case actScaleGiga:
+		cfg.SpeedScale = config.ScaleGiga
+	case actDecAuto:
+		cfg.SpeedDecimals = config.DecimalsAuto
+	case actDec0:
+		cfg.SpeedDecimals = config.Decimals0
+	case actDec1:
+		cfg.SpeedDecimals = config.Decimals1
+	case actDec2:
+		cfg.SpeedDecimals = config.Decimals2
 	case actPosTray:
 		if cfg.WidgetPosition == config.PositionCustom {
 			cfg.PositionOffsetX = 0
@@ -1938,6 +1972,12 @@ func (w *SettingsWindow) stepAnimation() {
 	histDone := w.histSwitchAnim.step(dt)
 	pillDone := w.pillSwitchAnim.step(dt)
 	lockDone := w.lockSwitchAnim.step(dt)
+	advDone := w.advancedAnim.step(dt)
+	tipDone := w.tooltipAnim.step(dt)
+	if tipDone && w.tooltipAnim.pos <= 0.005 && !w.tooltipReady {
+		w.lastTipText = ""
+		w.lastTipAnchor = rect{}
+	}
 	hoverDone := w.hoverFade.step(dt)
 	prevHoverDone := w.prevHoverFade.step(dt)
 	if prevHoverDone && w.prevHoverFade.pos <= 0.001 {
@@ -1965,7 +2005,7 @@ func (w *SettingsWindow) stepAnimation() {
 		w.animGaugeFrac = targetFrac
 		w.animDisplay = targetVal
 	}
-	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && hoverDone && prevHoverDone && pressDone {
+	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && advDone && tipDone && hoverDone && prevHoverDone && pressDone {
 		w.stopAnimTimer()
 	}
 	w.invalidate()
@@ -3322,6 +3362,8 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		cfg.ArrowStyle = def.ArrowStyle
 		cfg.Layout = def.Layout
 		cfg.SpeedUnit = def.SpeedUnit
+		cfg.SpeedScale = def.SpeedScale
+		cfg.SpeedDecimals = def.SpeedDecimals
 		cfg.FontFamily = def.FontFamily
 		cfg.FontWeight = def.FontWeight
 		cfg.FontItalic = def.FontItalic
@@ -3338,6 +3380,7 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		w.fontPickerOpen = false
 		w.fontSearch = ""
 		w.labelPickerOpen = false
+		w.setCustomizeAdvancedOpen(false, false)
 		w.app.ApplyConfig(cfg)
 	}
 }

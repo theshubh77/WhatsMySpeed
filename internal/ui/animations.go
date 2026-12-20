@@ -9,6 +9,10 @@ import (
 
 const (
 	tabContentAnimDuration = 0.18
+	accordionOpenDuration  = 0.18
+	accordionCloseDuration = 0.14
+	tooltipOpenDuration    = 0.14
+	tooltipCloseDuration   = 0.10
 	hoverAnimDuration      = 0.10
 	pressAnimDuration      = 0.09
 
@@ -102,6 +106,10 @@ func (w *SettingsWindow) syncAllControlAnimations(animate bool) {
 	w.syncSecondaryToggles(animate)
 	if !animate {
 		w.tabEnterAnim.snap(1.0)
+		w.advancedAnim.snap(togglePosFromBool(w.customizeAdvancedOpen))
+		w.tooltipAnim.snap(0.0)
+		w.lastTipText = ""
+		w.lastTipAnchor = rect{}
 		w.hoverFade.snap(0.0)
 		w.prevHoverAct = actNone
 		w.prevHoverDataStr = ""
@@ -110,6 +118,79 @@ func (w *SettingsWindow) syncAllControlAnimations(animate bool) {
 		w.pressedDataStr = ""
 		w.pressFade.snap(0.0)
 	}
+}
+
+func (w *SettingsWindow) setCustomizeAdvancedOpen(open, animate bool) {
+	w.customizeAdvancedOpen = open
+	target := togglePosFromBool(open)
+	dur := accordionCloseDuration
+	if open {
+		dur = accordionOpenDuration
+	}
+	if !animate || !w.isVisible() {
+		w.advancedAnim.snap(target)
+		return
+	}
+	if target == w.advancedAnim.target && w.advancedAnim.animating {
+		return
+	}
+	if target == w.advancedAnim.pos && !w.advancedAnim.animating {
+		return
+	}
+	w.advancedAnim.setTarget(target, dur, true)
+	w.startAnimTimer()
+}
+
+func (w *SettingsWindow) advancedAnimProgress() float64 {
+	if w.advancedAnim.animating {
+		return clamp01(w.advancedAnim.pos)
+	}
+	if w.customizeAdvancedOpen {
+		return 1.0
+	}
+	return 0.0
+}
+
+func clamp01(v float64) float64 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 1
+	}
+	return v
+}
+
+func rotatedChevronPolygon(progress float64) []gpPointI {
+	p := clamp01(progress)
+	angle := p * math.Pi
+	cosA := math.Cos(angle)
+	sinA := math.Sin(angle)
+	base := [6][2]float64{
+		{18, 34},
+		{50, 66},
+		{82, 34},
+		{90, 42},
+		{50, 82},
+		{10, 42},
+	}
+	const cx, cy = 50.0, 56.0
+	pts := make([]gpPointI, len(base))
+	for i, pt := range base {
+		dx := pt[0] - cx
+		dy := pt[1] - cy
+		rx := cx + dx*cosA - dy*sinA
+		ry := 50.0 + dx*sinA + dy*cosA
+		pts[i] = gpPointI{X: int32(math.Round(rx)), Y: int32(math.Round(ry))}
+	}
+	return pts
+}
+
+func drawRotatingChevron(gfx, brush uintptr, boxX, boxY, boxSz int32, progress float64) {
+	if gfx == 0 || brush == 0 || boxSz <= 0 {
+		return
+	}
+	gpFillScaledPolygon(gfx, brush, rotatedChevronPolygon(progress), 100, boxX, boxY, boxSz, boxSz)
 }
 
 func (w *SettingsWindow) syncTabState(animate bool) {
@@ -230,6 +311,8 @@ func (w *SettingsWindow) hasActiveAnimations() bool {
 		w.histSwitchAnim.animating ||
 		w.pillSwitchAnim.animating ||
 		w.lockSwitchAnim.animating ||
+		w.advancedAnim.animating ||
+		w.tooltipAnim.animating ||
 		w.hoverFade.animating ||
 		w.prevHoverFade.animating ||
 		w.pressFade.animating

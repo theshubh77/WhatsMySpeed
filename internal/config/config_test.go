@@ -83,6 +83,8 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 	want := Config{
 		DisplayMode:      ModeBoth,
 		SpeedUnit:        UnitBits,
+		SpeedScale:       ScaleAuto,
+		SpeedDecimals:    DecimalsAuto,
 		LabelStyle:       LabelArrows,
 		ArrowStyle:       ArrowFatFill,
 		Layout:           LayoutInline,
@@ -297,5 +299,52 @@ func TestLoadAndSyncStartupInitializesAndUpgradesConfig(t *testing.T) {
 	}
 	if gotExplicit != wantExplicit || regState || appliedCalls == 0 {
 		t.Fatalf("got=%+v regState=%v appliedCalls=%d, want=%+v false >0", gotExplicit, regState, appliedCalls, wantExplicit)
+	}
+}
+
+func TestSpeedScaleAndDecimalsDefaultsAndValidation(t *testing.T) {
+	def := Default()
+	if def.SpeedScale != ScaleAuto || def.SpeedDecimals != DecimalsAuto {
+		t.Fatalf("expected auto defaults, got scale=%q dec=%q", def.SpeedScale, def.SpeedDecimals)
+	}
+
+	dir := t.TempDir()
+	// Legacy config omitting new fields must load as auto/auto (not zero/empty).
+	legacyPath := filepath.Join(dir, "legacy_v200.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"display_mode":"both","speed_unit":"bits"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := LoadFrom(legacyPath)
+	if err != nil {
+		t.Fatalf("LoadFrom(legacy) failed: %v", err)
+	}
+	if legacy.SpeedUnit != UnitBits || legacy.SpeedScale != ScaleAuto || legacy.SpeedDecimals != DecimalsAuto {
+		t.Fatalf("unexpected legacy load: %+v", legacy)
+	}
+
+	// Valid round-trip.
+	customPath := filepath.Join(dir, "custom.json")
+	want := Default()
+	want.SpeedUnit = UnitBits
+	want.SpeedScale = ScaleMega
+	want.SpeedDecimals = Decimals2
+	if err := SaveTo(customPath, want); err != nil {
+		t.Fatalf("SaveTo failed: %v", err)
+	}
+	got, err := LoadFrom(customPath)
+	if err != nil {
+		t.Fatalf("LoadFrom(custom) failed: %v", err)
+	}
+	if got.SpeedScale != ScaleMega || got.SpeedDecimals != Decimals2 {
+		t.Fatalf("round-trip mismatch: got scale=%q dec=%q", got.SpeedScale, got.SpeedDecimals)
+	}
+
+	// Invalid values normalize back to auto.
+	bad := Default()
+	bad.SpeedScale = SpeedScale("tb")
+	bad.SpeedDecimals = SpeedDecimals("9")
+	norm := Normalize(bad)
+	if norm.SpeedScale != ScaleAuto || norm.SpeedDecimals != DecimalsAuto {
+		t.Fatalf("expected invalid fields to normalize to auto, got scale=%q dec=%q", norm.SpeedScale, norm.SpeedDecimals)
 	}
 }
