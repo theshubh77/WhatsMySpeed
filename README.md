@@ -46,7 +46,7 @@
 
 ## ✨ Features
 
-- **Live taskbar speeds:** Shows download and upload speeds in real time, switching smoothly from `B/s` to `GB/s` or `bps` to `Gbps`.
+- **Live taskbar speeds:** Shows download and upload speeds in real time, switching smoothly from `B/s` to `GB/s` or `bps` to `Gbps`, or locked to a fixed unit and decimal digits under **Advanced**.
 - **Built-in speed test:** Check Ping, Download, and Upload in one click inside the app.
 - **Usage & speed history:** View hourly data usage, daily totals, and past speed test results, with options to pause or clear history anytime.
 - **Easy customization:** Choose what to show (`Both`, `Download`, `Upload`, `Hide`), label style (arrows, `U / D`, `Up / Down`), layout, font, size, opacity, spacing, and colors with a live preview.
