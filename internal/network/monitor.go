@@ -2,6 +2,7 @@ package network
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +114,35 @@ type SpeedSample struct {
 	Timestamp           time.Time
 }
 
+// AdapterInfo describes a Windows network interface selectable for monitoring.
+type AdapterInfo struct {
+	GUID           string
+	Alias          string
+	Description    string
+	Connected      bool
+	IsVirtualOrVPN bool
+}
+
+// DisplayName returns the friendly adapter alias, falling back to its driver description or GUID.
+func (a AdapterInfo) DisplayName() string {
+	if s := strings.TrimSpace(a.Alias); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(a.Description); s != "" {
+		return s
+	}
+	return a.GUID
+}
+
+// NormalizeAdapterGUID normalizes a persisted adapter GUID (empty or "auto" means Auto all active).
+func NormalizeAdapterGUID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "auto") {
+		return ""
+	}
+	return strings.ToUpper(s)
+}
+
 type interfaceCounters struct {
 	luid      uint64
 	inOctets  uint64
@@ -120,21 +150,29 @@ type interfaceCounters struct {
 }
 
 type counterSnapshotFn func() ([]interfaceCounters, error)
+type targetCounterSnapshotFn func(targetGUID string) ([]interfaceCounters, error)
 
 // Monitor tracks cumulative interface octets and computes per-second upload/download rates.
 type Monitor struct {
-	mu          sync.Mutex
-	initialized bool
-	lastTime    time.Time
-	lastSample  SpeedSample
-	lastByLUID  map[uint64]interfaceCounters
-	readFn      counterSnapshotFn
-	nowFn       func() time.Time
+	mu           sync.Mutex
+	initialized  bool
+	targetGUID   string
+	lastTime     time.Time
+	lastSample   SpeedSample
+	lastByLUID   map[uint64]interfaceCounters
+	readFn       counterSnapshotFn
+	readTargetFn targetCounterSnapshotFn
+	nowFn        func() time.Time
 }
 
 // NewMonitor creates a Monitor backed by Windows GetIfTable2.
 func NewMonitor() *Monitor {
-	return newMonitorWithDeps(readWindowsCounters, time.Now)
+	return &Monitor{
+		lastByLUID:   make(map[uint64]interfaceCounters),
+		readFn:       readWindowsCounters,
+		readTargetFn: readWindowsCountersForTarget,
+		nowFn:        time.Now,
+	}
 }
 
 func newMonitorWithDeps(readFn counterSnapshotFn, nowFn func() time.Time) *Monitor {
@@ -143,6 +181,28 @@ func newMonitorWithDeps(readFn counterSnapshotFn, nowFn func() time.Time) *Monit
 		readFn:     readFn,
 		nowFn:      nowFn,
 	}
+}
+
+// SetTargetAdapter locks sampling to a specific InterfaceGuid, or empty/"auto" for all active physical adapters.
+// Changing the target resets previous baselines so the next sample does not spike.
+func (m *Monitor) SetTargetAdapter(guid string) {
+	norm := NormalizeAdapterGUID(guid)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.targetGUID == norm {
+		return
+	}
+	m.targetGUID = norm
+	m.initialized = false
+	m.lastSample = SpeedSample{}
+	clear(m.lastByLUID)
+}
+
+// TargetAdapter returns the normalized selected adapter GUID, or "" when in Auto mode.
+func (m *Monitor) TargetAdapter() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.targetGUID
 }
 
 // Reset clears previous interface baselines so the next Sample call starts fresh.
@@ -156,7 +216,21 @@ func (m *Monitor) Reset() {
 
 // Sample reads current interface counters and returns bytes/sec since the previous Sample.
 func (m *Monitor) Sample() (SpeedSample, error) {
-	rows, err := m.readFn()
+	m.mu.Lock()
+	target := m.targetGUID
+	readTarget := m.readTargetFn
+	readAuto := m.readFn
+	m.mu.Unlock()
+
+	var (
+		rows []interfaceCounters
+		err  error
+	)
+	if readTarget != nil {
+		rows, err = readTarget(target)
+	} else if readAuto != nil {
+		rows, err = readAuto()
+	}
 	now := m.nowFn()
 
 	m.mu.Lock()
@@ -473,6 +547,181 @@ func isCountableInterface(row *mibIfRow2) bool {
 		}
 	}
 	return true
+}
+
+var osPseudoAdapterDescriptions = []string{
+	"wan miniport",
+	"npcap",
+	"winpcap",
+	"teredo",
+	"isatap",
+	"6to4",
+	"ip-https",
+	"kernel debug",
+	"microsoft loopback",
+	"loopback adapter",
+	"mac bridge miniport",
+	"network adapter multiplexor",
+	"wi-fi direct virtual",
+	"hosted network virtual",
+	"km-test",
+}
+
+func isInterfaceConnected(row *mibIfRow2) bool {
+	return row.OperStatus == ifOperStatusUp &&
+		row.AdminStatus <= netIfAdminStatusUp &&
+		row.MediaConnectState != mediaConnectStateDisconnected &&
+		row.InterfaceAndOperStatusFlags&flagNotMediaConnected == 0
+}
+
+func isSelectableAdapter(row *mibIfRow2) bool {
+	if row.Type == ifTypeSoftwareLoopback || row.AccessType == netIfAccessLoopback || row.MediaType == ndisMediumLoopback {
+		return false
+	}
+	if row.InterfaceAndOperStatusFlags&flagFilterInterface != 0 {
+		return false
+	}
+	lowerDesc := strings.ToLower(windows.UTF16ToString(row.Description[:]))
+	if matchesAnySubstring(lowerDesc, osPseudoAdapterDescriptions) {
+		return false
+	}
+	return true
+}
+
+func isVirtualOrVPNRow(row *mibIfRow2) bool {
+	if !isCountableIfType(row.Type) || row.TunnelType != tunnelTypeNone {
+		return true
+	}
+	switch row.MediaType {
+	case ndisMediumWan, ndisMediumTunnel:
+		return true
+	case ndisMediumIP:
+		if !isWWANIfType(row.Type) {
+			return true
+		}
+	}
+	if row.AccessType == netIfAccessPointToPoint && !isWWANIfType(row.Type) {
+		return true
+	}
+	if row.InterfaceAndOperStatusFlags&(flagHardwareInterface|flagConnectorPresent) == 0 {
+		return true
+	}
+	desc := windows.UTF16ToString(row.Description[:])
+	if isVirtualOrVPNDriverDescription(strings.ToLower(desc)) {
+		return true
+	}
+	if row.InterfaceAndOperStatusFlags&flagHardwareInterface == 0 {
+		alias := windows.UTF16ToString(row.Alias[:])
+		if isVirtualSwitchOrPseudoAdapter(alias, desc) {
+			return true
+		}
+	}
+	return false
+}
+
+func sortAdapters(adapters []AdapterInfo) {
+	sort.Slice(adapters, func(i, j int) bool {
+		a, b := adapters[i], adapters[j]
+		if a.Connected != b.Connected {
+			return a.Connected
+		}
+		if a.IsVirtualOrVPN != b.IsVirtualOrVPN {
+			return !a.IsVirtualOrVPN
+		}
+		na := strings.ToLower(a.DisplayName())
+		nb := strings.ToLower(b.DisplayName())
+		if na != nb {
+			return na < nb
+		}
+		return a.GUID < b.GUID
+	})
+}
+
+// ListAdapters returns selectable Windows network adapters ordered with connected physical interfaces first.
+func ListAdapters() ([]AdapterInfo, error) {
+	var tablePtr *mibIfTable2
+	r1, _, _ := procGetIfTable2.Call(uintptr(unsafe.Pointer(&tablePtr)))
+	if r1 != 0 {
+		return nil, fmt.Errorf("GetIfTable2 failed with status 0x%x", r1)
+	}
+	if tablePtr == nil {
+		return nil, nil
+	}
+	defer procFreeMibTable.Call(uintptr(unsafe.Pointer(tablePtr)))
+
+	n := int(tablePtr.NumEntries)
+	if n == 0 {
+		return nil, nil
+	}
+
+	rows := unsafe.Slice(&tablePtr.Table[0], n)
+	out := make([]AdapterInfo, 0, n)
+	seen := make(map[string]struct{}, n)
+	for i := range rows {
+		row := &rows[i]
+		if !isSelectableAdapter(row) {
+			continue
+		}
+		guid := NormalizeAdapterGUID(row.InterfaceGuid.String())
+		if guid == "" {
+			continue
+		}
+		if _, dup := seen[guid]; dup {
+			continue
+		}
+		seen[guid] = struct{}{}
+		out = append(out, AdapterInfo{
+			GUID:           guid,
+			Alias:          strings.TrimSpace(windows.UTF16ToString(row.Alias[:])),
+			Description:    strings.TrimSpace(windows.UTF16ToString(row.Description[:])),
+			Connected:      isInterfaceConnected(row),
+			IsVirtualOrVPN: isVirtualOrVPNRow(row),
+		})
+	}
+	sortAdapters(out)
+	return out, nil
+}
+
+func readWindowsCountersForTarget(targetGUID string) ([]interfaceCounters, error) {
+	norm := NormalizeAdapterGUID(targetGUID)
+	if norm == "" {
+		return readWindowsCounters()
+	}
+
+	var tablePtr *mibIfTable2
+	r1, _, _ := procGetIfTable2.Call(uintptr(unsafe.Pointer(&tablePtr)))
+	if r1 != 0 {
+		return nil, fmt.Errorf("GetIfTable2 failed with status 0x%x", r1)
+	}
+	if tablePtr == nil {
+		return nil, nil
+	}
+	defer procFreeMibTable.Call(uintptr(unsafe.Pointer(tablePtr)))
+
+	n := int(tablePtr.NumEntries)
+	if n == 0 {
+		return nil, nil
+	}
+
+	rows := unsafe.Slice(&tablePtr.Table[0], n)
+	for i := range rows {
+		row := &rows[i]
+		if row.InterfaceAndOperStatusFlags&flagFilterInterface != 0 {
+			continue
+		}
+		if NormalizeAdapterGUID(row.InterfaceGuid.String()) != norm {
+			continue
+		}
+		if !isInterfaceConnected(row) {
+			return nil, nil
+		}
+		return []interfaceCounters{{
+			luid:      row.InterfaceLuid,
+			inOctets:  row.InOctets,
+			outOctets: row.OutOctets,
+		}}, nil
+	}
+	return nil, nil
 }
 
 func readWindowsCounters() ([]interfaceCounters, error) {

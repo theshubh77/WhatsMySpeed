@@ -4011,3 +4011,140 @@ func TestPopupMenuNestedSubmenuStack(t *testing.T) {
 		t.Fatalf("expected only main menu open, len=%d openSubIdx=%d", len(sess.levels), sess.levels[0].openSubIdx)
 	}
 }
+
+func TestAdapterSelectionUIAndHistoryBadge(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	app := NewApp(config.Default(), filepath.Join(t.TempDir(), "config.json"), network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 1_500_000, UploadBytesPerSec: 400_000}
+	sw := NewSettingsWindow(app)
+	app.settings = sw
+	sw.activeTab = tabCustomize
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	defer sw.releaseDrawResources()
+
+	render := func(isLight bool, outName string) {
+		t.Helper()
+		sw.ensureDrawResources(96, isLight)
+		var gfx uintptr
+		st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+		}
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" && outName != "" {
+			saveSettingsPreviewPNG(sw, filepath.Join(outDir, outName))
+		}
+	}
+
+	hasControl := func(act controlAction) bool {
+		for _, c := range sw.controls {
+			if c.action == act {
+				return true
+			}
+		}
+		return false
+	}
+
+	sw.setCustomizeAdvancedOpen(true, false)
+	sw.adapterChoices = []network.AdapterInfo{
+		{GUID: "{1111-ETH}", Alias: "Ethernet", Description: "Intel I225-V", Connected: true, IsVirtualOrVPN: false},
+		{GUID: "{2222-VPN}", Alias: "WireGuard", Description: "WireGuard Tunnel", Connected: true, IsVirtualOrVPN: true},
+		{GUID: "{3333-WIFI}", Alias: "Wi-Fi", Description: "Intel AX211", Connected: false, IsVirtualOrVPN: false},
+	}
+
+	render(false, "adapter_advanced_open_dark.png")
+	if !hasControl(actAdapterDropdown) {
+		t.Fatal("expected actAdapterDropdown inside expanded Advanced section")
+	}
+	if tip := controlTooltipText(actAdapterDropdown, "", app.cfg, false, false); tip == "" {
+		t.Fatal("expected tooltip for actAdapterDropdown")
+	}
+
+	// Before ListAdapters() has run, saved adapter must NOT falsely show (Offline).
+	unloadedCfg := app.cfg
+	unloadedCfg.NetworkAdapter = "{1111-ETH}"
+	unloadedCfg.NetworkAdapterName = "Ethernet"
+	if got := adapterDisplayLabel(unloadedCfg, nil); got != "Ethernet" {
+		t.Fatalf("expected 'Ethernet' without false offline suffix when list unloaded, got %q", got)
+	}
+
+	// Open popover and verify tooltip suppression + options + hover description hint.
+	sw.adapterPickerOpen = true
+	sw.hoveredAdapterIdx = 2
+	if !sw.tooltipSuppressed() {
+		t.Fatal("expected tooltip suppressed while adapterPickerOpen")
+	}
+	render(false, "adapter_popover_open_dark.png")
+	sw.hoveredAdapterIdx = -1
+
+	// Verify draggable scrollbar math when > 7 choices exist.
+	sw.adapterPickerTotal = 10
+	sw.adapterPickerVisible = 7
+	sw.adapterScrollTrack = rect{Left: 400, Top: 200, Right: 408, Bottom: 400}
+	sw.scrollAdapterPickerToY(400)
+	if sw.adapterPickerScroll != 3 {
+		t.Fatalf("expected adapterPickerScroll=3 at bottom of track, got %d", sw.adapterPickerScroll)
+	}
+	sw.scrollAdapterPickerToY(200)
+	if sw.adapterPickerScroll != 0 {
+		t.Fatalf("expected adapterPickerScroll=0 at top of track, got %d", sw.adapterPickerScroll)
+	}
+	var ethCtrl *uiControl
+	for i := range sw.controls {
+		if sw.controls[i].action == actAdapterOption && sw.controls[i].dataStr == "{1111-ETH}" {
+			ethCtrl = &sw.controls[i]
+			break
+		}
+	}
+	if ethCtrl == nil {
+		t.Fatal("expected Ethernet option inside adapter popover")
+	}
+
+	// Select Ethernet -> updates config, monitor target, and summary.
+	sw.handleControlAction(ethCtrl)
+	if app.cfg.NetworkAdapter != "{1111-ETH}" || app.cfg.NetworkAdapterName != "Ethernet" {
+		t.Fatalf("unexpected cfg after selecting adapter: guid=%q name=%q", app.cfg.NetworkAdapter, app.cfg.NetworkAdapterName)
+	}
+	if app.monitor.TargetAdapter() != "{1111-ETH}" {
+		t.Fatalf("expected monitor target synced to {1111-ETH}, got %q", app.monitor.TargetAdapter())
+	}
+	if got := formatAdvancedUnitSummary(app.cfg); got != "Ethernet" {
+		t.Fatalf("expected summary 'Ethernet', got %q", got)
+	}
+	render(true, "adapter_advanced_open_light.png")
+
+	// Offline saved adapter remains visible in picker choices.
+	offlineCfg := app.cfg
+	offlineCfg.NetworkAdapter = "{9999-USB}"
+	offlineCfg.NetworkAdapterName = "USB LAN"
+	choices := buildAdapterPickerChoices(offlineCfg, sw.adapterChoices)
+	if got := choices[len(choices)-1]; got.GUID != "{9999-USB}" || got.Connected {
+		t.Fatalf("expected saved offline adapter appended, got %+v", got)
+	}
+	if got := adapterDisplayLabel(offlineCfg, sw.adapterChoices); got != "USB LAN (Offline)" {
+		t.Fatalf("unexpected offline label %q", got)
+	}
+
+	// Home History tab renders subtle adapter pill when not Auto.
+	sw.activeTab = tabGeneral
+	sw.pageScroll[tabGeneral] = 360
+	render(false, "home_history_adapter_badge_dark.png")
+
+	// Reset Customize restores Auto (All Active) and clears monitor target.
+	sw.activeTab = tabCustomize
+	sw.handleAction(actResetCustom)
+	sw.handleAction(actConfirmYes)
+	if app.cfg.NetworkAdapter != "" || app.cfg.NetworkAdapterName != "" || app.monitor.TargetAdapter() != "" || sw.customizeAdvancedOpen {
+		t.Fatalf("expected reset to clear adapter selection: guid=%q name=%q target=%q open=%v",
+			app.cfg.NetworkAdapter, app.cfg.NetworkAdapterName, app.monitor.TargetAdapter(), sw.customizeAdvancedOpen)
+	}
+}

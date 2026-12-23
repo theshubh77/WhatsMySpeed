@@ -170,8 +170,10 @@ type Config struct {
 	DisplayMode      DisplayMode    `json:"display_mode"`
 	SpeedUnit        SpeedUnit      `json:"speed_unit"`
 	SpeedScale       SpeedScale     `json:"speed_scale"`
-	SpeedDecimals    SpeedDecimals  `json:"speed_decimals"`
-	LabelStyle       LabelStyle     `json:"label_style"`
+	SpeedDecimals      SpeedDecimals  `json:"speed_decimals"`
+	NetworkAdapter     string         `json:"network_adapter"`
+	NetworkAdapterName string         `json:"network_adapter_name"`
+	LabelStyle         LabelStyle     `json:"label_style"`
 	ArrowStyle       ArrowStyle     `json:"arrow_style"`
 	Layout           OverlayLayout  `json:"layout"`
 	Theme            ThemeMode      `json:"theme"`
@@ -449,6 +451,25 @@ func NormalizeFontFamily(family string) string {
 	return trimmed
 }
 
+// NormalizeAdapterGUID trims and normalizes an adapter GUID string, returning "" for Auto mode.
+func NormalizeAdapterGUID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "auto") {
+		return ""
+	}
+	return strings.ToUpper(s)
+}
+
+// NormalizeAdapterName trims and caps a saved friendly adapter label.
+func NormalizeAdapterName(raw string) string {
+	s := strings.TrimSpace(raw)
+	runes := []rune(s)
+	if len(runes) > 80 {
+		return strings.TrimSpace(string(runes[:80]))
+	}
+	return s
+}
+
 // Normalize applies defaults and safe bounds to all configuration fields.
 func Normalize(cfg Config) Config {
 	if !ValidDisplayMode(cfg.DisplayMode) {
@@ -462,6 +483,12 @@ func Normalize(cfg Config) Config {
 	}
 	if !ValidSpeedDecimals(cfg.SpeedDecimals) {
 		cfg.SpeedDecimals = DecimalsAuto
+	}
+	cfg.NetworkAdapter = NormalizeAdapterGUID(cfg.NetworkAdapter)
+	if cfg.NetworkAdapter == "" {
+		cfg.NetworkAdapterName = ""
+	} else {
+		cfg.NetworkAdapterName = NormalizeAdapterName(cfg.NetworkAdapterName)
 	}
 	if !ValidLabelStyle(cfg.LabelStyle) {
 		cfg.LabelStyle = LabelArrows

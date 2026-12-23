@@ -148,9 +148,13 @@ var (
 
 // NewApp constructs the UI application with the provided configuration and network monitor.
 func NewApp(cfg config.Config, cfgPath string, monitor *network.Monitor, openOnStart bool) *App {
+	norm := config.Normalize(cfg)
+	if monitor != nil {
+		monitor.SetTargetAdapter(norm.NetworkAdapter)
+	}
 	histStore, _ := history.NewStore(history.PathFromConfig(cfgPath))
 	return &App{
-		cfg:         config.Normalize(cfg),
+		cfg:         norm,
 		cfgPath:     cfgPath,
 		monitor:     monitor,
 		history:     histStore,
@@ -2365,6 +2369,7 @@ func (a *App) applyConfig(next config.Config, save bool) {
 	}
 
 	wasHidden := a.cfg.DisplayMode == config.ModeHide
+	adapterChanged := next.NetworkAdapter != a.cfg.NetworkAdapter
 	a.cfg = next
 	if save {
 		if a.cfgPath != "" {
@@ -2377,7 +2382,18 @@ func (a *App) applyConfig(next config.Config, save bool) {
 		a.dirtyConfig = true
 	}
 
-	if wasHidden && a.cfg.DisplayMode != config.ModeHide {
+	if adapterChanged && a.monitor != nil {
+		a.monitor.SetTargetAdapter(a.cfg.NetworkAdapter)
+		if a.cfg.DisplayMode != config.ModeHide {
+			if s, err := a.monitor.Sample(); err == nil {
+				a.currentSample = s
+			} else {
+				a.currentSample = network.SpeedSample{Timestamp: time.Now()}
+			}
+		} else {
+			a.currentSample = network.SpeedSample{Timestamp: time.Now()}
+		}
+	} else if wasHidden && a.cfg.DisplayMode != config.ModeHide {
 		a.monitor.Reset()
 		if s, err := a.monitor.Sample(); err == nil {
 			a.currentSample = s

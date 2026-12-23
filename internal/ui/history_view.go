@@ -160,8 +160,32 @@ func (w *SettingsWindow) drawHomeHistoryCard(
 	if titleW < s(140) {
 		titleW = s(140)
 	}
-	gpDrawString(gfx, w.fontCaps, fmtNear, bMuted, fitTextToWidth(gfx, w.fontCaps, fmtTypo, "DATA & SPEED HISTORY", float32(titleW)), gpRectF{
-		X: float32(innerX), Y: float32(curY), Width: float32(titleW), Height: float32(headerH),
+	titleStr := "DATA & SPEED HISTORY"
+	titleMeasureF, _ := gpMeasureString(gfx, w.fontCaps, fmtTypo, titleStr)
+	titleDrawW := titleW
+	if cfg.NetworkAdapter != "" {
+		adapterLbl := shortAdapterBadgeLabel(cfg)
+		if adapterLbl != "" {
+			pillTextMaxW := float32(titleW) - titleMeasureF - float32(s(28))
+			if pillTextMaxW >= float32(s(36)) {
+				fitLbl := fitTextToWidth(gfx, w.fontCaption, fmtTypo, adapterLbl, pillTextMaxW)
+				lblWF, _ := gpMeasureString(gfx, w.fontCaption, fmtTypo, fitLbl)
+				chipW := int32(math.Ceil(float64(lblWF))) + s(16)
+				chipH := s(20)
+				chipX := innerX + int32(math.Ceil(float64(titleMeasureF))) + s(14)
+				chipY := curY + (headerH-chipH)/2
+				if chipX+chipW <= swX-s(10) {
+					gpFillRoundedRect(gfx, bBadge, chipX, chipY, chipW, chipH, chipH/2)
+					gpDrawString(gfx, w.fontCaption, fmtCenter, bMuted, fitLbl, gpRectF{
+						X: float32(chipX), Y: float32(chipY), Width: float32(chipW), Height: float32(chipH),
+					})
+					titleDrawW = chipX - innerX - s(2)
+				}
+			}
+		}
+	}
+	gpDrawString(gfx, w.fontCaps, fmtTypo, bMuted, fitTextToWidth(gfx, w.fontCaps, fmtTypo, titleStr, float32(titleDrawW)), gpRectF{
+		X: float32(innerX), Y: float32(curY), Width: float32(titleDrawW), Height: float32(headerH),
 	})
 
 	w.drawToggleSwitch(gfx, pal, dpi, swX, swY, histEnabled, w.hoveredAct == actHistoryToggle, w.histSwitchAnim.animating, w.histSwitchAnim.pos, bCyan, bPillHover, bSwitchOff, bKnob)
