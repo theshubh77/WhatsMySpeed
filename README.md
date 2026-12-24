@@ -64,12 +64,12 @@ Approximate memory usage shown in **Task Manager** (actual numbers can vary slig
 
 | Scenario | Approx. RAM |
 | :--- | :--- |
-| Running in the background (taskbar and tray only) | ~7 to 9 MB |
+| Running in the background (taskbar and tray only) | ~7 to 8 MB |
 | App window open (Home, Customize, Position, or About) | ~12 to 15 MB |
 | Running a speed test | Temporarily higher (varies with connection speed), then settles back down |
-| After closing the app window | Frees window graphics and returns to ~7 to 9 MB |
+| After closing the app window | Frees window graphics and returns to ~7 to 8 MB |
 
-> Total working set in some monitoring tools can look higher (~30 to 42 MB) because it also counts shared Windows system files that are already loaded in memory.
+> Total working set in some monitoring tools can look higher (~30 to 40 MB) because it also counts shared Windows system files that are already loaded in memory.
 
 ## ⚙️ Settings
 
