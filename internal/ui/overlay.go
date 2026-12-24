@@ -24,10 +24,22 @@ const (
 	timerReassertID   = 3
 	timerValueFadeID  = 5
 	zOrderIntervalMs  = 200
-	reassertDelayMs   = 50
-	valueFadeTickMs   = 10
-	valueFadeDuration = 380 * time.Millisecond
+	reassertDelayMs  = 50
+	valueFadeTickMs  = 10
 )
+
+func valueAnimDuration(anim config.ValueAnimation) time.Duration {
+	switch anim {
+	case config.ValueAnimFade:
+		return 380 * time.Millisecond
+	case config.ValueAnimSlideUp, config.ValueAnimSlideDown, config.ValueAnimSmart:
+		return 340 * time.Millisecond
+	case config.ValueAnimRoll:
+		return 420 * time.Millisecond
+	default:
+		return 0
+	}
+}
 
 type layoutMetrics struct {
 	width           int32
@@ -142,18 +154,25 @@ type App struct {
 	downBitmap      uintptr
 	downBuf         []byte
 
-	// Optional value-fade transition state (inactive and timer-free when SmoothValueFade is false).
+	// Optional value-transition animation state (inactive and timer-free when ValueAnimation is Off).
 	valueFadeActive bool
 	valueFadeTimer  bool
 	valueFadeStart  time.Time
 	valueFadePos    float64
+	activeValueAnim config.ValueAnimation
 	fadePrevUp      network.FormattedSpeed
 	fadePrevDown    network.FormattedSpeed
+	fadePrevUpBps   float64
+	fadePrevDownBps float64
+	fadeNextUpBps   float64
+	fadeNextDownBps float64
 	fadeUpChanged   bool
 	fadeDownChanged bool
 	hasPrevDisplay  bool
 	prevUpFmt       network.FormattedSpeed
 	prevDownFmt     network.FormattedSpeed
+	prevUpBps       float64
+	prevDownBps     float64
 }
 
 var (
@@ -680,14 +699,17 @@ func (a *App) sampleIntervalMs() uint32 {
 }
 
 func (a *App) syncDisplayedBaseline() {
-	a.prevUpFmt = a.formatRate(a.currentSample.UploadBytesPerSec)
-	a.prevDownFmt = a.formatRate(a.currentSample.DownloadBytesPerSec)
+	a.prevUpBps = a.currentSample.UploadBytesPerSec
+	a.prevDownBps = a.currentSample.DownloadBytesPerSec
+	a.prevUpFmt = a.formatRate(a.prevUpBps)
+	a.prevDownFmt = a.formatRate(a.prevDownBps)
 	a.hasPrevDisplay = true
 }
 
 func (a *App) stopValueFade() {
 	a.valueFadeActive = false
 	a.valueFadePos = 1.0
+	a.activeValueAnim = config.ValueAnimOff
 	a.fadeUpChanged = false
 	a.fadeDownChanged = false
 	if a.valueFadeTimer && a.hostHWND != 0 {
@@ -696,11 +718,20 @@ func (a *App) stopValueFade() {
 	a.valueFadeTimer = false
 }
 
-func (a *App) beginValueFadeIfChanged(hadPrev bool, prevUp, prevDown, nextUp, nextDown network.FormattedSpeed, allowFade bool, now time.Time) bool {
+func (a *App) beginValueFadeIfChanged(
+	hadPrev bool,
+	prevUp, prevDown, nextUp, nextDown network.FormattedSpeed,
+	prevUpBps, prevDownBps, nextUpBps, nextDownBps float64,
+	allowAnim bool,
+	now time.Time,
+) bool {
 	a.prevUpFmt = nextUp
 	a.prevDownFmt = nextDown
+	a.prevUpBps = nextUpBps
+	a.prevDownBps = nextDownBps
 	a.hasPrevDisplay = true
-	if !hadPrev || !allowFade {
+	anim := config.NormalizeValueAnimation(a.cfg.ValueAnimation)
+	if !hadPrev || !allowAnim || anim == config.ValueAnimOff {
 		a.stopValueFade()
 		return false
 	}
@@ -714,8 +745,13 @@ func (a *App) beginValueFadeIfChanged(hadPrev bool, prevUp, prevDown, nextUp, ne
 	if !upChanged && !downChanged {
 		return false
 	}
+	a.activeValueAnim = anim
 	a.fadePrevUp = prevUp
 	a.fadePrevDown = prevDown
+	a.fadePrevUpBps = prevUpBps
+	a.fadePrevDownBps = prevDownBps
+	a.fadeNextUpBps = nextUpBps
+	a.fadeNextDownBps = nextDownBps
 	a.fadeUpChanged = upChanged
 	a.fadeDownChanged = downChanged
 	a.valueFadeStart = now
@@ -746,13 +782,46 @@ func valueFadeAlphas(u float64) (outAlpha, inAlpha float64) {
 	return outAlpha, inAlpha
 }
 
+// valueAnimSlideOffsets returns outgoing/incoming vertical pixel offsets and opacities
+// for Slide Up, Slide Down, and Smart Flip transitions.
+func valueAnimSlideOffsets(anim config.ValueAnimation, prevBps, nextBps, u float64, slideDist float32) (oldY, newY float32, outAlpha, inAlpha float64) {
+	u = clamp01(u)
+	e := 1.0 - math.Pow(1.0-u, 3)
+	dir := float32(-1)
+	switch anim {
+	case config.ValueAnimSlideDown:
+		dir = 1
+	case config.ValueAnimSmart:
+		if nextBps < prevBps {
+			dir = 1
+		}
+	}
+	oldY = dir * slideDist * float32(e)
+	newY = -dir * slideDist * float32(1.0-e)
+	outAlpha = math.Pow(1.0-u, 1.35)
+	inAlpha = 1.0 - math.Pow(1.0-u, 2.0)
+	return oldY, newY, outAlpha, inAlpha
+}
+
+// valueRollRate smoothly interpolates a numeric speed rate using cubic ease-out.
+func valueRollRate(prevBps, nextBps, u float64) float64 {
+	e := 1.0 - math.Pow(1.0-clamp01(u), 3)
+	val := prevBps + (nextBps-prevBps)*e
+	if val < 0 {
+		return 0
+	}
+	return val
+}
+
 func (a *App) onValueFadeTick() {
-	if !a.valueFadeActive || !a.cfg.SmoothValueFade || a.dragging || a.dragPressed || !a.isVisible || a.cfg.DisplayMode == config.ModeHide {
+	anim := config.NormalizeValueAnimation(a.cfg.ValueAnimation)
+	dur := valueAnimDuration(anim)
+	if !a.valueFadeActive || anim == config.ValueAnimOff || dur <= 0 || a.dragging || a.dragPressed || !a.isVisible || a.cfg.DisplayMode == config.ModeHide {
 		a.stopValueFade()
 		a.paintLayered()
 		return
 	}
-	u := float64(time.Since(a.valueFadeStart)) / float64(valueFadeDuration)
+	u := float64(time.Since(a.valueFadeStart)) / float64(dur)
 	if u >= 1.0 {
 		a.stopValueFade()
 		a.paintLayered()
@@ -766,6 +835,8 @@ func (a *App) onSampleTick() {
 	hadPrev := a.hasPrevDisplay
 	prevUp := a.prevUpFmt
 	prevDown := a.prevDownFmt
+	prevUpBps := a.prevUpBps
+	prevDownBps := a.prevDownBps
 	intervalSec := uint64(config.NormalizeSampleRateSec(a.cfg.SampleRateSec))
 
 	if s, err := a.monitor.Sample(); err == nil {
@@ -780,15 +851,17 @@ func (a *App) onSampleTick() {
 
 	prevAppLight := a.isAppLightTheme
 	a.refreshEnvironment(false)
-	nextUp := a.formatRate(a.currentSample.UploadBytesPerSec)
-	nextDown := a.formatRate(a.currentSample.DownloadBytesPerSec)
-	allowFade := a.cfg.SmoothValueFade && !a.dragging && !a.dragPressed && a.isVisible && a.cfg.DisplayMode != config.ModeHide
-	if allowFade {
+	nextUpBps := a.currentSample.UploadBytesPerSec
+	nextDownBps := a.currentSample.DownloadBytesPerSec
+	nextUp := a.formatRate(nextUpBps)
+	nextDown := a.formatRate(nextDownBps)
+	allowAnim := config.NormalizeValueAnimation(a.cfg.ValueAnimation) != config.ValueAnimOff && !a.dragging && !a.dragPressed && a.isVisible && a.cfg.DisplayMode != config.ModeHide
+	if allowAnim {
 		if hc, _, _ := DetectHighContrast(); hc {
-			allowFade = false
+			allowAnim = false
 		}
 	}
-	a.beginValueFadeIfChanged(hadPrev, prevUp, prevDown, nextUp, nextDown, allowFade, time.Now())
+	a.beginValueFadeIfChanged(hadPrev, prevUp, prevDown, nextUp, nextDown, prevUpBps, prevDownBps, nextUpBps, nextDownBps, allowAnim, time.Now())
 
 	if a.taskbarHWND != 0 && !a.lastTaskbarRect.Empty() {
 		minAge := 2 * time.Second
@@ -2221,21 +2294,42 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 		return
 	}
 
-	fading := a.valueFadeActive && ((isUpload && a.fadeUpChanged) || (!isUpload && a.fadeDownChanged))
-	if !fading {
+	animating := a.valueFadeActive && ((isUpload && a.fadeUpChanged) || (!isUpload && a.fadeDownChanged))
+	if !animating || a.activeValueAnim == config.ValueAnimOff {
 		a.drawSpeedValueText(gfx, startX, valX, rowY, rowF, rowHF, speed, actualValW, valBrush, true)
 		return
 	}
 
 	prevSpeed := a.fadePrevDown
+	prevBps := a.fadePrevDownBps
+	nextBps := a.fadeNextDownBps
 	baseARGB := a.currentColors.DownValueARGB
 	if isUpload {
 		prevSpeed = a.fadePrevUp
+		prevBps = a.fadePrevUpBps
+		nextBps = a.fadeNextUpBps
 		baseARGB = a.currentColors.UpValueARGB
 	}
 	if baseARGB == 0 {
 		baseARGB = a.currentColors.TextARGB
 	}
+
+	if a.activeValueAnim == config.ValueAnimRoll {
+		rollSpeed := a.formatRate(valueRollRate(prevBps, nextBps, a.valueFadePos))
+		rollValW := float32(0)
+		if a.fmtNear != 0 {
+			if mw, _ := gpMeasureString(gfx, a.gpFont, a.fmtNear, rollSpeed.Value); mw > 0 {
+				rollValW = float32(math.Ceil(float64(mw)))
+			}
+		}
+		if rollSpeed.Unit == speed.Unit && math.Abs(float64(rollValW-actualValW)) <= 1.0 {
+			a.drawSpeedValueText(gfx, startX, valX, rowY, rowF, rowHF, rollSpeed, actualValW, valBrush, true)
+		} else {
+			a.drawSpeedValueText(gfx, startX, valX, rowY, rowF, rowHF, rollSpeed, rollValW, valBrush, true)
+		}
+		return
+	}
+
 	prevValW := float32(0)
 	if a.fmtNear != 0 {
 		if mw, _ := gpMeasureString(gfx, a.gpFont, a.fmtNear, prevSpeed.Value); mw > 0 {
@@ -2243,19 +2337,36 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 		}
 	}
 	sameUnitSpot := prevSpeed.Unit == speed.Unit && math.Abs(float64(prevValW-actualValW)) <= 1.0
-	outAlpha, inAlpha := valueFadeAlphas(a.valueFadePos)
+
+	var oldY, newY float32
+	var outAlpha, inAlpha float64
+	isSlide := a.activeValueAnim == config.ValueAnimSlideUp || a.activeValueAnim == config.ValueAnimSlideDown || a.activeValueAnim == config.ValueAnimSmart
+	if isSlide {
+		slideDist := float32(a.metrics.rowHeight) * 0.72
+		oldY, newY, outAlpha, inAlpha = valueAnimSlideOffsets(a.activeValueAnim, prevBps, nextBps, a.valueFadePos, slideDist)
+		clipBottom := rowY + a.metrics.rowHeight
+		if !sameUnitSpot && a.metrics.splitUnit {
+			clipBottom += a.metrics.subRowHeight
+		}
+		gpSetClipRect(gfx, rect{Left: startX, Top: rowY, Right: startX + a.metrics.itemWidth, Bottom: clipBottom})
+	} else {
+		outAlpha, inAlpha = valueFadeAlphas(a.valueFadePos)
+	}
 
 	if outAlpha > 0.008 {
 		if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, outAlpha)); err == nil && br != 0 {
-			a.drawSpeedValueText(gfx, startX, valX, rowY, rowF, rowHF, prevSpeed, prevValW, br, !sameUnitSpot)
+			a.drawSpeedValueText(gfx, startX, valX, rowY+int32(math.Round(float64(oldY))), rowF+oldY, rowHF, prevSpeed, prevValW, br, !sameUnitSpot)
 			_, _, _ = procGdipDeleteBrush.Call(br)
 		}
 	}
 	if inAlpha > 0.008 {
 		if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, inAlpha)); err == nil && br != 0 {
-			a.drawSpeedValueText(gfx, startX, valX, rowY, rowF, rowHF, speed, actualValW, br, !sameUnitSpot)
+			a.drawSpeedValueText(gfx, startX, valX, rowY+int32(math.Round(float64(newY))), rowF+newY, rowHF, speed, actualValW, br, !sameUnitSpot)
 			_, _, _ = procGdipDeleteBrush.Call(br)
 		}
+	}
+	if isSlide {
+		gpResetClip(gfx)
 	}
 	if sameUnitSpot {
 		a.drawSpeedUnitText(gfx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, valBrush)

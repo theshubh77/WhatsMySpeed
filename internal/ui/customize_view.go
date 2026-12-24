@@ -273,6 +273,44 @@ func (w *SettingsWindow) appendPopoverRowControl(c uiControl, clip rect) {
 	w.controls = append(w.controls, c)
 }
 
+type valueAnimSpec struct {
+	anim        config.ValueAnimation
+	label       string
+	shortLabel  string
+	description string
+}
+
+func allValueAnimSpecs() []valueAnimSpec {
+	return []valueAnimSpec{
+		{anim: config.ValueAnimOff, label: "Off (Instant)", shortLabel: "Off", description: "Instant updates with zero animation overhead (default)"},
+		{anim: config.ValueAnimFade, label: "Crossfade", shortLabel: "Fade", description: "Smooth overlapping dissolve between old and new values"},
+		{anim: config.ValueAnimSlideUp, label: "Slide Up", shortLabel: "Slide Up", description: "Old value rises out while the new value glides up"},
+		{anim: config.ValueAnimSlideDown, label: "Slide Down", shortLabel: "Slide Dn", description: "Old value drops out while the new value glides down"},
+		{anim: config.ValueAnimSmart, label: "Smart Flip", shortLabel: "Smart", description: "Slides up when speed rises and down when speed drops"},
+		{anim: config.ValueAnimRoll, label: "Count Roll", shortLabel: "Roll", description: "Smoothly counts up or down between speed readings"},
+	}
+}
+
+func valueAnimDisplayLabel(anim config.ValueAnimation) string {
+	norm := config.NormalizeValueAnimation(anim)
+	for _, spec := range allValueAnimSpecs() {
+		if spec.anim == norm {
+			return spec.label
+		}
+	}
+	return "Off (Instant)"
+}
+
+func valueAnimShortLabel(anim config.ValueAnimation) string {
+	norm := config.NormalizeValueAnimation(anim)
+	for _, spec := range allValueAnimSpecs() {
+		if spec.anim == norm {
+			return spec.shortLabel
+		}
+	}
+	return "Off"
+}
+
 func formatAdvancedUnitSummary(cfg config.Config) string {
 	parts := make([]string, 0, 5)
 	if cfg.SpeedScale != config.ScaleAuto {
@@ -292,8 +330,8 @@ func formatAdvancedUnitSummary(cfg config.Config) string {
 	if rate := config.NormalizeSampleRateSec(cfg.SampleRateSec); rate != config.DefaultSampleRateSec {
 		parts = append(parts, fmt.Sprintf("%ds", rate))
 	}
-	if cfg.SmoothValueFade {
-		parts = append(parts, "Fade")
+	if anim := config.NormalizeValueAnimation(cfg.ValueAnimation); anim != config.ValueAnimOff {
+		parts = append(parts, valueAnimShortLabel(anim))
 	}
 	if len(parts) == 0 {
 		return "Auto"
@@ -999,7 +1037,7 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 		cfg.SpeedDecimals != config.DecimalsAuto ||
 		cfg.NetworkAdapter != "" ||
 		config.NormalizeSampleRateSec(cfg.SampleRateSec) != config.DefaultSampleRateSec ||
-		cfg.SmoothValueFade
+		config.NormalizeValueAnimation(cfg.ValueAnimation) != config.ValueAnimOff
 	borderMix := advP
 	if advCustom && borderMix < 0.5 {
 		borderMix = 0.5
@@ -1185,10 +1223,54 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 				{action: actSampleRate5, label: "5s", selected: effRate == 5},
 			})
 			ry += rowStep
-			drawAdvRow(ry, "Fade", []uiControl{
-				{action: actValueFadeOff, label: "Off", selected: !cfg.SmoothValueFade},
-				{action: actValueFadeOn, label: "On", selected: cfg.SmoothValueFade},
-			})
+			if bLbl, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textMuted, advP)); err == nil {
+				gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, fitTextToWidth(gfx, w.fontSmall, fmtTypo, "Animation", float32(labelColW-s(4))), gpRectF{
+					X: float32(marginX + s(16)), Y: float32(ry), Width: float32(labelColW - s(4)), Height: float32(rowH),
+				})
+				_, _, _ = procGdipDeleteBrush.Call(bLbl)
+			}
+			animTrigRect := rect{Left: ctrlX, Top: ry, Right: ctrlX + ctrlW, Bottom: ry + rowH}
+			w.valueAnimTriggerBounds = animTrigRect
+			animTrigText := valueAnimDisplayLabel(cfg.ValueAnimation)
+			if w.customizeAdvancedOpen {
+				w.appendControlInView(uiControl{
+					action: actValueAnimDropdown,
+					bounds: animTrigRect,
+					label:  animTrigText,
+				}, &subClip)
+			}
+			animTrigBase := pal.pillBG
+			animTrigHov := pal.pillHoverBG
+			animTrigBorder := pal.cardBorder
+			if w.valueAnimPickerOpen {
+				animTrigBase = pal.cardBG
+				animTrigBorder = pal.brandCyan
+			}
+			if bTB, err := gpCreateSolidBrush(scaleARGBAlpha(animTrigBorder, advP)); err == nil {
+				gpFillRoundedRect(gfx, bTB, animTrigRect.Left, animTrigRect.Top, animTrigRect.Width(), animTrigRect.Height(), trigR)
+				_, _, _ = procGdipDeleteBrush.Call(bTB)
+			}
+			animTrigDy := w.fillAnimatedRoundedRect(gfx, 0, scaleARGBAlpha(animTrigBase, advP), scaleARGBAlpha(animTrigHov, advP), pal.isLight, actValueAnimDropdown, "", dpi, animTrigRect.Left+1, animTrigRect.Top+1, animTrigRect.Width()-2, animTrigRect.Height()-2, trigR-1)
+			chevSzV := s(11)
+			chevXV := animTrigRect.Right - s(13) - chevSzV
+			chevYV := animTrigRect.Top + animTrigDy + (rowH-chevSzV)/2
+			chevColV := pal.textMuted
+			chevProgV := 0.0
+			if w.valueAnimPickerOpen {
+				chevColV = pal.brandCyan
+				chevProgV = 1.0
+			}
+			if bChevV, err := gpCreateSolidBrush(scaleARGBAlpha(chevColV, advP)); err == nil {
+				drawRotatingChevron(gfx, bChevV, chevXV, chevYV, chevSzV, chevProgV)
+				_, _, _ = procGdipDeleteBrush.Call(bChevV)
+			}
+			maxVTW := float32(chevXV - (animTrigRect.Left + s(14)) - s(8))
+			if bVT, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textPrimary, advP)); err == nil {
+				gpDrawString(gfx, w.fontSmall, fmtNear, bVT, fitTextToWidth(gfx, w.fontSmall, fmtTypo, animTrigText, maxVTW), gpRectF{
+					X: float32(animTrigRect.Left + s(14)), Y: float32(animTrigRect.Top + animTrigDy), Width: maxVTW, Height: float32(rowH),
+				})
+				_, _, _ = procGdipDeleteBrush.Call(bVT)
+			}
 			gpSetClipRect(gfx, scrollClip)
 		}
 	}
@@ -1753,6 +1835,187 @@ func (w *SettingsWindow) drawLabelPickerPopover(
 			gpFillRoundedRect(gfx, bThumb, trackRect.Left, thumbY, trackRect.Width(), thumbH, trackRect.Width()/2)
 			_, _, _ = procGdipDeleteBrush.Call(bThumb)
 		}
+	}
+}
+
+func (w *SettingsWindow) drawValueAnimPickerPopover(
+	gfx uintptr,
+	pal dashboardPalette,
+	winW, winH int32,
+	dpi uint32,
+	cfg config.Config,
+	bCard, bCyan, bBorder, bPillHover, bText, bMuted, bAccentTxt, fmtNear, fmtTypo uintptr,
+) {
+	s := func(px int32) int32 { return scaleDPIInt(px, dpi) }
+	w.controls = append(w.controls, uiControl{
+		action: actValueAnimDropdownDismiss,
+		bounds: rect{Left: 0, Top: 0, Right: winW, Bottom: winH},
+	})
+
+	specs := allValueAnimSpecs()
+	normCur := config.NormalizeValueAnimation(cfg.ValueAnimation)
+	rowH := s(34)
+	pad := s(8)
+	hintH := s(26)
+	popW := w.valueAnimTriggerBounds.Width()
+	if popW < s(300) {
+		popW = s(300)
+	}
+	desiredH := int32(len(specs))*rowH + pad*2 + hintH
+	popX, popY, above, popH := computeStablePopoverPlacement(
+		w.valueAnimTriggerBounds, popW, desiredH, winW, winH, s(14), s(12), s(6),
+		w.valueAnimSideLocked, w.valueAnimOpenAbove,
+	)
+	if !w.valueAnimSideLocked {
+		w.valueAnimSideLocked = true
+		w.valueAnimOpenAbove = above
+	}
+
+	popRect := rect{Left: popX, Top: popY, Right: popX + popW, Bottom: popY + popH}
+	w.controls = append(w.controls, uiControl{action: actFontSearchFocus, bounds: popRect})
+
+	if bShadow, err := gpCreateSolidBrush(0x38000000); err == nil {
+		gpFillRoundedRect(gfx, bShadow, popX-s(2), popY+s(2), popW+s(4), popH+s(4), s(14))
+		_, _, _ = procGdipDeleteBrush.Call(bShadow)
+	}
+	gpFillRoundedRect(gfx, bBorder, popX, popY, popW, popH, s(12))
+	gpFillRoundedRect(gfx, bCard, popX+1, popY+1, popW-2, popH-2, s(11))
+
+	listTop := popY + pad
+	listBottom := popY + popH - pad - hintH
+	if listBottom < listTop {
+		listBottom = listTop
+	}
+	listH := listBottom - listTop
+	visibleRows := int(listH / rowH)
+	if visibleRows < 1 {
+		visibleRows = 1
+	}
+	if visibleRows > len(specs) {
+		visibleRows = len(specs)
+	}
+	w.valueAnimPickerTotal = len(specs)
+	w.valueAnimPickerVisible = visibleRows
+	maxScroll := fontPickerMaxScroll(len(specs), visibleRows)
+	w.valueAnimPickerScroll = clampFontPickerScroll(w.valueAnimPickerScroll, len(specs), visibleRows)
+	w.valueAnimScrollAnim.clamp(float64(maxScroll))
+	scrollPos := w.valueAnimScrollAnim.pos
+	scrollPx := scrollPos * float64(rowH)
+
+	needsScroll := len(specs) > visibleRows
+	scrollW := int32(0)
+	if needsScroll {
+		scrollW = s(8)
+	}
+	rowLeft := popX + pad
+	rowRight := popX + popW - pad - scrollW
+	if needsScroll {
+		rowRight -= s(4)
+	}
+
+	listClip := rect{Left: popX + 2, Top: listTop, Right: popX + popW - 2, Bottom: listBottom}
+	if !listClip.Empty() {
+		gpSetClipRect(gfx, listClip)
+		firstIdx := int(math.Floor(scrollPos))
+		if firstIdx < 0 {
+			firstIdx = 0
+		}
+		lastIdx := int(math.Ceil(scrollPos + float64(visibleRows)))
+		if lastIdx >= len(specs) {
+			lastIdx = len(specs) - 1
+		}
+
+		for idx := firstIdx; idx <= lastIdx; idx++ {
+			sp := specs[idx]
+			ry := listTop + int32(math.Round(float64(idx)*float64(rowH)-scrollPx))
+			rowRect := rect{Left: rowLeft, Top: ry, Right: rowRight, Bottom: ry + rowH - s(2)}
+			isSelected := normCur == sp.anim
+
+			w.appendPopoverRowControl(uiControl{
+				action:   actValueAnimOption,
+				bounds:   rowRect,
+				label:    sp.label,
+				dataStr:  string(sp.anim),
+				dataInt:  idx,
+				selected: isSelected,
+			}, listClip)
+
+			rowBrush := uintptr(0)
+			labelBrush := bText
+			if isSelected {
+				rowBrush = bCyan
+				labelBrush = bAccentTxt
+			} else if idx == w.hoveredValueAnimIdx {
+				rowBrush = bPillHover
+			}
+			if rowBrush != 0 {
+				gpFillRoundedRect(gfx, rowBrush, rowRect.Left, rowRect.Top, rowRect.Width(), rowRect.Height(), s(8))
+			}
+
+			txtX := rowRect.Left + s(12)
+			maxTW := float32(rowRect.Right - txtX - s(10))
+			if isSelected {
+				chkSz := s(12)
+				chkX := rowRect.Right - s(12) - chkSz
+				chkY := rowRect.Top + (rowRect.Height()-chkSz)/2
+				gpFillScaledPolygon(gfx, bAccentTxt, checkMarkGlyphPoly, 100, chkX, chkY, chkSz, chkSz)
+				maxTW = float32(chkX - txtX - s(8))
+			}
+			gpDrawString(gfx, w.fontSmall, fmtNear, labelBrush, fitTextToWidth(gfx, w.fontSmall, fmtTypo, sp.label, maxTW), gpRectF{
+				X: float32(txtX), Y: float32(rowRect.Top), Width: maxTW, Height: float32(rowRect.Height()),
+			})
+		}
+		gpResetClip(gfx)
+	}
+
+	if needsScroll && maxScroll > 0 {
+		trackRect := rect{
+			Left:   rowRight + s(4),
+			Top:    listTop,
+			Right:  popX + popW - pad,
+			Bottom: listBottom - s(2),
+		}
+		if bTrack, err := gpCreateSolidBrush(pal.badgeBG); err == nil {
+			gpFillRoundedRect(gfx, bTrack, trackRect.Left, trackRect.Top, trackRect.Width(), trackRect.Height(), trackRect.Width()/2)
+			_, _, _ = procGdipDeleteBrush.Call(bTrack)
+		}
+		thumbH := trackRect.Height() * int32(visibleRows) / int32(len(specs))
+		if thumbH < s(20) {
+			thumbH = s(20)
+		}
+		thumbTravel := trackRect.Height() - thumbH
+		thumbY := trackRect.Top + int32(math.Round(float64(thumbTravel)*scrollPos/float64(maxScroll)))
+		if bThumb, err := gpCreateSolidBrush(pal.textMuted); err == nil {
+			gpFillRoundedRect(gfx, bThumb, trackRect.Left, thumbY, trackRect.Width(), thumbH, trackRect.Width()/2)
+			_, _, _ = procGdipDeleteBrush.Call(bThumb)
+		}
+	}
+
+	// Constant reserved hint footer prevents height/position flicker across hover changes.
+	hintText := ""
+	if w.hoveredValueAnimIdx >= 0 && w.hoveredValueAnimIdx < len(specs) {
+		hintText = specs[w.hoveredValueAnimIdx].description
+	} else {
+		for _, sp := range specs {
+			if sp.anim == normCur {
+				hintText = sp.description
+				break
+			}
+		}
+	}
+	if hintText != "" && popH > hintH+pad {
+		sepY := popY + popH - hintH - s(3)
+		if bSep, err := gpCreateSolidBrush(pal.cardBorder); err == nil {
+			gpFillRoundedRect(gfx, bSep, popX+pad, sepY, popW-pad*2, 1, 0)
+			_, _, _ = procGdipDeleteBrush.Call(bSep)
+		}
+		hintRect := gpRectF{
+			X:      float32(popX + pad + s(4)),
+			Y:      float32(popY + popH - hintH - s(1)),
+			Width:  float32(popW - pad*2 - s(8)),
+			Height: float32(hintH - s(2)),
+		}
+		gpDrawString(gfx, w.fontCaption, fmtNear, bMuted, fitTextToWidth(gfx, w.fontCaption, fmtTypo, hintText, hintRect.Width), hintRect)
 	}
 }
 

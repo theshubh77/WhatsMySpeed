@@ -86,7 +86,7 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 		SpeedScale:       ScaleAuto,
 		SpeedDecimals:    DecimalsAuto,
 		SampleRateSec:    DefaultSampleRateSec,
-		SmoothValueFade:  false,
+		ValueAnimation:   ValueAnimOff,
 		LabelStyle:       LabelArrows,
 		ArrowStyle:       ArrowFatFill,
 		Layout:           LayoutInline,
@@ -397,10 +397,10 @@ func TestNetworkAdapterDefaultsAndNormalization(t *testing.T) {
 	}
 }
 
-func TestSampleRateAndValueFadeDefaultsAndValidation(t *testing.T) {
+func TestSampleRateAndValueAnimationDefaultsAndMigration(t *testing.T) {
 	def := Default()
-	if def.SampleRateSec != 1 || def.SmoothValueFade {
-		t.Fatalf("expected defaults SampleRateSec=1 SmoothValueFade=false, got rate=%d fade=%v", def.SampleRateSec, def.SmoothValueFade)
+	if def.SampleRateSec != 1 || def.ValueAnimation != ValueAnimOff {
+		t.Fatalf("expected defaults SampleRateSec=1 ValueAnimation=off, got rate=%d anim=%q", def.SampleRateSec, def.ValueAnimation)
 	}
 
 	dir := t.TempDir()
@@ -413,34 +413,57 @@ func TestSampleRateAndValueFadeDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if legacy.SampleRateSec != 1 || legacy.SmoothValueFade {
-		t.Fatalf("unexpected legacy defaults: rate=%d fade=%v", legacy.SampleRateSec, legacy.SmoothValueFade)
+	if legacy.SampleRateSec != 1 || legacy.ValueAnimation != ValueAnimOff {
+		t.Fatalf("unexpected legacy defaults: rate=%d anim=%q", legacy.SampleRateSec, legacy.ValueAnimation)
 	}
 
-	// Valid round-trip for every supported sample rate and SmoothValueFade=true.
-	for _, rate := range []int{1, 2, 3, 5} {
-		p := filepath.Join(dir, "rate.json")
+	// Legacy smooth_value_fade=true migrates cleanly to ValueAnimFade when value_animation is absent.
+	migPath := filepath.Join(dir, "legacy_fade.json")
+	if err := os.WriteFile(migPath, []byte(`{"display_mode":"both","smooth_value_fade":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := LoadFrom(migPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrated.ValueAnimation != ValueAnimFade {
+		t.Fatalf("expected smooth_value_fade=true to migrate to fade, got %q", migrated.ValueAnimation)
+	}
+
+	// Valid round-trip for every supported sample rate and animation mode.
+	anims := []ValueAnimation{ValueAnimOff, ValueAnimFade, ValueAnimSlideUp, ValueAnimSlideDown, ValueAnimSmart, ValueAnimRoll}
+	rates := []int{1, 2, 3, 5}
+	for i, anim := range anims {
+		rate := rates[i%len(rates)]
+		p := filepath.Join(dir, "anim.json")
 		want := Default()
 		want.SampleRateSec = rate
-		want.SmoothValueFade = true
+		want.ValueAnimation = anim
 		if err := SaveTo(p, want); err != nil {
-			t.Fatalf("SaveTo(rate=%d) failed: %v", rate, err)
+			t.Fatalf("SaveTo(rate=%d, anim=%q) failed: %v", rate, anim, err)
 		}
 		got, err := LoadFrom(p)
 		if err != nil {
-			t.Fatalf("LoadFrom(rate=%d) failed: %v", rate, err)
+			t.Fatalf("LoadFrom(rate=%d, anim=%q) failed: %v", rate, anim, err)
 		}
-		if got.SampleRateSec != rate || !got.SmoothValueFade {
-			t.Fatalf("round-trip mismatch for rate=%d: got rate=%d fade=%v", rate, got.SampleRateSec, got.SmoothValueFade)
+		if got.SampleRateSec != rate || got.ValueAnimation != anim {
+			t.Fatalf("round-trip mismatch: got rate=%d anim=%q, want rate=%d anim=%q", got.SampleRateSec, got.ValueAnimation, rate, anim)
 		}
 	}
 
-	// Unsupported values normalize back to 1s.
+	// Unsupported values normalize safely back to 1s / off.
 	for _, bad := range []int{-5, 0, 4, 10, 60} {
 		cfg := Default()
 		cfg.SampleRateSec = bad
 		if norm := Normalize(cfg); norm.SampleRateSec != 1 {
 			t.Fatalf("expected invalid SampleRateSec=%d to normalize to 1, got %d", bad, norm.SampleRateSec)
+		}
+	}
+	for _, badAnim := range []ValueAnimation{"", "bounce", "spin"} {
+		cfg := Default()
+		cfg.ValueAnimation = badAnim
+		if norm := Normalize(cfg); norm.ValueAnimation != ValueAnimOff {
+			t.Fatalf("expected invalid ValueAnimation=%q to normalize to off, got %q", badAnim, norm.ValueAnimation)
 		}
 	}
 }

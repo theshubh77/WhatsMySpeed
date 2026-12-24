@@ -107,8 +107,9 @@ const (
 	actSampleRate2
 	actSampleRate3
 	actSampleRate5
-	actValueFadeOff
-	actValueFadeOn
+	actValueAnimDropdown
+	actValueAnimOption
+	actValueAnimDropdownDismiss
 	actPosTray
 	actPosLeft
 	actPosCustom
@@ -303,6 +304,15 @@ type SettingsWindow struct {
 	adapterPickerTotal    int
 	adapterSideLocked     bool
 	adapterOpenAbove      bool
+	valueAnimPickerOpen   bool
+	valueAnimTriggerBounds rect
+	hoveredValueAnimIdx   int
+	valueAnimPickerScroll int
+	valueAnimScrollAnim   dropdownScrollState
+	valueAnimPickerVisible int
+	valueAnimPickerTotal  int
+	valueAnimSideLocked   bool
+	valueAnimOpenAbove    bool
 	previewBgOverride     int
 	labelArrowCache       []labelArrowBitmapPair
 	customizeAdvancedOpen bool
@@ -452,9 +462,10 @@ func NewSettingsWindow(app *App) *SettingsWindow {
 		stProgress: speedtest.Progress{
 			Phase: speedtest.PhaseIdle,
 		},
-		hoveredFontIdx:    -1,
-		hoveredLabelIdx:   -1,
-		hoveredAdapterIdx: -1,
+		hoveredFontIdx:      -1,
+		hoveredLabelIdx:     -1,
+		hoveredAdapterIdx:   -1,
+		hoveredValueAnimIdx: -1,
 		stGaugeScaleMax:   1000,
 		switchPos:       initPos,
 		switchFrom:      initPos,
@@ -910,6 +921,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		hoverFontIdx := -1
 		hoverLabelIdx := -1
 		hoverAdapterIdx := -1
+		hoverValueAnimIdx := -1
 		if ctrl != nil {
 			act = ctrl.action
 			dataStr = ctrl.dataStr
@@ -921,14 +933,17 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				hoverLabelIdx = ctrl.dataInt
 			case actAdapterOption:
 				hoverAdapterIdx = ctrl.dataInt
+			case actValueAnimOption:
+				hoverValueAnimIdx = ctrl.dataInt
 			}
 		}
-		if act != w.hoveredAct || !strings.EqualFold(dataStr, w.hoveredDataStr) || hoverBounds != w.hoveredBounds || hoverFontIdx != w.hoveredFontIdx || hoverLabelIdx != w.hoveredLabelIdx || hoverAdapterIdx != w.hoveredAdapterIdx {
+		if act != w.hoveredAct || !strings.EqualFold(dataStr, w.hoveredDataStr) || hoverBounds != w.hoveredBounds || hoverFontIdx != w.hoveredFontIdx || hoverLabelIdx != w.hoveredLabelIdx || hoverAdapterIdx != w.hoveredAdapterIdx || hoverValueAnimIdx != w.hoveredValueAnimIdx {
 			w.setHoverTarget(act, dataStr)
 			w.hoveredBounds = hoverBounds
 			w.hoveredFontIdx = hoverFontIdx
 			w.hoveredLabelIdx = hoverLabelIdx
 			w.hoveredAdapterIdx = hoverAdapterIdx
+			w.hoveredValueAnimIdx = hoverValueAnimIdx
 			w.scheduleTooltipForHover(act, dataStr, hoverBounds)
 			w.invalidate()
 		}
@@ -947,12 +962,13 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.tracking = false
 		w.resetTooltipHover()
 		w.setPressedTarget(actNone, "")
-		if w.hoveredAct != actNone || w.hoveredDataStr != "" || !w.hoveredBounds.Empty() || w.hoveredFontIdx != -1 || w.hoveredLabelIdx != -1 || w.hoveredAdapterIdx != -1 {
+		if w.hoveredAct != actNone || w.hoveredDataStr != "" || !w.hoveredBounds.Empty() || w.hoveredFontIdx != -1 || w.hoveredLabelIdx != -1 || w.hoveredAdapterIdx != -1 || w.hoveredValueAnimIdx != -1 {
 			w.setHoverTarget(actNone, "")
 			w.hoveredBounds = rect{}
 			w.hoveredFontIdx = -1
 			w.hoveredLabelIdx = -1
 			w.hoveredAdapterIdx = -1
+			w.hoveredValueAnimIdx = -1
 			w.invalidate()
 		}
 		return 0
@@ -1072,6 +1088,10 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				w.scrollLabelPickerByDelta(-float64(delta) / 120.0 * 1.0)
 				return 0
 			}
+			if w.activeTab == tabCustomize && w.valueAnimPickerOpen {
+				w.scrollValueAnimPickerByDelta(-float64(delta) / 120.0 * 1.0)
+				return 0
+			}
 			dpi := layoutDPIForClient(w.clientW, w.clientH, w.dpi)
 			notchPx := float64(scaleDPIInt(24, dpi))
 			movePx := int32(math.Round(-float64(delta) / 120.0 * notchPx))
@@ -1104,6 +1124,20 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				return 0
 			case vkUp:
 				w.scrollLabelPickerByDelta(-1)
+				return 0
+			}
+		}
+		if w.valueAnimPickerOpen {
+			switch uint32(wParam) {
+			case vkEscape:
+				w.closeValueAnimPicker()
+				w.invalidate()
+				return 0
+			case vkDown:
+				w.scrollValueAnimPickerByDelta(1)
+				return 0
+			case vkUp:
+				w.scrollValueAnimPickerByDelta(-1)
 				return 0
 			}
 		}
@@ -1213,6 +1247,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.hoveredFontIdx = -1
 		w.hoveredLabelIdx = -1
 		w.hoveredAdapterIdx = -1
+		w.hoveredValueAnimIdx = -1
 		w.tracking = false
 		w.activeSlider = actNone
 		w.fontPickerOpen = false
@@ -1225,6 +1260,8 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.adapterScrollDragging = false
 		w.adapterSideLocked = false
 		w.adapterChoices = nil
+		w.valueAnimPickerOpen = false
+		w.valueAnimSideLocked = false
 		w.pageScrollDragging = false
 		w.pendingConfirm = confirmNone
 		w.syncAllControlAnimations(false)
@@ -1377,6 +1414,33 @@ func (w *SettingsWindow) closeAdapterPicker() {
 	w.adapterScrollDragging = false
 	w.hoveredAdapterIdx = -1
 	w.adapterScrollAnim.snap(float64(w.adapterPickerScroll))
+}
+
+func (w *SettingsWindow) closeValueAnimPicker() {
+	w.valueAnimPickerOpen = false
+	w.valueAnimSideLocked = false
+	w.hoveredValueAnimIdx = -1
+	w.valueAnimScrollAnim.snap(float64(w.valueAnimPickerScroll))
+}
+
+func (w *SettingsWindow) scrollValueAnimPickerByDelta(delta float64) {
+	maxScroll := float64(fontPickerMaxScroll(w.valueAnimPickerTotal, w.valueAnimPickerVisible))
+	if maxScroll <= 0 {
+		w.valueAnimPickerScroll = 0
+		w.valueAnimScrollAnim.snap(0)
+		return
+	}
+	target := w.valueAnimScrollAnim.target + delta
+	prevTarget := w.valueAnimScrollAnim.target
+	w.valueAnimScrollAnim.setTarget(target, maxScroll, w.isVisible())
+	w.valueAnimPickerScroll = int(math.Round(w.valueAnimScrollAnim.target))
+	if w.valueAnimScrollAnim.target != prevTarget {
+		w.hoveredValueAnimIdx = -1
+	}
+	if w.valueAnimScrollAnim.animating {
+		w.startAnimTimer()
+	}
+	w.invalidate()
 }
 
 func (w *SettingsWindow) syncSavedAdapterName(list []network.AdapterInfo) {
@@ -1559,6 +1623,13 @@ func (w *SettingsWindow) handleControlAction(c *uiControl) {
 			w.app.ApplyConfig(cfg)
 			w.invalidate()
 			return
+		case actValueAnimOption:
+			cfg := w.app.cfg
+			cfg.ValueAnimation = config.NormalizeValueAnimation(config.ValueAnimation(c.dataStr))
+			w.closeValueAnimPicker()
+			w.app.ApplyConfig(cfg)
+			w.invalidate()
+			return
 		case actDownloadColorOption:
 			cfg := w.app.cfg
 			cfg.DownloadColor = config.NormalizeColorValue(c.dataStr)
@@ -1583,6 +1654,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.closeFontPicker(false)
 		w.closeLabelPicker()
 		w.closeAdapterPicker()
+		w.closeValueAnimPicker()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabGeneral {
 			w.activeTab = tabGeneral
@@ -1593,6 +1665,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actTabCustomize:
 		w.closeLabelPicker()
 		w.closeAdapterPicker()
+		w.closeValueAnimPicker()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabCustomize {
 			w.activeTab = tabCustomize
@@ -1604,6 +1677,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.closeFontPicker(false)
 		w.closeLabelPicker()
 		w.closeAdapterPicker()
+		w.closeValueAnimPicker()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabPosition {
 			w.activeTab = tabPosition
@@ -1615,6 +1689,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.closeFontPicker(false)
 		w.closeLabelPicker()
 		w.closeAdapterPicker()
+		w.closeValueAnimPicker()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabAbout {
 			w.activeTab = tabAbout
@@ -1636,6 +1711,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		} else {
 			w.closeFontPicker(false)
 			w.closeAdapterPicker()
+			w.closeValueAnimPicker()
 			w.labelPickerOpen = true
 			w.labelSideLocked = false
 			w.labelPickerScroll = 0
@@ -1656,6 +1732,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		} else {
 			w.closeLabelPicker()
 			w.closeFontPicker(false)
+			w.closeValueAnimPicker()
 			w.adapterPickerOpen = true
 			w.adapterSideLocked = false
 			if list, err := network.ListAdapters(); err == nil {
@@ -1674,12 +1751,34 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 			w.invalidate()
 		}
 		return
+	case actValueAnimDropdown:
+		if w.valueAnimPickerOpen {
+			w.closeValueAnimPicker()
+		} else {
+			w.closeLabelPicker()
+			w.closeAdapterPicker()
+			w.closeFontPicker(false)
+			w.valueAnimPickerOpen = true
+			w.valueAnimSideLocked = false
+			w.valueAnimPickerScroll = 0
+			w.valueAnimScrollAnim.snap(0)
+			w.hoveredValueAnimIdx = -1
+		}
+		w.invalidate()
+		return
+	case actValueAnimDropdownDismiss:
+		if w.valueAnimPickerOpen {
+			w.closeValueAnimPicker()
+			w.invalidate()
+		}
+		return
 	case actFontDropdown:
 		if w.fontPickerOpen {
 			w.closeFontPicker(false)
 		} else {
 			w.closeLabelPicker()
 			w.closeAdapterPicker()
+			w.closeValueAnimPicker()
 			w.fontPickerOpen = true
 			w.fontSideLocked = false
 			w.fontFamilies = AvailableOverlayFontFamilies()
@@ -1765,6 +1864,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 			}
 		} else {
 			w.closeAdapterPicker()
+			w.closeValueAnimPicker()
 		}
 		w.setCustomizeAdvancedOpen(nextOpen, true)
 		w.invalidate()
@@ -1793,10 +1893,6 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		cfg.SampleRateSec = 3
 	case actSampleRate5:
 		cfg.SampleRateSec = 5
-	case actValueFadeOff:
-		cfg.SmoothValueFade = false
-	case actValueFadeOn:
-		cfg.SmoothValueFade = true
 	case actPosTray:
 		if cfg.WidgetPosition == config.PositionCustom {
 			cfg.PositionOffsetX = 0
@@ -2246,6 +2342,7 @@ func (w *SettingsWindow) stepAnimation() {
 	fontScrollDone := w.fontScrollAnim.step(dt)
 	adapterScrollDone := w.adapterScrollAnim.step(dt)
 	labelScrollDone := w.labelScrollAnim.step(dt)
+	valueAnimScrollDone := w.valueAnimScrollAnim.step(dt)
 	hoverDone := w.hoverFade.step(dt)
 	prevHoverDone := w.prevHoverFade.step(dt)
 	if prevHoverDone && w.prevHoverFade.pos <= 0.001 {
@@ -2273,7 +2370,7 @@ func (w *SettingsWindow) stepAnimation() {
 		w.animGaugeFrac = targetFrac
 		w.animDisplay = targetVal
 	}
-	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && advDone && tipDone && fontScrollDone && adapterScrollDone && labelScrollDone && hoverDone && prevHoverDone && pressDone {
+	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && advDone && tipDone && fontScrollDone && adapterScrollDone && labelScrollDone && valueAnimScrollDone && hoverDone && prevHoverDone && pressDone {
 		w.stopAnimTimer()
 	}
 	w.invalidate()
@@ -3577,6 +3674,9 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	if w.activeTab == tabCustomize && w.adapterPickerOpen {
 		w.drawAdapterPickerPopover(gfx, pal, width, height, dpi, cfg, bCard, bCyan, bBorder, bBadge, bPillHover, bText, bMuted, bAccentTxt, fmtNear, fmtCenter, fmtTypo)
 	}
+	if w.activeTab == tabCustomize && w.valueAnimPickerOpen {
+		w.drawValueAnimPickerPopover(gfx, pal, width, height, dpi, cfg, bCard, bCyan, bBorder, bPillHover, bText, bMuted, bAccentTxt, fmtNear, fmtTypo)
+	}
 	if w.activeTab == tabCustomize && w.fontPickerOpen {
 		w.drawFontPickerPopover(gfx, pal, width, height, dpi, bCard, bCyan, bBorder, bBadge, bPillHover, bText, bMuted, bAccentTxt, fmtNear, fmtCenter, fmtTypo)
 	}
@@ -3598,12 +3698,14 @@ func (w *SettingsWindow) requestConfirm(kind confirmKind) {
 	w.closeFontPicker(false)
 	w.closeLabelPicker()
 	w.closeAdapterPicker()
+	w.closeValueAnimPicker()
 	w.hoveredAct = actNone
 	w.hoveredDataStr = ""
 	w.hoveredBounds = rect{}
 	w.hoveredFontIdx = -1
 	w.hoveredLabelIdx = -1
 	w.hoveredAdapterIdx = -1
+	w.hoveredValueAnimIdx = -1
 	w.pendingConfirm = kind
 	w.invalidate()
 }
@@ -3638,7 +3740,7 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		cfg.SpeedScale = def.SpeedScale
 		cfg.SpeedDecimals = def.SpeedDecimals
 		cfg.SampleRateSec = def.SampleRateSec
-		cfg.SmoothValueFade = def.SmoothValueFade
+		cfg.ValueAnimation = def.ValueAnimation
 		cfg.NetworkAdapter = def.NetworkAdapter
 		cfg.NetworkAdapterName = def.NetworkAdapterName
 		cfg.FontFamily = def.FontFamily
@@ -3657,6 +3759,7 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		w.closeFontPicker(true)
 		w.closeLabelPicker()
 		w.closeAdapterPicker()
+		w.closeValueAnimPicker()
 		w.setCustomizeAdvancedOpen(false, false)
 		w.app.ApplyConfig(cfg)
 	}

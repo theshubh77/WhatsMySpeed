@@ -3291,7 +3291,7 @@ func TestDashboardTooltipsCoverageAndPositioning(t *testing.T) {
 		actLabelDropdown, actUnitBytes, actUnitBits,
 		actCustomizeAdvancedToggle, actAdapterDropdown,
 		actSampleRate1, actSampleRate2, actSampleRate3, actSampleRate5,
-		actValueFadeOff, actValueFadeOn,
+		actValueAnimDropdown,
 		actFontDropdown, actWeightRegular, actWeightMedium, actWeightBold, actFontItalic,
 		actSliderFontSize, actFontSizeReset, actSliderOpacity, actPillToggle,
 		actSliderItemSpacing, actItemSpacingReset, actSliderLabelGap, actLabelGapReset,
@@ -4283,7 +4283,7 @@ func TestAdapterSelectionUIAndHistoryBadge(t *testing.T) {
 	sw.closeAdapterPicker()
 }
 
-func TestSampleRateAndValueFadeBehavior(t *testing.T) {
+func TestSampleRateAndValueAnimationBehavior(t *testing.T) {
 	token, err := StartupGDIPlus()
 	if err != nil {
 		t.Fatalf("StartupGDIPlus failed: %v", err)
@@ -4333,10 +4333,10 @@ func TestSampleRateAndValueFadeBehavior(t *testing.T) {
 	}
 
 	sw.pageScroll[tabCustomize] = 180
-	render(false, "issue11_advanced_open_dark.png")
+	render(false, "anim_advanced_closed_dark.png")
 	for _, act := range []controlAction{
 		actSampleRate1, actSampleRate2, actSampleRate3, actSampleRate5,
-		actValueFadeOff, actValueFadeOn,
+		actValueAnimDropdown,
 	} {
 		if !hasControl(act) {
 			t.Fatalf("expected control %d inside expanded Advanced section", act)
@@ -4351,17 +4351,51 @@ func TestSampleRateAndValueFadeBehavior(t *testing.T) {
 		t.Fatalf("default summary = %q, want Auto", got)
 	}
 
-	// Switch to 3s sample rate and enable value fade.
+	// Open Animation dropdown, verify tooltip suppression and all 6 choices.
+	sw.handleAction(actValueAnimDropdown)
+	if !sw.valueAnimPickerOpen || !sw.tooltipSuppressed() {
+		t.Fatal("expected Animation popover open and tooltips suppressed")
+	}
+	sw.hoveredValueAnimIdx = 4
+	render(false, "anim_popover_open_dark.png")
+	optCount := 0
+	var smartCtrl uiControl
+	for _, c := range sw.controls {
+		if c.action == actValueAnimOption {
+			optCount++
+			if c.dataStr == string(config.ValueAnimSmart) {
+				smartCtrl = c
+			}
+		}
+	}
+	if optCount != len(allValueAnimSpecs()) || smartCtrl.action != actValueAnimOption {
+		t.Fatalf("expected %d animation options including smart, got %d", len(allValueAnimSpecs()), optCount)
+	}
+
+	// Select Smart Flip and 3s sample rate.
+	sw.handleControlAction(&smartCtrl)
 	sw.handleAction(actSampleRate3)
-	sw.handleAction(actValueFadeOn)
-	if app.cfg.SampleRateSec != 3 || !app.cfg.SmoothValueFade || app.sampleIntervalMs() != 3000 {
-		t.Fatalf("unexpected cfg after actions: rate=%d fade=%v ms=%d", app.cfg.SampleRateSec, app.cfg.SmoothValueFade, app.sampleIntervalMs())
+	if sw.valueAnimPickerOpen || app.cfg.ValueAnimation != config.ValueAnimSmart || app.cfg.SampleRateSec != 3 {
+		t.Fatalf("unexpected state after selection: open=%v anim=%q rate=%d", sw.valueAnimPickerOpen, app.cfg.ValueAnimation, app.cfg.SampleRateSec)
 	}
-	if got := formatAdvancedUnitSummary(app.cfg); got != "3s, Fade" {
-		t.Fatalf("summary = %q, want '3s, Fade'", got)
+	if got := formatAdvancedUnitSummary(app.cfg); got != "3s, Smart" {
+		t.Fatalf("summary = %q, want '3s, Smart'", got)
 	}
-	render(true, "issue11_advanced_open_light.png")
+	render(true, "anim_advanced_open_light.png")
+
+	// Open popover in light theme for visual inspection.
+	sw.handleAction(actValueAnimDropdown)
+	sw.hoveredValueAnimIdx = 5
+	render(true, "anim_popover_open_light.png")
+	sw.closeValueAnimPicker()
 	sw.pageScroll[tabCustomize] = 0
+
+	// Collapsing Advanced closes valueAnimPickerOpen cleanly.
+	sw.valueAnimPickerOpen = true
+	sw.handleAction(actCustomizeAdvancedToggle)
+	if sw.valueAnimPickerOpen {
+		t.Fatal("expected collapsing Advanced to close Animation picker")
+	}
 
 	// Verify sample rate pills map to exact millisecond intervals.
 	for _, tc := range []struct {
@@ -4378,32 +4412,7 @@ func TestSampleRateAndValueFadeBehavior(t *testing.T) {
 		}
 	}
 
-	// Fade state transitions.
-	up0 := network.FormattedSpeed{Value: "1.2", Unit: "MB/s"}
-	dn0 := network.FormattedSpeed{Value: "4.5", Unit: "MB/s"}
-	up1 := network.FormattedSpeed{Value: "2.8", Unit: "MB/s"}
-	dn1 := network.FormattedSpeed{Value: "9.1", Unit: "MB/s"}
-	now := time.Now()
-
-	if app.beginValueFadeIfChanged(true, up0, dn0, up1, dn1, false, now) || app.valueFadeActive {
-		t.Fatal("expected fade suppressed when allowFade=false")
-	}
-	if app.beginValueFadeIfChanged(false, up0, dn0, up1, dn1, true, now) || app.valueFadeActive {
-		t.Fatal("expected fade suppressed when hadPrev=false")
-	}
-	if app.beginValueFadeIfChanged(true, up0, dn0, up0, dn0, true, now) || app.valueFadeActive {
-		t.Fatal("expected no fade when formatted values did not change")
-	}
-
-	// Only download changed.
-	if !app.beginValueFadeIfChanged(true, up0, dn0, up0, dn1, true, now) {
-		t.Fatal("expected fade to start when download value changed")
-	}
-	if !app.valueFadeActive || app.fadeUpChanged || !app.fadeDownChanged {
-		t.Fatalf("unexpected fade flags: active=%v up=%v dn=%v", app.valueFadeActive, app.fadeUpChanged, app.fadeDownChanged)
-	}
-
-	// Verify staggered cosine fade curve endpoints and monotonic progression.
+	// Verify pure math helpers for Crossfade, Slide Up/Down/Smart, and Count Roll.
 	out0, in0 := valueFadeAlphas(0)
 	outMid, inMid := valueFadeAlphas(0.46)
 	out1, in1 := valueFadeAlphas(1)
@@ -4421,36 +4430,77 @@ func TestSampleRateAndValueFadeBehavior(t *testing.T) {
 		}
 		prevO, prevI = o, i
 	}
-
-	// Render overlay mid-fade (both normal and split-unit paths).
-	app.valueFadePos = 0.46
-	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 9_100_000, UploadBytesPerSec: 1_200_000}
-	var gfx uintptr
-	if st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&gfx))); st == 0 && gfx != 0 {
-		app.drawOverlayContent(gfx, up0, dn1)
-		_, _, _ = procGdipDeleteGraphics.Call(gfx)
-	} else {
-		t.Fatal("failed to acquire overlay graphics context for mid-fade render")
+	// Slide Up rises negative, Slide Down drops positive, Smart picks by delta sign.
+	oldUp, newUp, _, _ := valueAnimSlideOffsets(config.ValueAnimSlideUp, 100, 200, 0.5, 10)
+	oldDn, newDn, _, _ := valueAnimSlideOffsets(config.ValueAnimSlideDown, 100, 200, 0.5, 10)
+	oldSmartRise, _, _, _ := valueAnimSlideOffsets(config.ValueAnimSmart, 100, 200, 0.5, 10)
+	oldSmartDrop, _, _, _ := valueAnimSlideOffsets(config.ValueAnimSmart, 200, 100, 0.5, 10)
+	if !(oldUp < 0 && newUp > 0 && oldDn > 0 && newDn < 0 && oldSmartRise < 0 && oldSmartDrop > 0) {
+		t.Fatalf("unexpected slide directions: up=(%.2f,%.2f) dn=(%.2f,%.2f) smartRise=%.2f smartDrop=%.2f",
+			oldUp, newUp, oldDn, newDn, oldSmartRise, oldSmartDrop)
+	}
+	if r0, rMid, r1 := valueRollRate(100, 500, 0), valueRollRate(100, 500, 0.5), valueRollRate(100, 500, 1); r0 != 100 || r1 != 500 || rMid <= 100 || rMid >= 500 {
+		t.Fatalf("unexpected roll interpolation: start=%.1f mid=%.1f end=%.1f", r0, rMid, r1)
 	}
 
-	// Disabling SmoothValueFade stops an active fade immediately.
-	sw.handleAction(actValueFadeOff)
-	if app.valueFadeActive || app.cfg.SmoothValueFade {
-		t.Fatalf("expected disabling Value Fade to stop active fade: active=%v cfg=%v", app.valueFadeActive, app.cfg.SmoothValueFade)
+	// Transition state checks and mid-animation rendering across all modes.
+	up0 := network.FormattedSpeed{Value: "1.2", Unit: "MB/s"}
+	dn0 := network.FormattedSpeed{Value: "4.5", Unit: "MB/s"}
+	up1 := network.FormattedSpeed{Value: "2.8", Unit: "MB/s"}
+	dn1 := network.FormattedSpeed{Value: "9.1", Unit: "MB/s"}
+	now := time.Now()
+
+	app.cfg.ValueAnimation = config.ValueAnimOff
+	if app.beginValueFadeIfChanged(true, up0, dn0, up1, dn1, 1.2e6, 4.5e6, 2.8e6, 9.1e6, true, now) || app.valueFadeActive {
+		t.Fatal("expected Off mode to stay inactive")
+	}
+
+	for _, anim := range []config.ValueAnimation{config.ValueAnimFade, config.ValueAnimSlideUp, config.ValueAnimSlideDown, config.ValueAnimSmart, config.ValueAnimRoll} {
+		app.cfg.ValueAnimation = anim
+		if !app.beginValueFadeIfChanged(true, up0, dn0, up0, dn1, 1.2e6, 4.5e6, 1.2e6, 9.1e6, true, now) {
+			t.Fatalf("expected %q animation to start on download change", anim)
+		}
+		if !app.valueFadeActive || app.fadeUpChanged || !app.fadeDownChanged {
+			t.Fatalf("unexpected flags for %q: active=%v up=%v dn=%v", anim, app.valueFadeActive, app.fadeUpChanged, app.fadeDownChanged)
+		}
+		app.valueFadePos = 0.46
+		var gfx uintptr
+		if st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&gfx))); st == 0 && gfx != 0 {
+			app.drawOverlayContent(gfx, up0, dn1)
+			_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		} else {
+			t.Fatalf("failed to acquire overlay graphics context for %q", anim)
+		}
+	}
+
+	// Unchanged formatted values do not animate.
+	if app.beginValueFadeIfChanged(true, up0, dn0, up0, dn0, 1.2e6, 4.5e6, 1.2e6, 4.5e6, true, now) {
+		t.Fatal("expected no animation when formatted values did not change")
 	}
 
 	// ModeDownload ignores upload-only changes.
+	app.stopValueFade()
 	app.cfg.DisplayMode = config.ModeDownload
-	app.cfg.SmoothValueFade = true
-	if app.beginValueFadeIfChanged(true, up0, dn0, up1, dn0, true, now) || app.valueFadeActive {
-		t.Fatal("expected ModeDownload to ignore upload-only fade")
+	if app.beginValueFadeIfChanged(true, up0, dn0, up1, dn0, 1.2e6, 4.5e6, 2.8e6, 4.5e6, true, now) || app.valueFadeActive {
+		t.Fatal("expected ModeDownload to ignore upload-only animation")
 	}
 	app.cfg.DisplayMode = config.ModeBoth
 
-	// Reset Customize restores 1s and Value Fade off.
+	// Selecting Off cancels an active transition immediately.
+	app.beginValueFadeIfChanged(true, up0, dn0, up1, dn1, 1.2e6, 4.5e6, 2.8e6, 9.1e6, true, now)
+	next := app.cfg
+	next.ValueAnimation = config.ValueAnimOff
+	app.ApplyConfig(next)
+	if app.valueFadeActive || app.cfg.ValueAnimation != config.ValueAnimOff {
+		t.Fatalf("expected setting Off to stop active animation: active=%v anim=%q", app.valueFadeActive, app.cfg.ValueAnimation)
+	}
+
+	// Reset Customize restores 1s and Off.
+	app.cfg.ValueAnimation = config.ValueAnimRoll
+	app.cfg.SampleRateSec = 5
 	sw.handleAction(actResetCustom)
 	sw.handleAction(actConfirmYes)
-	if app.cfg.SampleRateSec != 1 || app.cfg.SmoothValueFade {
-		t.Fatalf("expected reset to restore 1s/off, got rate=%d fade=%v", app.cfg.SampleRateSec, app.cfg.SmoothValueFade)
+	if app.cfg.SampleRateSec != 1 || app.cfg.ValueAnimation != config.ValueAnimOff {
+		t.Fatalf("expected reset to restore 1s/off, got rate=%d anim=%q", app.cfg.SampleRateSec, app.cfg.ValueAnimation)
 	}
 }

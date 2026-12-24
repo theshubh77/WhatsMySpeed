@@ -98,7 +98,7 @@ func controlTooltipText(act controlAction, dataStr string, cfg config.Config, ru
 	case actUnitBits:
 		return "Display speeds in bps, Kbps, Mbps, Gbps"
 	case actCustomizeAdvancedToggle:
-		return "Show or hide unit lock, decimals, adapter, refresh rate, and fade"
+		return "Show or hide unit lock, decimals, adapter, refresh rate, and animation"
 	case actScaleAuto:
 		return "Automatically switch speed units as speed changes"
 	case actScaleKilo:
@@ -125,10 +125,8 @@ func controlTooltipText(act controlAction, dataStr string, cfg config.Config, ru
 		return "Update and average live speeds every 3 seconds"
 	case actSampleRate5:
 		return "Update and average live speeds every 5 seconds for calmer readings"
-	case actValueFadeOff:
-		return "Update speed numbers instantly (default, lowest overhead)"
-	case actValueFadeOn:
-		return "Smoothly crossfade speed numbers when values change"
+	case actValueAnimDropdown:
+		return "Choose how speed values animate when they change (Off by default)"
 
 	// Customize tab: typography and surface
 	case actFontDropdown:
@@ -273,6 +271,7 @@ func (w *SettingsWindow) tooltipSuppressed() bool {
 		w.fontPickerOpen ||
 		w.labelPickerOpen ||
 		w.adapterPickerOpen ||
+		w.valueAnimPickerOpen ||
 		w.activeSlider != actNone ||
 		w.fontScrollDragging ||
 		w.adapterScrollDragging ||
