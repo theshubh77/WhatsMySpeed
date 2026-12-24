@@ -683,6 +683,11 @@ func (w *SettingsWindow) syncPreviewAnimationOnSample() {
 		return
 	}
 	cfg := w.app.cfg
+	if cfg.DisplayMode == config.ModeHide {
+		w.stopPreviewAnim()
+		w.previewHasLast = false
+		return
+	}
 	dlBps, ulBps := w.currentPreviewSampleBps()
 	dlFmt := w.app.formatRate(dlBps)
 	ulFmt := w.app.formatRate(ulBps)
@@ -1922,6 +1927,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.closeAdapterPicker()
 		w.closeValueAnimPicker()
 		w.stopPreviewAnim()
+		w.previewHasLast = false
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabGeneral {
 			w.activeTab = tabGeneral
@@ -1946,6 +1952,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.closeAdapterPicker()
 		w.closeValueAnimPicker()
 		w.stopPreviewAnim()
+		w.previewHasLast = false
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabPosition {
 			w.activeTab = tabPosition
@@ -1959,6 +1966,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.closeAdapterPicker()
 		w.closeValueAnimPicker()
 		w.stopPreviewAnim()
+		w.previewHasLast = false
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabAbout {
 			w.activeTab = tabAbout

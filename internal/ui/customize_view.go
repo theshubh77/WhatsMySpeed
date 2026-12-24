@@ -1899,7 +1899,7 @@ func (w *SettingsWindow) drawValueAnimPickerPopover(
 			Left:   rowRight + s(4),
 			Top:    listTop,
 			Right:  popX + popW - pad,
-			Bottom: listBottom - s(2),
+			Bottom: listTop + int32(visibleRows)*rowH - s(2),
 		}
 		w.valueAnimScrollTrack = trackRect
 		w.controls = append(w.controls, uiControl{action: actValueAnimScrollbar, bounds: trackRect})
@@ -1912,11 +1912,15 @@ func (w *SettingsWindow) drawValueAnimPickerPopover(
 			thumbH = s(20)
 		}
 		thumbTravel := trackRect.Height() - thumbH
-		thumbY := trackRect.Top + int32(math.Round(float64(thumbTravel)*scrollPos/float64(maxScroll)))
-		if bThumb, err := gpCreateSolidBrush(pal.textMuted); err == nil {
-			gpFillRoundedRect(gfx, bThumb, trackRect.Left, thumbY, trackRect.Width(), thumbH, trackRect.Width()/2)
-			_, _, _ = procGdipDeleteBrush.Call(bThumb)
+		thumbY := trackRect.Top
+		if thumbTravel > 0 {
+			thumbY += int32(math.Round(float64(thumbTravel) * scrollPos / float64(maxScroll)))
 		}
+		thumbBrush := bMuted
+		if w.valueAnimScrollDragging || w.hoveredAct == actValueAnimScrollbar {
+			thumbBrush = bCyan
+		}
+		gpFillRoundedRect(gfx, thumbBrush, trackRect.Left, thumbY, trackRect.Width(), thumbH, trackRect.Width()/2)
 	} else {
 		w.valueAnimScrollTrack = rect{}
 	}
@@ -1934,16 +1938,16 @@ func (w *SettingsWindow) drawValueAnimPickerPopover(
 		}
 	}
 	if hintText != "" && popH > hintH+pad {
-		sepY := popY + popH - hintH - s(3)
-		if bSep, err := gpCreateSolidBrush(pal.cardBorder); err == nil {
-			gpFillRoundedRect(gfx, bSep, popX+pad, sepY, popW-pad*2, 1, 0)
-			_, _, _ = procGdipDeleteBrush.Call(bSep)
+		divY := popY + popH - hintH
+		if bDiv, err := gpCreateSolidBrush(pal.badgeBG); err == nil {
+			gpFillRoundedRect(gfx, bDiv, popX+pad, divY, popW-pad*2, 1, 0)
+			_, _, _ = procGdipDeleteBrush.Call(bDiv)
 		}
 		hintRect := gpRectF{
 			X:      float32(popX + pad + s(4)),
-			Y:      float32(popY + popH - hintH - s(1)),
+			Y:      float32(divY + 1),
 			Width:  float32(popW - pad*2 - s(8)),
-			Height: float32(hintH - s(2)),
+			Height: float32(hintH - s(3)),
 		}
 		gpDrawString(gfx, w.fontCaption, fmtNear, bMuted, fitTextToWidth(gfx, w.fontCaption, fmtTypo, hintText, hintRect.Width), hintRect)
 	}

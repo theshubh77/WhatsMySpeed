@@ -841,7 +841,7 @@ func valueShutterFrac(u float64) float64 {
 	return 1.0 - math.Pow(1.0-u, 3)
 }
 
-// valueGlowColor pulses baseARGB toward accentARGB smoothly, peaking at u=0.25 and settling back to baseARGB.
+// valueGlowColor pulses baseARGB toward accentARGB smoothly while preserving baseARGB alpha (respecting WidgetOpacity).
 func valueGlowColor(baseARGB, accentARGB uint32, u float64) uint32 {
 	u = clamp01(u)
 	var p float64
@@ -850,7 +850,8 @@ func valueGlowColor(baseARGB, accentARGB uint32, u float64) uint32 {
 	} else {
 		p = math.Pow(1.0-(u-0.25)/0.75, 2)
 	}
-	return lerpARGB(baseARGB, accentARGB, p*0.82)
+	blended := lerpARGB(baseARGB, accentARGB, p*0.82)
+	return (baseARGB & 0xFF000000) | (blended & 0x00FFFFFF)
 }
 
 // valueScrambleText cycles changed digit positions deterministically and locks left-to-right onto targetStr.
@@ -2542,14 +2543,18 @@ func drawAnimatedSpeedValue(
 			}
 		}
 		if sheenAlpha > 0.02 && revealX > left && revealX < right {
-			if br, err := gpCreateSolidBrush(scaleARGBAlpha(ctx.accentARGB, sheenAlpha)); err == nil && br != 0 {
-				totalH := clipBottom - rowY
-				beamH := totalH - 4
-				if beamH < 6 {
-					beamH = totalH
+			baseOpacity := float64((baseARGB>>24)&0xFF) / 255.0
+			beamAlpha := sheenAlpha * baseOpacity
+			if beamAlpha > 0.01 {
+				if br, err := gpCreateSolidBrush(scaleARGBAlpha(ctx.accentARGB, beamAlpha)); err == nil && br != 0 {
+					totalH := clipBottom - rowY
+					beamH := totalH - 4
+					if beamH < 6 {
+						beamH = totalH
+					}
+					gpFillRoundedRect(gfx, br, revealX-1, rowY+(totalH-beamH)/2, 2, beamH, 1)
+					_, _, _ = procGdipDeleteBrush.Call(br)
 				}
-				gpFillRoundedRect(gfx, br, revealX-1, rowY+(totalH-beamH)/2, 2, beamH, 1)
-				_, _, _ = procGdipDeleteBrush.Call(br)
 			}
 		}
 		if sameUnitSpot {

@@ -4699,3 +4699,157 @@ func TestSampleRateAndValueAnimationBehavior(t *testing.T) {
 		t.Fatalf("expected reset to restore 1s/off, got rate=%d anim=%q", app.cfg.SampleRateSec, app.cfg.ValueAnimation)
 	}
 }
+
+func TestBranchEdgeCasesAndConsistencyMatrix(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	// 1. valueGlowColor must preserve baseARGB alpha (WidgetOpacity).
+	const lowAlphaBase uint32 = 0x33FFFFFF
+	const opaqueAccent uint32 = 0xFF22D3EE
+	glowMid := valueGlowColor(lowAlphaBase, opaqueAccent, 0.25)
+	if (glowMid >> 24) != 0x33 {
+		t.Fatalf("expected valueGlowColor to preserve alpha 0x33, got 0x%02X (argb=0x%08X)", glowMid>>24, glowMid)
+	}
+
+	// 2. All animation labels and descriptions must stay free of em/en dashes.
+	for _, sp := range allValueAnimSpecs() {
+		if strings.ContainsAny(sp.label+sp.description, "\u2013\u2014") {
+			t.Fatalf("animation spec %q contains forbidden em/en dash", sp.anim)
+		}
+	}
+
+	// 3. Preview state resets on ModeHide and when leaving Customize.
+	app := NewApp(config.Default(), filepath.Join(t.TempDir(), "config.json"), network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	app.cfg.ValueAnimation = config.ValueAnimFade
+	sw := NewSettingsWindow(app)
+	app.settings = sw
+	sw.activeTab = tabCustomize
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	defer sw.releaseDrawResources()
+	defer app.releaseRenderResources()
+
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 1_000_000, UploadBytesPerSec: 200_000}
+	sw.syncPreviewAnimationOnSample()
+	if !sw.previewHasLast {
+		t.Fatal("expected previewHasLast set after sample sync")
+	}
+	app.cfg.DisplayMode = config.ModeHide
+	sw.syncPreviewAnimationOnSample()
+	if sw.previewHasLast || sw.previewAnimActive {
+		t.Fatal("expected ModeHide to clear previewHasLast and stop previewAnim")
+	}
+	app.cfg.DisplayMode = config.ModeBoth
+	sw.syncPreviewAnimationOnSample()
+	sw.handleAction(actTabGeneral)
+	if sw.previewHasLast || sw.previewAnimActive {
+		t.Fatal("expected leaving Customize to clear previewHasLast and stop previewAnim")
+	}
+	sw.activeTab = tabCustomize
+
+	// 4. Ultra-short viewport keeps Animation popover listClip empty and emits zero row controls.
+	sw.valueAnimPickerOpen = true
+	sw.valueAnimSideLocked = false
+	sw.valueAnimTriggerBounds = rect{Left: 100, Top: 20, Right: 420, Bottom: 56}
+	sw.ensureDrawResources(96, false)
+	sw.controls = nil
+	var pgfx uintptr
+	if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&pgfx))); st == 0 && pgfx != 0 {
+		pal := getDashboardPalette(false)
+		br, _ := gpCreateSolidBrush(pal.cardBG)
+		sw.drawValueAnimPickerPopover(pgfx, pal, 500, 40, 96, app.cfg, br, br, br, br, br, br, br, 0, 0)
+		if br != 0 {
+			_, _, _ = procGdipDeleteBrush.Call(br)
+		}
+		_, _, _ = procGdipDeleteGraphics.Call(pgfx)
+	}
+	for _, c := range sw.controls {
+		if c.action == actValueAnimOption {
+			t.Fatal("expected zero clickable animation rows on ultra-short viewport")
+		}
+	}
+	sw.closeValueAnimPicker()
+
+	// 5. Render matrix across horizontal + vertical splitUnit taskbars and all 10 non-off animations
+	//    covering growing, shrinking, unit-tier shifts, low opacity, and Pill/Seamless styles.
+	allAnims := []config.ValueAnimation{
+		config.ValueAnimFade, config.ValueAnimSlideUp, config.ValueAnimSlideDown, config.ValueAnimSmart, config.ValueAnimRoll,
+		config.ValueAnimWave, config.ValueAnimCascade, config.ValueAnimShutter, config.ValueAnimGlow, config.ValueAnimScramble,
+	}
+	taskbarDims := [][2]int32{{1920, 48}, {62, 1080}}
+	pairs := [][2]float64{
+		{0, 125_000_000},
+		{125_000_000, 450},
+		{1_200_000, 1_900_000},
+	}
+	layouts := []config.OverlayLayout{config.LayoutStackedUp, config.LayoutStackedDown, config.LayoutInline, config.LayoutCompact}
+	labels := []config.LabelStyle{config.LabelArrows, config.LabelUD, config.LabelWords}
+	now := time.Now()
+	for _, tb := range taskbarDims {
+		for _, ly := range layouts {
+			for _, lbl := range labels {
+				cfg := config.Default()
+				cfg.Layout = ly
+				cfg.LabelStyle = lbl
+				cfg.WidgetStyle = config.StylePill
+				cfg.WidgetOpacity = 20
+				cfg.SpeedDecimals = config.Decimals1
+				app.cfg = cfg
+				app.isLightTheme = tb[0] < tb[1]
+				app.rebuildDrawingResourcesWithColors(96, ApplyWidgetAppearanceColorsEx(
+					ColorsForTheme(app.isLightTheme), cfg.WidgetStyle, cfg.WidgetColor,
+					cfg.DownloadColor, cfg.UploadColor, cfg.ColorTarget, cfg.WidgetOpacity, false,
+				), tb[0], tb[1])
+
+				for _, anim := range allAnims {
+					app.cfg.ValueAnimation = anim
+					for _, pr := range pairs {
+						prevF := app.formatRate(pr[0])
+						nextF := app.formatRate(pr[1])
+						app.beginValueFadeIfChanged(true, prevF, prevF, nextF, nextF, pr[0], pr[0], pr[1], pr[1], true, now)
+						app.valueFadePos = 0.42
+						var ogfx uintptr
+						if st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&ogfx))); st == 0 && ogfx != 0 {
+							app.drawOverlayContent(ogfx, nextF, nextF)
+							_, _, _ = procGdipDeleteGraphics.Call(ogfx)
+						} else {
+							t.Fatalf("failed overlay context for tb=%v ly=%q lbl=%q anim=%q", tb, ly, lbl, anim)
+						}
+						app.stopValueFade()
+					}
+				}
+			}
+		}
+	}
+
+	// 6. Verify Animation popover renders cleanly with active scrollbar hover highlight in dark & light themes.
+	app.cfg = config.Default()
+	app.cfg.ValueAnimation = config.ValueAnimScramble
+	sw.activeTab = tabCustomize
+	sw.setCustomizeAdvancedOpen(true, false)
+	sw.pageScroll[tabCustomize] = 180
+	sw.handleAction(actValueAnimDropdown)
+	sw.hoveredAct = actValueAnimScrollbar
+	for _, isLight := range []bool{false, true} {
+		sw.ensureDrawResources(96, isLight)
+		var gfx uintptr
+		if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx))); st == 0 && gfx != 0 {
+			sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+			_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		}
+		if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+			name := "audit_anim_popover_dark.png"
+			if isLight {
+				name = "audit_anim_popover_light.png"
+			}
+			saveSettingsPreviewPNG(sw, filepath.Join(outDir, name))
+		}
+	}
+	sw.closeValueAnimPicker()
+}
