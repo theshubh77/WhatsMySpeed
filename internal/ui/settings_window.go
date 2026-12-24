@@ -12,6 +12,7 @@ import (
 
 	"github.com/WhatsMySpeed/WhatsMySpeed/assets"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
+	"github.com/WhatsMySpeed/WhatsMySpeed/internal/network"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/speedtest"
 	"golang.org/x/sys/windows"
 )
@@ -98,6 +99,10 @@ const (
 	actDec0
 	actDec1
 	actDec2
+	actAdapterDropdown
+	actAdapterOption
+	actAdapterDropdownDismiss
+	actAdapterScrollbar
 	actPosTray
 	actPosLeft
 	actPosCustom
@@ -261,16 +266,37 @@ type SettingsWindow struct {
 	fontPickerOpen     bool
 	fontSearch         string
 	fontPickerScroll   int
+	fontScrollAnim     dropdownScrollState
 	hoveredFontIdx     int
 	fontTriggerBounds  rect
 	fontScrollTrack    rect
 	fontScrollDragging bool
 	fontPickerVisible  int
 	fontPickerTotal    int
+	fontSideLocked     bool
+	fontOpenAbove      bool
 
 	labelPickerOpen       bool
+	labelPickerScroll     int
+	labelScrollAnim       dropdownScrollState
+	labelPickerVisible    int
+	labelPickerTotal      int
+	labelSideLocked       bool
+	labelOpenAbove        bool
 	hoveredLabelIdx       int
 	labelTriggerBounds    rect
+	adapterPickerOpen     bool
+	adapterChoices        []network.AdapterInfo
+	adapterTriggerBounds  rect
+	adapterScrollTrack    rect
+	adapterScrollDragging bool
+	hoveredAdapterIdx     int
+	adapterPickerScroll   int
+	adapterScrollAnim     dropdownScrollState
+	adapterPickerVisible  int
+	adapterPickerTotal    int
+	adapterSideLocked     bool
+	adapterOpenAbove      bool
 	previewBgOverride     int
 	labelArrowCache       []labelArrowBitmapPair
 	customizeAdvancedOpen bool
@@ -420,9 +446,10 @@ func NewSettingsWindow(app *App) *SettingsWindow {
 		stProgress: speedtest.Progress{
 			Phase: speedtest.PhaseIdle,
 		},
-		hoveredFontIdx:  -1,
-		hoveredLabelIdx: -1,
-		stGaugeScaleMax: 1000,
+		hoveredFontIdx:    -1,
+		hoveredLabelIdx:   -1,
+		hoveredAdapterIdx: -1,
+		stGaugeScaleMax:   1000,
 		switchPos:       initPos,
 		switchFrom:      initPos,
 		switchTarget:    initPos,
@@ -862,6 +889,10 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			w.scrollFontPickerToY(y)
 			return 0
 		}
+		if w.adapterScrollDragging {
+			w.scrollAdapterPickerToY(y)
+			return 0
+		}
 		if w.pageScrollDragging {
 			w.scrollPageToY(y)
 			return 0
@@ -872,6 +903,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		var hoverBounds rect
 		hoverFontIdx := -1
 		hoverLabelIdx := -1
+		hoverAdapterIdx := -1
 		if ctrl != nil {
 			act = ctrl.action
 			dataStr = ctrl.dataStr
@@ -881,13 +913,16 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				hoverFontIdx = ctrl.dataInt
 			case actLabelOption:
 				hoverLabelIdx = ctrl.dataInt
+			case actAdapterOption:
+				hoverAdapterIdx = ctrl.dataInt
 			}
 		}
-		if act != w.hoveredAct || !strings.EqualFold(dataStr, w.hoveredDataStr) || hoverBounds != w.hoveredBounds || hoverFontIdx != w.hoveredFontIdx || hoverLabelIdx != w.hoveredLabelIdx {
+		if act != w.hoveredAct || !strings.EqualFold(dataStr, w.hoveredDataStr) || hoverBounds != w.hoveredBounds || hoverFontIdx != w.hoveredFontIdx || hoverLabelIdx != w.hoveredLabelIdx || hoverAdapterIdx != w.hoveredAdapterIdx {
 			w.setHoverTarget(act, dataStr)
 			w.hoveredBounds = hoverBounds
 			w.hoveredFontIdx = hoverFontIdx
 			w.hoveredLabelIdx = hoverLabelIdx
+			w.hoveredAdapterIdx = hoverAdapterIdx
 			w.scheduleTooltipForHover(act, dataStr, hoverBounds)
 			w.invalidate()
 		}
@@ -906,17 +941,18 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.tracking = false
 		w.resetTooltipHover()
 		w.setPressedTarget(actNone, "")
-		if w.hoveredAct != actNone || w.hoveredDataStr != "" || !w.hoveredBounds.Empty() || w.hoveredFontIdx != -1 || w.hoveredLabelIdx != -1 {
+		if w.hoveredAct != actNone || w.hoveredDataStr != "" || !w.hoveredBounds.Empty() || w.hoveredFontIdx != -1 || w.hoveredLabelIdx != -1 || w.hoveredAdapterIdx != -1 {
 			w.setHoverTarget(actNone, "")
 			w.hoveredBounds = rect{}
 			w.hoveredFontIdx = -1
 			w.hoveredLabelIdx = -1
+			w.hoveredAdapterIdx = -1
 			w.invalidate()
 		}
 		return 0
 
 	case wmSetCursor:
-		if loWord(lParam) == 1 && ((w.hoveredAct != actNone && w.hoveredAct != actConfirmDismiss) || w.activeSlider != actNone || w.fontScrollDragging || w.pageScrollDragging) {
+		if loWord(lParam) == 1 && ((w.hoveredAct != actNone && w.hoveredAct != actConfirmDismiss) || w.activeSlider != actNone || w.fontScrollDragging || w.adapterScrollDragging || w.pageScrollDragging) {
 			hHand, _, _ := procLoadCursorW.Call(0, idcHand)
 			if hHand != 0 {
 				_, _, _ = procSetCursor.Call(hHand)
@@ -941,6 +977,13 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				w.fontScrollTrack = ctrl.bounds
 				_, _, _ = procSetCapture.Call(w.hwnd)
 				w.scrollFontPickerToY(y)
+				return 0
+			}
+			if ctrl.action == actAdapterScrollbar {
+				w.adapterScrollDragging = true
+				w.adapterScrollTrack = ctrl.bounds
+				_, _, _ = procSetCapture.Call(w.hwnd)
+				w.scrollAdapterPickerToY(y)
 				return 0
 			}
 			if ctrl.action == actPageScrollbar {
@@ -972,6 +1015,11 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			_, _, _ = procReleaseCapture.Call()
 			return 0
 		}
+		if w.adapterScrollDragging {
+			w.adapterScrollDragging = false
+			_, _, _ = procReleaseCapture.Call()
+			return 0
+		}
 		if w.pageScrollDragging {
 			w.pageScrollDragging = false
 			_, _, _ = procReleaseCapture.Call()
@@ -990,6 +1038,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			}
 		}
 		w.fontScrollDragging = false
+		w.adapterScrollDragging = false
 		w.pageScrollDragging = false
 		w.setPressedTarget(actNone, "")
 		return 0
@@ -1006,10 +1055,15 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				step = -1
 			}
 			if w.activeTab == tabCustomize && w.fontPickerOpen {
-				w.stepFontPickerScroll(-step)
+				w.scrollFontPickerByDelta(-float64(delta) / 120.0 * 1.5)
+				return 0
+			}
+			if w.activeTab == tabCustomize && w.adapterPickerOpen {
+				w.scrollAdapterPickerByDelta(-float64(delta) / 120.0 * 1.0)
 				return 0
 			}
 			if w.activeTab == tabCustomize && w.labelPickerOpen {
+				w.scrollLabelPickerByDelta(-float64(delta) / 120.0 * 1.0)
 				return 0
 			}
 			dpi := layoutDPIForClient(w.clientW, w.clientH, w.dpi)
@@ -1033,16 +1087,38 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			}
 			return 0
 		}
-		if w.labelPickerOpen && uint32(wParam) == vkEscape {
-			w.labelPickerOpen = false
-			w.hoveredLabelIdx = -1
-			w.invalidate()
-			return 0
+		if w.labelPickerOpen {
+			switch uint32(wParam) {
+			case vkEscape:
+				w.closeLabelPicker()
+				w.invalidate()
+				return 0
+			case vkDown:
+				w.scrollLabelPickerByDelta(1)
+				return 0
+			case vkUp:
+				w.scrollLabelPickerByDelta(-1)
+				return 0
+			}
+		}
+		if w.adapterPickerOpen {
+			switch uint32(wParam) {
+			case vkEscape:
+				w.closeAdapterPicker()
+				w.invalidate()
+				return 0
+			case vkDown:
+				w.stepAdapterPickerScroll(1)
+				return 0
+			case vkUp:
+				w.stepAdapterPickerScroll(-1)
+				return 0
+			}
 		}
 		if w.fontPickerOpen {
 			switch uint32(wParam) {
 			case vkEscape:
-				w.fontPickerOpen = false
+				w.closeFontPicker(false)
 				w.invalidate()
 				return 0
 			case vkBack:
@@ -1050,6 +1126,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 					runes := []rune(w.fontSearch)
 					w.fontSearch = string(runes[:len(runes)-1])
 					w.fontPickerScroll = 0
+					w.fontScrollAnim.snap(0)
 					w.invalidate()
 				}
 				return 0
@@ -1072,6 +1149,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				if len([]rune(w.fontSearch)) < 32 {
 					w.fontSearch += string(ch)
 					w.fontPickerScroll = 0
+					w.fontScrollAnim.snap(0)
 					w.invalidate()
 				}
 				return 0
@@ -1128,12 +1206,19 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.hoveredBounds = rect{}
 		w.hoveredFontIdx = -1
 		w.hoveredLabelIdx = -1
+		w.hoveredAdapterIdx = -1
 		w.tracking = false
 		w.activeSlider = actNone
 		w.fontPickerOpen = false
 		w.fontSearch = ""
 		w.fontScrollDragging = false
+		w.fontSideLocked = false
 		w.labelPickerOpen = false
+		w.labelSideLocked = false
+		w.adapterPickerOpen = false
+		w.adapterScrollDragging = false
+		w.adapterSideLocked = false
+		w.adapterChoices = nil
 		w.pageScrollDragging = false
 		w.pendingConfirm = confirmNone
 		w.syncAllControlAnimations(false)
@@ -1262,11 +1347,112 @@ func (w *SettingsWindow) scrollPageToY(y int32) {
 	}
 }
 
+func (w *SettingsWindow) closeFontPicker(clearSearch bool) {
+	w.fontPickerOpen = false
+	w.fontSideLocked = false
+	w.fontScrollDragging = false
+	w.hoveredFontIdx = -1
+	w.fontScrollAnim.snap(float64(w.fontPickerScroll))
+	if clearSearch {
+		w.fontSearch = ""
+	}
+}
+
+func (w *SettingsWindow) closeLabelPicker() {
+	w.labelPickerOpen = false
+	w.labelSideLocked = false
+	w.hoveredLabelIdx = -1
+	w.labelScrollAnim.snap(float64(w.labelPickerScroll))
+}
+
+func (w *SettingsWindow) closeAdapterPicker() {
+	w.adapterPickerOpen = false
+	w.adapterSideLocked = false
+	w.adapterScrollDragging = false
+	w.hoveredAdapterIdx = -1
+	w.adapterScrollAnim.snap(float64(w.adapterPickerScroll))
+}
+
+func (w *SettingsWindow) syncSavedAdapterName(list []network.AdapterInfo) {
+	if w.app == nil || w.app.cfg.NetworkAdapter == "" {
+		return
+	}
+	for _, a := range list {
+		if strings.EqualFold(a.GUID, w.app.cfg.NetworkAdapter) {
+			name := config.NormalizeAdapterName(a.DisplayName())
+			if name != "" && name != w.app.cfg.NetworkAdapterName {
+				next := w.app.cfg
+				next.NetworkAdapterName = name
+				w.app.ApplyConfig(next)
+			}
+			return
+		}
+	}
+}
+
+func (w *SettingsWindow) scrollFontPickerByDelta(delta float64) {
+	maxScroll := float64(fontPickerMaxScroll(w.fontPickerTotal, w.fontPickerVisible))
+	if maxScroll <= 0 {
+		w.fontPickerScroll = 0
+		w.fontScrollAnim.snap(0)
+		return
+	}
+	target := w.fontScrollAnim.target + delta
+	prevTarget := w.fontScrollAnim.target
+	w.fontScrollAnim.setTarget(target, maxScroll, w.isVisible())
+	w.fontPickerScroll = int(math.Round(w.fontScrollAnim.target))
+	if w.fontScrollAnim.target != prevTarget {
+		w.hoveredFontIdx = -1
+	}
+	if w.fontScrollAnim.animating {
+		w.startAnimTimer()
+	}
+	w.invalidate()
+}
+
 func (w *SettingsWindow) stepFontPickerScroll(delta int) {
-	maxScroll := fontPickerMaxScroll(w.fontPickerTotal, w.fontPickerVisible)
-	next := clampFontPickerScroll(w.fontPickerScroll+delta, w.fontPickerTotal, w.fontPickerVisible)
-	if next != w.fontPickerScroll || next > maxScroll {
-		w.fontPickerScroll = next
+	w.scrollFontPickerByDelta(float64(delta))
+}
+
+func (w *SettingsWindow) scrollLabelPickerByDelta(delta float64) {
+	maxScroll := float64(fontPickerMaxScroll(w.labelPickerTotal, w.labelPickerVisible))
+	if maxScroll <= 0 {
+		w.labelPickerScroll = 0
+		w.labelScrollAnim.snap(0)
+		return
+	}
+	target := w.labelScrollAnim.target + delta
+	prevTarget := w.labelScrollAnim.target
+	w.labelScrollAnim.setTarget(target, maxScroll, w.isVisible())
+	w.labelPickerScroll = int(math.Round(w.labelScrollAnim.target))
+	if w.labelScrollAnim.target != prevTarget {
+		w.hoveredLabelIdx = -1
+	}
+	if w.labelScrollAnim.animating {
+		w.startAnimTimer()
+	}
+	w.invalidate()
+}
+
+func (w *SettingsWindow) scrollAdapterPickerToY(y int32) {
+	if w.adapterScrollTrack.Empty() {
+		return
+	}
+	maxScroll := fontPickerMaxScroll(w.adapterPickerTotal, w.adapterPickerVisible)
+	if maxScroll <= 0 {
+		return
+	}
+	t := float64(y-w.adapterScrollTrack.Top) / float64(w.adapterScrollTrack.Height())
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	target := t * float64(maxScroll)
+	w.adapterScrollAnim.snap(target)
+	next := clampFontPickerScroll(int(math.Round(target)), w.adapterPickerTotal, w.adapterPickerVisible)
+	if next != w.adapterPickerScroll || math.Abs(w.adapterScrollAnim.pos-target) > 0.001 {
+		w.adapterPickerScroll = next
 		w.invalidate()
 	}
 }
@@ -1285,8 +1471,10 @@ func (w *SettingsWindow) scrollFontPickerToY(y int32) {
 	} else if t > 1 {
 		t = 1
 	}
-	next := clampFontPickerScroll(int(math.Round(t*float64(maxScroll))), w.fontPickerTotal, w.fontPickerVisible)
-	if next != w.fontPickerScroll {
+	target := t * float64(maxScroll)
+	w.fontScrollAnim.snap(target)
+	next := clampFontPickerScroll(int(math.Round(target)), w.fontPickerTotal, w.fontPickerVisible)
+	if next != w.fontPickerScroll || math.Abs(w.fontScrollAnim.pos-target) > 0.001 {
 		w.fontPickerScroll = next
 		w.invalidate()
 	}
@@ -1335,8 +1523,7 @@ func (w *SettingsWindow) handleControlAction(c *uiControl) {
 		case actFontOption:
 			cfg := w.app.cfg
 			cfg.FontFamily = config.NormalizeFontFamily(c.dataStr)
-			w.fontPickerOpen = false
-			w.fontSearch = ""
+			w.closeFontPicker(true)
 			w.app.ApplyConfig(cfg)
 			w.invalidate()
 			return
@@ -1349,8 +1536,20 @@ func (w *SettingsWindow) handleControlAction(c *uiControl) {
 			if cfg.LabelStyle == config.LabelArrows && len(parts) == 2 && config.ValidArrowStyle(config.ArrowStyle(parts[1])) {
 				cfg.ArrowStyle = config.ArrowStyle(parts[1])
 			}
-			w.labelPickerOpen = false
-			w.hoveredLabelIdx = -1
+			w.closeLabelPicker()
+			w.app.ApplyConfig(cfg)
+			w.invalidate()
+			return
+		case actAdapterOption:
+			cfg := w.app.cfg
+			guid := config.NormalizeAdapterGUID(c.dataStr)
+			cfg.NetworkAdapter = guid
+			if guid == "" {
+				cfg.NetworkAdapterName = ""
+			} else {
+				cfg.NetworkAdapterName = config.NormalizeAdapterName(c.label)
+			}
+			w.closeAdapterPicker()
 			w.app.ApplyConfig(cfg)
 			w.invalidate()
 			return
@@ -1375,8 +1574,9 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	cfg := w.app.cfg
 	switch act {
 	case actTabGeneral:
-		w.fontPickerOpen = false
-		w.labelPickerOpen = false
+		w.closeFontPicker(false)
+		w.closeLabelPicker()
+		w.closeAdapterPicker()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabGeneral {
 			w.activeTab = tabGeneral
@@ -1385,7 +1585,8 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		}
 		return
 	case actTabCustomize:
-		w.labelPickerOpen = false
+		w.closeLabelPicker()
+		w.closeAdapterPicker()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabCustomize {
 			w.activeTab = tabCustomize
@@ -1394,8 +1595,9 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		}
 		return
 	case actTabPosition:
-		w.fontPickerOpen = false
-		w.labelPickerOpen = false
+		w.closeFontPicker(false)
+		w.closeLabelPicker()
+		w.closeAdapterPicker()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabPosition {
 			w.activeTab = tabPosition
@@ -1404,8 +1606,9 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		}
 		return
 	case actTabAbout:
-		w.fontPickerOpen = false
-		w.labelPickerOpen = false
+		w.closeFontPicker(false)
+		w.closeLabelPicker()
+		w.closeAdapterPicker()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabAbout {
 			w.activeTab = tabAbout
@@ -1422,24 +1625,57 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.invalidate()
 		return
 	case actLabelDropdown:
-		w.labelPickerOpen = !w.labelPickerOpen
 		if w.labelPickerOpen {
-			w.fontPickerOpen = false
+			w.closeLabelPicker()
+		} else {
+			w.closeFontPicker(false)
+			w.closeAdapterPicker()
+			w.labelPickerOpen = true
+			w.labelSideLocked = false
+			w.labelPickerScroll = 0
+			w.labelScrollAnim.snap(0)
+			w.hoveredLabelIdx = -1
 		}
-		w.hoveredLabelIdx = -1
 		w.invalidate()
 		return
 	case actLabelDropdownDismiss:
 		if w.labelPickerOpen {
-			w.labelPickerOpen = false
-			w.hoveredLabelIdx = -1
+			w.closeLabelPicker()
+			w.invalidate()
+		}
+		return
+	case actAdapterDropdown:
+		if w.adapterPickerOpen {
+			w.closeAdapterPicker()
+		} else {
+			w.closeLabelPicker()
+			w.closeFontPicker(false)
+			w.adapterPickerOpen = true
+			w.adapterSideLocked = false
+			if list, err := network.ListAdapters(); err == nil {
+				w.adapterChoices = list
+				w.syncSavedAdapterName(list)
+			}
+			w.adapterPickerScroll = 0
+			w.adapterScrollAnim.snap(0)
+			w.hoveredAdapterIdx = -1
+		}
+		w.invalidate()
+		return
+	case actAdapterDropdownDismiss:
+		if w.adapterPickerOpen {
+			w.closeAdapterPicker()
 			w.invalidate()
 		}
 		return
 	case actFontDropdown:
-		w.fontPickerOpen = !w.fontPickerOpen
 		if w.fontPickerOpen {
-			w.labelPickerOpen = false
+			w.closeFontPicker(false)
+		} else {
+			w.closeLabelPicker()
+			w.closeAdapterPicker()
+			w.fontPickerOpen = true
+			w.fontSideLocked = false
 			w.fontFamilies = AvailableOverlayFontFamilies()
 			w.fontSearch = ""
 			w.fontPickerScroll = 0
@@ -1453,13 +1689,14 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 					}
 				}
 			}
+			w.fontScrollAnim.snap(float64(w.fontPickerScroll))
+			w.hoveredFontIdx = -1
 		}
 		w.invalidate()
 		return
 	case actFontDropdownDismiss:
 		if w.fontPickerOpen {
-			w.fontPickerOpen = false
-			w.fontSearch = ""
+			w.closeFontPicker(true)
 			w.invalidate()
 		}
 		return
@@ -1468,6 +1705,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actFontSearchClear:
 		w.fontSearch = ""
 		w.fontPickerScroll = 0
+		w.fontScrollAnim.snap(0)
 		w.invalidate()
 		return
 	case actSpeedTestToggle:
@@ -1513,7 +1751,16 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 	case actUnitBits:
 		cfg.SpeedUnit = config.UnitBits
 	case actCustomizeAdvancedToggle:
-		w.setCustomizeAdvancedOpen(!w.customizeAdvancedOpen, true)
+		nextOpen := !w.customizeAdvancedOpen
+		if nextOpen {
+			if list, err := network.ListAdapters(); err == nil {
+				w.adapterChoices = list
+				w.syncSavedAdapterName(list)
+			}
+		} else {
+			w.closeAdapterPicker()
+		}
+		w.setCustomizeAdvancedOpen(nextOpen, true)
 		w.invalidate()
 		return
 	case actScaleAuto:
@@ -1978,6 +2225,9 @@ func (w *SettingsWindow) stepAnimation() {
 		w.lastTipText = ""
 		w.lastTipAnchor = rect{}
 	}
+	fontScrollDone := w.fontScrollAnim.step(dt)
+	adapterScrollDone := w.adapterScrollAnim.step(dt)
+	labelScrollDone := w.labelScrollAnim.step(dt)
 	hoverDone := w.hoverFade.step(dt)
 	prevHoverDone := w.prevHoverFade.step(dt)
 	if prevHoverDone && w.prevHoverFade.pos <= 0.001 {
@@ -2005,7 +2255,7 @@ func (w *SettingsWindow) stepAnimation() {
 		w.animGaugeFrac = targetFrac
 		w.animDisplay = targetVal
 	}
-	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && advDone && tipDone && hoverDone && prevHoverDone && pressDone {
+	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && advDone && tipDone && fontScrollDone && adapterScrollDone && labelScrollDone && hoverDone && prevHoverDone && pressDone {
 		w.stopAnimTimer()
 	}
 	w.invalidate()
@@ -3306,6 +3556,9 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	if w.activeTab == tabCustomize && w.labelPickerOpen {
 		w.drawLabelPickerPopover(gfx, pal, width, height, dpi, cfg, bCard, bCyan, bBorder, bPillHover, bText, bAccentTxt, fmtNear, fmtTypo)
 	}
+	if w.activeTab == tabCustomize && w.adapterPickerOpen {
+		w.drawAdapterPickerPopover(gfx, pal, width, height, dpi, cfg, bCard, bCyan, bBorder, bBadge, bPillHover, bText, bMuted, bAccentTxt, fmtNear, fmtCenter, fmtTypo)
+	}
 	if w.activeTab == tabCustomize && w.fontPickerOpen {
 		w.drawFontPickerPopover(gfx, pal, width, height, dpi, bCard, bCyan, bBorder, bBadge, bPillHover, bText, bMuted, bAccentTxt, fmtNear, fmtCenter, fmtTypo)
 	}
@@ -3324,13 +3577,15 @@ func (w *SettingsWindow) hasHistoryData() bool {
 
 func (w *SettingsWindow) requestConfirm(kind confirmKind) {
 	w.resetTooltipHover()
-	w.fontPickerOpen = false
-	w.labelPickerOpen = false
+	w.closeFontPicker(false)
+	w.closeLabelPicker()
+	w.closeAdapterPicker()
 	w.hoveredAct = actNone
 	w.hoveredDataStr = ""
 	w.hoveredBounds = rect{}
 	w.hoveredFontIdx = -1
 	w.hoveredLabelIdx = -1
+	w.hoveredAdapterIdx = -1
 	w.pendingConfirm = kind
 	w.invalidate()
 }
@@ -3364,6 +3619,8 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		cfg.SpeedUnit = def.SpeedUnit
 		cfg.SpeedScale = def.SpeedScale
 		cfg.SpeedDecimals = def.SpeedDecimals
+		cfg.NetworkAdapter = def.NetworkAdapter
+		cfg.NetworkAdapterName = def.NetworkAdapterName
 		cfg.FontFamily = def.FontFamily
 		cfg.FontWeight = def.FontWeight
 		cfg.FontItalic = def.FontItalic
@@ -3377,9 +3634,9 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		cfg.DownloadColor = def.DownloadColor
 		cfg.UploadColor = def.UploadColor
 		cfg.ColorTarget = def.ColorTarget
-		w.fontPickerOpen = false
-		w.fontSearch = ""
-		w.labelPickerOpen = false
+		w.closeFontPicker(true)
+		w.closeLabelPicker()
+		w.closeAdapterPicker()
 		w.setCustomizeAdvancedOpen(false, false)
 		w.app.ApplyConfig(cfg)
 	}

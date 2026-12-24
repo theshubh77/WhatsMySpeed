@@ -115,6 +115,8 @@ func controlTooltipText(act controlAction, dataStr string, cfg config.Config, ru
 		return "Show one decimal digit (for example, 12.3)"
 	case actDec2:
 		return "Show two decimal digits (for example, 12.34)"
+	case actAdapterDropdown:
+		return "Monitor all active connections or lock to one adapter"
 
 	// Customize tab: typography and surface
 	case actFontDropdown:
@@ -258,8 +260,10 @@ func (w *SettingsWindow) tooltipSuppressed() bool {
 	return w.pendingConfirm != confirmNone ||
 		w.fontPickerOpen ||
 		w.labelPickerOpen ||
+		w.adapterPickerOpen ||
 		w.activeSlider != actNone ||
 		w.fontScrollDragging ||
+		w.adapterScrollDragging ||
 		w.pageScrollDragging
 }
 

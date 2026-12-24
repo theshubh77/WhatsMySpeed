@@ -348,3 +348,49 @@ func TestSpeedScaleAndDecimalsDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("expected invalid fields to normalize to auto, got scale=%q dec=%q", norm.SpeedScale, norm.SpeedDecimals)
 	}
 }
+
+func TestNetworkAdapterDefaultsAndNormalization(t *testing.T) {
+	def := Default()
+	if def.NetworkAdapter != "" || def.NetworkAdapterName != "" {
+		t.Fatalf("expected empty default adapter, got guid=%q name=%q", def.NetworkAdapter, def.NetworkAdapterName)
+	}
+
+	dir := t.TempDir()
+	// Legacy JSON without network_adapter loads as Auto.
+	legacyPath := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"display_mode":"both"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := LoadFrom(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.NetworkAdapter != "" || legacy.NetworkAdapterName != "" {
+		t.Fatalf("expected Auto for legacy config, got %+v", legacy)
+	}
+
+	// Lowercase GUID normalizes uppercase and preserves name.
+	customPath := filepath.Join(dir, "adapter.json")
+	want := Default()
+	want.NetworkAdapter = "{12345678-aaaa-bbbb-cccc-1234567890ab}"
+	want.NetworkAdapterName = "  Ethernet  "
+	if err := SaveTo(customPath, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(customPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NetworkAdapter != "{12345678-AAAA-BBBB-CCCC-1234567890AB}" || got.NetworkAdapterName != "Ethernet" {
+		t.Fatalf("unexpected normalized adapter: guid=%q name=%q", got.NetworkAdapter, got.NetworkAdapterName)
+	}
+
+	// "auto" clears adapter name too.
+	autoCfg := Default()
+	autoCfg.NetworkAdapter = "auto"
+	autoCfg.NetworkAdapterName = "Old NIC"
+	norm := Normalize(autoCfg)
+	if norm.NetworkAdapter != "" || norm.NetworkAdapterName != "" {
+		t.Fatalf("expected auto to clear adapter name, got guid=%q name=%q", norm.NetworkAdapter, norm.NetworkAdapterName)
+	}
+}

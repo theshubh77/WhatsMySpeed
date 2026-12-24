@@ -2,6 +2,7 @@ package network
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -701,5 +702,146 @@ func TestFormatSpeedWithOptions(t *testing.T) {
 		if got.Value != tc.val || got.Unit != tc.unit {
 			t.Errorf("%s: got %q %q, want %q %q", tc.name, got.Value, got.Unit, tc.val, tc.unit)
 		}
+	}
+}
+
+func TestSortAdaptersOrder(t *testing.T) {
+	adapters := []AdapterInfo{
+		{GUID: "{4}", Alias: "ZeroTier", Connected: false, IsVirtualOrVPN: true},
+		{GUID: "{3}", Alias: "Wi-Fi", Connected: false, IsVirtualOrVPN: false},
+		{GUID: "{2}", Alias: "WireGuard", Connected: true, IsVirtualOrVPN: true},
+		{GUID: "{1}", Alias: "USB Ethernet", Connected: true, IsVirtualOrVPN: false},
+		{GUID: "{0}", Alias: "Ethernet", Connected: true, IsVirtualOrVPN: false},
+	}
+	sortAdapters(adapters)
+	want := []string{"Ethernet", "USB Ethernet", "WireGuard", "Wi-Fi", "ZeroTier"}
+	for i, name := range want {
+		if adapters[i].DisplayName() != name {
+			t.Fatalf("index %d: got %q, want %q (all=%+v)", i, adapters[i].DisplayName(), name, adapters)
+		}
+	}
+}
+
+func TestMonitorTargetAdapterSwitchingAndSelection(t *testing.T) {
+	now := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	var inA, inB, inVPN uint64
+	const (
+		guidA       = "{AAAA-1111}"
+		guidVPN     = "{CCCC-3333}"
+		guidOffline = "{DDDD-4444}"
+	)
+	m := &Monitor{
+		lastByLUID: make(map[uint64]interfaceCounters),
+		nowFn:      func() time.Time { return now },
+		readTargetFn: func(target string) ([]interfaceCounters, error) {
+			switch target {
+			case "":
+				return []interfaceCounters{
+					{luid: 1, inOctets: inA},
+					{luid: 2, inOctets: inB},
+				}, nil
+			case guidA:
+				return []interfaceCounters{{luid: 1, inOctets: inA}}, nil
+			case guidVPN:
+				return []interfaceCounters{{luid: 3, inOctets: inVPN}}, nil
+			default:
+				return nil, nil
+			}
+		},
+	}
+
+	// Auto mode sums A and B.
+	s, err := m.Sample()
+	if err != nil || s.DownloadBytesPerSec != 0 || s.ActiveInterfaces != 2 {
+		t.Fatalf("initial auto sample unexpected: %+v err=%v", s, err)
+	}
+	now = now.Add(time.Second)
+	inA += 1000
+	inB += 500
+	inVPN += 3000
+	s, err = m.Sample()
+	if err != nil || s.DownloadBytesPerSec != 1500 {
+		t.Fatalf("auto delta = %v, want 1500", s.DownloadBytesPerSec)
+	}
+
+	// Switching to guidA resets baseline so first sample is 0 (no spike).
+	m.SetTargetAdapter(strings.ToLower(guidA))
+	if m.TargetAdapter() != guidA {
+		t.Fatalf("expected normalized target %q, got %q", guidA, m.TargetAdapter())
+	}
+	now = now.Add(time.Second)
+	inA += 9999
+	s, err = m.Sample()
+	if err != nil || s.DownloadBytesPerSec != 0 || s.ActiveInterfaces != 1 {
+		t.Fatalf("post-switch baseline sample unexpected: %+v err=%v", s, err)
+	}
+	now = now.Add(time.Second)
+	inA += 2000
+	inB += 5000
+	s, err = m.Sample()
+	if err != nil || s.DownloadBytesPerSec != 2000 {
+		t.Fatalf("locked A delta = %v, want 2000", s.DownloadBytesPerSec)
+	}
+
+	// Locking to VPN tracks only VPN.
+	m.SetTargetAdapter(guidVPN)
+	_, _ = m.Sample()
+	now = now.Add(time.Second)
+	inA += 8000
+	inVPN += 4000
+	s, err = m.Sample()
+	if err != nil || s.DownloadBytesPerSec != 4000 {
+		t.Fatalf("locked VPN delta = %v, want 4000", s.DownloadBytesPerSec)
+	}
+
+	// Offline/missing adapter returns 0 cleanly without falling back.
+	m.SetTargetAdapter(guidOffline)
+	_, _ = m.Sample()
+	now = now.Add(time.Second)
+	inA += 9000
+	s, err = m.Sample()
+	if err != nil || s.DownloadBytesPerSec != 0 || s.ActiveInterfaces != 0 {
+		t.Fatalf("offline adapter sample unexpected: %+v err=%v", s, err)
+	}
+}
+
+func TestListAdaptersLiveSmoke(t *testing.T) {
+	list, err := ListAdapters()
+	if err != nil {
+		t.Fatalf("ListAdapters failed: %v", err)
+	}
+	seenOffline := false
+	for _, a := range list {
+		if a.GUID == "" || a.GUID == "{00000000-0000-0000-0000-000000000000}" {
+			t.Fatalf("adapter has invalid GUID: %+v", a)
+		}
+		if !a.Connected {
+			seenOffline = true
+		} else if seenOffline {
+			t.Fatalf("expected connected adapters sorted before offline adapters: %+v", list)
+		}
+	}
+	t.Logf("ListAdapters returned %d selectable adapters", len(list))
+}
+
+func TestMonitorSampleDiscardsStaleTargetChange(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	var m *Monitor
+	m = &Monitor{
+		targetGUID: "{OLD-1111}",
+		lastByLUID: make(map[uint64]interfaceCounters),
+		nowFn:      func() time.Time { return now },
+		readTargetFn: func(target string) ([]interfaceCounters, error) {
+			// Simulate concurrent target switch while reading counters for OLD.
+			m.SetTargetAdapter("{NEW-2222}")
+			return []interfaceCounters{{luid: 1, inOctets: 99999}}, nil
+		},
+	}
+	s, err := m.Sample()
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if s.DownloadBytesPerSec != 0 || s.ActiveInterfaces != 0 || m.initialized || len(m.lastByLUID) != 0 {
+		t.Fatalf("expected stale sample discarded without initializing baseline, got sample=%+v init=%v len=%d", s, m.initialized, len(m.lastByLUID))
 	}
 }
