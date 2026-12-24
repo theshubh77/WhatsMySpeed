@@ -3289,6 +3289,9 @@ func TestDashboardTooltipsCoverageAndPositioning(t *testing.T) {
 		actModeBoth, actModeDownload, actModeUpload, actModeHide,
 		actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
 		actLabelDropdown, actUnitBytes, actUnitBits,
+		actCustomizeAdvancedToggle, actAdapterDropdown,
+		actSampleRate1, actSampleRate2, actSampleRate3, actSampleRate5,
+		actValueAnimDropdown,
 		actFontDropdown, actWeightRegular, actWeightMedium, actWeightBold, actFontItalic,
 		actSliderFontSize, actFontSizeReset, actSliderOpacity, actPillToggle,
 		actSliderItemSpacing, actItemSpacingReset, actSliderLabelGap, actLabelGapReset,
@@ -4055,6 +4058,7 @@ func TestAdapterSelectionUIAndHistoryBadge(t *testing.T) {
 	}
 
 	sw.setCustomizeAdvancedOpen(true, false)
+	sw.pageScroll[tabCustomize] = 180
 	sw.adapterChoices = []network.AdapterInfo{
 		{GUID: "{1111-ETH}", Alias: "Ethernet", Description: "Intel I225-V", Connected: true, IsVirtualOrVPN: false},
 		{GUID: "{2222-VPN}", Alias: "WireGuard", Description: "WireGuard Tunnel", Connected: true, IsVirtualOrVPN: true},
@@ -4278,4 +4282,574 @@ func TestAdapterSelectionUIAndHistoryBadge(t *testing.T) {
 		t.Fatal("expected zero clickable adapter rows when listClip is empty on ultra-short viewport")
 	}
 	sw.closeAdapterPicker()
+}
+
+func TestSampleRateAndValueAnimationBehavior(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	cfg := config.Default()
+	app := NewApp(cfg, filepath.Join(t.TempDir(), "config.json"), network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	app.isLightTheme = false
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 2_500_000, UploadBytesPerSec: 400_000}
+	app.currentColors = ColorsForTheme(false)
+	app.rebuildDrawingResourcesWithColors(96, app.currentColors, 1920, 48)
+	defer app.releaseRenderResources()
+
+	sw := NewSettingsWindow(app)
+	app.settings = sw
+	sw.activeTab = tabCustomize
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	sw.setCustomizeAdvancedOpen(true, false)
+	defer sw.releaseDrawResources()
+
+	render := func(isLight bool, outName string) {
+		t.Helper()
+		sw.ensureDrawResources(96, isLight)
+		var gfx uintptr
+		st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+		}
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" && outName != "" {
+			saveSettingsPreviewPNG(sw, filepath.Join(outDir, outName))
+		}
+	}
+
+	hasControl := func(act controlAction) bool {
+		for _, c := range sw.controls {
+			if c.action == act {
+				return true
+			}
+		}
+		return false
+	}
+
+	sw.pageScroll[tabCustomize] = 180
+	render(false, "anim_advanced_closed_dark.png")
+	for _, act := range []controlAction{
+		actSampleRate1, actSampleRate2, actSampleRate3, actSampleRate5,
+		actValueAnimDropdown,
+	} {
+		if !hasControl(act) {
+			t.Fatalf("expected control %d inside expanded Advanced section", act)
+		}
+	}
+
+	// Verify logical order inside Advanced: Lock Unit -> Decimals -> Refresh -> Animation -> Adapter.
+	findTop := func(act controlAction) int32 {
+		for _, c := range sw.controls {
+			if c.action == act {
+				return c.bounds.Top
+			}
+		}
+		return -1
+	}
+	yScale := findTop(actScaleAuto)
+	yDec := findTop(actDecAuto)
+	yRefresh := findTop(actSampleRate1)
+	yAnim := findTop(actValueAnimDropdown)
+	yAdapter := findTop(actAdapterDropdown)
+	if !(yScale >= 0 && yScale < yDec && yDec < yRefresh && yRefresh < yAnim && yAnim < yAdapter) {
+		t.Fatalf("unexpected Advanced row order: LockUnit=%d Decimals=%d Refresh=%d Animation=%d Adapter=%d",
+			yScale, yDec, yRefresh, yAnim, yAdapter)
+	}
+
+	// Default sample interval and summary.
+	if app.sampleIntervalMs() != 1000 {
+		t.Fatalf("default sampleIntervalMs = %d, want 1000", app.sampleIntervalMs())
+	}
+	if got := formatAdvancedUnitSummary(app.cfg); got != "Auto" {
+		t.Fatalf("default summary = %q, want Auto", got)
+	}
+
+	// Verify exact display labels appear in the Advanced summary (no abbreviations).
+	for _, tc := range []struct {
+		anim config.ValueAnimation
+		want string
+	}{
+		{config.ValueAnimFade, "Crossfade"},
+		{config.ValueAnimSlideUp, "Slide Up"},
+		{config.ValueAnimSlideDown, "Slide Down"},
+		{config.ValueAnimSmart, "Smart Flip"},
+		{config.ValueAnimRoll, "Count Roll"},
+		{config.ValueAnimWave, "Wave Reveal"},
+		{config.ValueAnimCascade, "Digit Ripple"},
+		{config.ValueAnimShutter, "Split Shutter"},
+		{config.ValueAnimGlow, "Glow Pulse"},
+		{config.ValueAnimScramble, "Scramble"},
+	} {
+		tmpCfg := config.Default()
+		tmpCfg.ValueAnimation = tc.anim
+		if got := formatAdvancedUnitSummary(tmpCfg); got != tc.want {
+			t.Fatalf("summary for %q = %q, want exact %q", tc.anim, got, tc.want)
+		}
+	}
+
+	// Open Animation dropdown, verify tooltip suppression, capped visible rows, draggable scrollbar, and scrolling.
+	sw.handleAction(actValueAnimDropdown)
+	if !sw.valueAnimPickerOpen || !sw.tooltipSuppressed() {
+		t.Fatal("expected Animation popover open and tooltips suppressed")
+	}
+	sw.hoveredValueAnimIdx = 4
+	render(false, "anim_ordered_popover_dark.png")
+	if sw.valueAnimPickerVisible > 7 || sw.valueAnimPickerTotal != len(allValueAnimSpecs()) {
+		t.Fatalf("unexpected visible/total rows: vis=%d total=%d want total=%d", sw.valueAnimPickerVisible, sw.valueAnimPickerTotal, len(allValueAnimSpecs()))
+	}
+	if !hasControl(actValueAnimScrollbar) || sw.valueAnimScrollTrack.Empty() {
+		t.Fatal("expected draggable actValueAnimScrollbar when Animation list overflows")
+	}
+	sw.scrollValueAnimPickerToY(sw.valueAnimScrollTrack.Bottom)
+	if sw.valueAnimPickerScroll != len(allValueAnimSpecs())-sw.valueAnimPickerVisible {
+		t.Fatalf("expected scroll at bottom=%d, got %d", len(allValueAnimSpecs())-sw.valueAnimPickerVisible, sw.valueAnimPickerScroll)
+	}
+	sw.scrollValueAnimPickerToY(sw.valueAnimScrollTrack.Top)
+	if sw.valueAnimPickerScroll != 0 {
+		t.Fatalf("expected scroll at top=0, got %d", sw.valueAnimPickerScroll)
+	}
+	optCount := 0
+	var smartCtrl uiControl
+	for _, c := range sw.controls {
+		if c.action == actValueAnimOption {
+			optCount++
+			if c.dataStr == string(config.ValueAnimSmart) {
+				smartCtrl = c
+			}
+		}
+	}
+	if optCount != sw.valueAnimPickerVisible || smartCtrl.action != actValueAnimOption {
+		t.Fatalf("expected %d visible animation options including smart, got %d", sw.valueAnimPickerVisible, optCount)
+	}
+
+	// Scroll to bottom and verify Scramble is visible and selectable.
+	sw.valueAnimScrollAnim.snap(float64(len(allValueAnimSpecs())))
+	sw.hoveredValueAnimIdx = 10
+	render(true, "anim_ordered_popover_light.png")
+	var scrambleFound bool
+	for _, c := range sw.controls {
+		if c.action == actValueAnimOption && c.dataStr == string(config.ValueAnimScramble) {
+			scrambleFound = true
+			break
+		}
+	}
+	if !scrambleFound {
+		t.Fatal("expected Scramble option visible after scrolling Animation popover to bottom")
+	}
+	sw.valueAnimScrollAnim.snap(0)
+
+	// Selecting Smart Flip triggers Live Preview demo animation immediately and shows exact summary label.
+	sw.handleControlAction(&smartCtrl)
+	if !sw.previewAnimActive || !sw.hasActiveAnimations() || sw.previewAnimType != config.ValueAnimSmart {
+		t.Fatalf("expected Live Preview demo animation started for Smart Flip: active=%v type=%q", sw.previewAnimActive, sw.previewAnimType)
+	}
+	sw.handleAction(actSampleRate3)
+	if sw.valueAnimPickerOpen || app.cfg.ValueAnimation != config.ValueAnimSmart || app.cfg.SampleRateSec != 3 {
+		t.Fatalf("unexpected state after selection: open=%v anim=%q rate=%d", sw.valueAnimPickerOpen, app.cfg.ValueAnimation, app.cfg.SampleRateSec)
+	}
+	if got := formatAdvancedUnitSummary(app.cfg); got != "3s, Smart Flip" {
+		t.Fatalf("summary = %q, want '3s, Smart Flip'", got)
+	}
+	sw.previewAnimPos = 0.42
+	render(true, "anim_ordered_light.png")
+	sw.stopPreviewAnim()
+
+	// Crossfade shows exact "Crossfade" label in the Advanced header (not "Fade").
+	app.cfg.ValueAnimation = config.ValueAnimFade
+	app.cfg.SampleRateSec = 1
+	if got := formatAdvancedUnitSummary(app.cfg); got != "Crossfade" {
+		t.Fatalf("expected exact 'Crossfade' summary, got %q", got)
+	}
+	render(false, "anim_crossfade_dark.png")
+	app.cfg.ValueAnimation = config.ValueAnimSmart
+	app.cfg.SampleRateSec = 3
+
+	// Live sample updates trigger Live Preview animation on Customize tab.
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 12_000_000, UploadBytesPerSec: 1_200_000}
+	sw.syncPreviewAnimationOnSample()
+	sw.stopPreviewAnim()
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 48_000_000, UploadBytesPerSec: 6_400_000}
+	sw.syncPreviewAnimationOnSample()
+	if !sw.previewAnimActive || sw.previewAnimType != config.ValueAnimSmart {
+		t.Fatalf("expected Live Preview animation on sample update: active=%v type=%q", sw.previewAnimActive, sw.previewAnimType)
+	}
+	sw.stopPreviewAnim()
+
+	// Verify Live Preview renders cleanly mid-animation across all 10 non-off modes.
+	for _, anim := range []config.ValueAnimation{
+		config.ValueAnimFade, config.ValueAnimSlideUp, config.ValueAnimSlideDown, config.ValueAnimSmart, config.ValueAnimRoll,
+		config.ValueAnimWave, config.ValueAnimCascade, config.ValueAnimShutter, config.ValueAnimGlow, config.ValueAnimScramble,
+	} {
+		app.cfg.ValueAnimation = anim
+		sw.triggerPreviewAnimationDemo(anim)
+		sw.previewAnimPos = 0.46
+		render(false, "")
+		sw.stopPreviewAnim()
+	}
+	app.cfg.ValueAnimation = config.ValueAnimSmart
+
+	// Open popover with Scramble selected; auto-scroll should reveal it.
+	app.cfg.ValueAnimation = config.ValueAnimScramble
+	sw.handleAction(actValueAnimDropdown)
+	if sw.valueAnimPickerScroll <= 0 {
+		t.Fatalf("expected auto-scroll when opening dropdown with Scramble selected, got %d", sw.valueAnimPickerScroll)
+	}
+	sw.closeValueAnimPicker()
+	// Wave Reveal (index 6) fits in the initial 7-row viewport without unnecessary scrolling.
+	app.cfg.ValueAnimation = config.ValueAnimWave
+	sw.handleAction(actValueAnimDropdown)
+	if sw.valueAnimPickerScroll != 0 {
+		t.Fatalf("expected Wave Reveal (index 6) at scroll=0, got %d", sw.valueAnimPickerScroll)
+	}
+	sw.closeValueAnimPicker()
+	app.cfg.ValueAnimation = config.ValueAnimSmart
+	sw.pageScroll[tabCustomize] = 0
+
+	// Collapsing Advanced closes valueAnimPickerOpen cleanly.
+	sw.valueAnimPickerOpen = true
+	sw.handleAction(actCustomizeAdvancedToggle)
+	if sw.valueAnimPickerOpen {
+		t.Fatal("expected collapsing Advanced to close Animation picker")
+	}
+
+	// Verify sample rate pills map to exact millisecond intervals.
+	for _, tc := range []struct {
+		act  controlAction
+		want uint32
+	}{
+		{actSampleRate1, 1000},
+		{actSampleRate2, 2000},
+		{actSampleRate5, 5000},
+	} {
+		sw.handleAction(tc.act)
+		if got := app.sampleIntervalMs(); got != tc.want {
+			t.Fatalf("action %d: sampleIntervalMs = %d, want %d", tc.act, got, tc.want)
+		}
+	}
+
+	// Verify pure math helpers for Crossfade, Slide Up/Down/Smart, and Count Roll.
+	out0, in0 := valueFadeAlphas(0)
+	outMid, inMid := valueFadeAlphas(0.46)
+	out1, in1 := valueFadeAlphas(1)
+	if out0 != 1 || in0 != 0 || out1 != 0 || in1 != 1 {
+		t.Fatalf("unexpected fade endpoints: start=(%.2f,%.2f) end=(%.2f,%.2f)", out0, in0, out1, in1)
+	}
+	if outMid <= 0.2 || inMid <= 0.2 || outMid >= out0 || inMid >= in1 {
+		t.Fatalf("unexpected fade midpoint overlap: mid=(%.2f,%.2f)", outMid, inMid)
+	}
+	prevO, prevI := 1.0, 0.0
+	for step := 1; step <= 20; step++ {
+		o, i := valueFadeAlphas(float64(step) / 20.0)
+		if o > prevO+1e-9 || i < prevI-1e-9 {
+			t.Fatalf("fade curve non-monotonic at step %d: prev=(%.3f,%.3f) cur=(%.3f,%.3f)", step, prevO, prevI, o, i)
+		}
+		prevO, prevI = o, i
+	}
+	// Slide Up rises negative, Slide Down drops positive, Smart picks by delta sign.
+	oldUp, newUp, _, _ := valueAnimSlideOffsets(config.ValueAnimSlideUp, 100, 200, 0.5, 10)
+	oldDn, newDn, _, _ := valueAnimSlideOffsets(config.ValueAnimSlideDown, 100, 200, 0.5, 10)
+	oldSmartRise, _, _, _ := valueAnimSlideOffsets(config.ValueAnimSmart, 100, 200, 0.5, 10)
+	oldSmartDrop, _, _, _ := valueAnimSlideOffsets(config.ValueAnimSmart, 200, 100, 0.5, 10)
+	if !(oldUp < 0 && newUp > 0 && oldDn > 0 && newDn < 0 && oldSmartRise < 0 && oldSmartDrop > 0) {
+		t.Fatalf("unexpected slide directions: up=(%.2f,%.2f) dn=(%.2f,%.2f) smartRise=%.2f smartDrop=%.2f",
+			oldUp, newUp, oldDn, newDn, oldSmartRise, oldSmartDrop)
+	}
+	if r0, rMid, r1 := valueRollRate(100, 500, 0), valueRollRate(100, 500, 0.5), valueRollRate(100, 500, 1); r0 != 100 || r1 != 500 || rMid <= 100 || rMid >= 500 {
+		t.Fatalf("unexpected roll interpolation: start=%.1f mid=%.1f end=%.1f", r0, rMid, r1)
+	}
+	// Verify Wave, Shutter, Glow, and Scramble pure math helpers.
+	if wf0, sa0 := valueWaveRevealFrac(0); wf0 != 0 || sa0 != 0 {
+		t.Fatalf("unexpected wave start: frac=%.2f sheen=%.2f", wf0, sa0)
+	}
+	if wfMid, saMid := valueWaveRevealFrac(0.5); wfMid != 0.5 || saMid <= 0.4 {
+		t.Fatalf("unexpected wave midpoint: frac=%.2f sheen=%.2f", wfMid, saMid)
+	}
+	if wf1, _ := valueWaveRevealFrac(1); wf1 != 1 {
+		t.Fatalf("unexpected wave end: frac=%.2f", wf1)
+	}
+	if sh0, shMid, sh1 := valueShutterFrac(0), valueShutterFrac(0.5), valueShutterFrac(1); sh0 != 0 || sh1 != 1 || shMid <= 0.5 {
+		t.Fatalf("unexpected shutter frac: %.2f %.2f %.2f", sh0, shMid, sh1)
+	}
+	const baseCol, accentCol uint32 = 0xFFFFFFFF, 0xFF22D3EE
+	if valueGlowColor(baseCol, accentCol, 0) != baseCol || valueGlowColor(baseCol, accentCol, 1) != baseCol || valueGlowColor(baseCol, accentCol, 0.25) == baseCol {
+		t.Fatalf("unexpected glow color curve")
+	}
+	if got := valueScrambleText("12.3", "12.8", 0.35); !strings.HasPrefix(got, "12.") || len(got) != 4 || got == "12.8" {
+		t.Fatalf("expected scramble to preserve matching prefix '12.' and cycle last digit, got %q", got)
+	}
+	if got := valueScrambleText("12.3", "98.7", 1.0); got != "98.7" {
+		t.Fatalf("expected scramble at u=1 to lock exact target '98.7', got %q", got)
+	}
+
+	// Transition state checks and mid-animation rendering across all modes.
+	up0 := network.FormattedSpeed{Value: "1.2", Unit: "MB/s"}
+	dn0 := network.FormattedSpeed{Value: "4.5", Unit: "MB/s"}
+	up1 := network.FormattedSpeed{Value: "2.8", Unit: "MB/s"}
+	dn1 := network.FormattedSpeed{Value: "9.1", Unit: "MB/s"}
+	now := time.Now()
+
+	// Verify Cascade handles shrinking strings ("104.2" -> "8.4") without panicking.
+	app.cfg.ValueAnimation = config.ValueAnimCascade
+	app.beginValueFadeIfChanged(true, up0, network.FormattedSpeed{Value: "104.2", Unit: "MB/s"}, up0, network.FormattedSpeed{Value: "8.4", Unit: "MB/s"}, 1.2e6, 104.2e6, 1.2e6, 8.4e6, true, now)
+	app.valueFadePos = 0.3
+	var gfxShrink uintptr
+	if st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&gfxShrink))); st == 0 && gfxShrink != 0 {
+		app.drawOverlayContent(gfxShrink, up0, network.FormattedSpeed{Value: "8.4", Unit: "MB/s"})
+		_, _, _ = procGdipDeleteGraphics.Call(gfxShrink)
+	}
+	app.stopValueFade()
+
+	app.cfg.ValueAnimation = config.ValueAnimOff
+	if app.beginValueFadeIfChanged(true, up0, dn0, up1, dn1, 1.2e6, 4.5e6, 2.8e6, 9.1e6, true, now) || app.valueFadeActive {
+		t.Fatal("expected Off mode to stay inactive")
+	}
+
+	allNonOff := []config.ValueAnimation{
+		config.ValueAnimFade, config.ValueAnimSlideUp, config.ValueAnimSlideDown, config.ValueAnimSmart, config.ValueAnimRoll,
+		config.ValueAnimWave, config.ValueAnimCascade, config.ValueAnimShutter, config.ValueAnimGlow, config.ValueAnimScramble,
+	}
+	for _, anim := range allNonOff {
+		app.cfg.ValueAnimation = anim
+		if !app.beginValueFadeIfChanged(true, up0, dn0, up0, dn1, 1.2e6, 4.5e6, 1.2e6, 9.1e6, true, now) {
+			t.Fatalf("expected %q animation to start on download change", anim)
+		}
+		if !app.valueFadeActive || app.fadeUpChanged || !app.fadeDownChanged {
+			t.Fatalf("unexpected flags for %q: active=%v up=%v dn=%v", anim, app.valueFadeActive, app.fadeUpChanged, app.fadeDownChanged)
+		}
+		app.valueFadePos = 0.46
+		var gfx uintptr
+		if st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&gfx))); st == 0 && gfx != 0 {
+			app.drawOverlayContent(gfx, up0, dn1)
+			_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		} else {
+			t.Fatalf("failed to acquire overlay graphics context for %q", anim)
+		}
+	}
+
+	// Unchanged formatted values do not animate.
+	if app.beginValueFadeIfChanged(true, up0, dn0, up0, dn0, 1.2e6, 4.5e6, 1.2e6, 4.5e6, true, now) {
+		t.Fatal("expected no animation when formatted values did not change")
+	}
+
+	// ModeDownload ignores upload-only changes.
+	app.stopValueFade()
+	app.cfg.DisplayMode = config.ModeDownload
+	if app.beginValueFadeIfChanged(true, up0, dn0, up1, dn0, 1.2e6, 4.5e6, 2.8e6, 4.5e6, true, now) || app.valueFadeActive {
+		t.Fatal("expected ModeDownload to ignore upload-only animation")
+	}
+	app.cfg.DisplayMode = config.ModeBoth
+
+	// Selecting Off cancels an active transition immediately.
+	app.beginValueFadeIfChanged(true, up0, dn0, up1, dn1, 1.2e6, 4.5e6, 2.8e6, 9.1e6, true, now)
+	next := app.cfg
+	next.ValueAnimation = config.ValueAnimOff
+	app.ApplyConfig(next)
+	if app.valueFadeActive || app.cfg.ValueAnimation != config.ValueAnimOff {
+		t.Fatalf("expected setting Off to stop active animation: active=%v anim=%q", app.valueFadeActive, app.cfg.ValueAnimation)
+	}
+
+	// Verify Live Preview metrics match real taskbar computeMetrics 1:1 and remain still across speed jumps.
+	app.lastTaskbarWidth = 1920
+	app.lastTaskbarHeight = 48
+	mLow := sw.resolvePreviewMetrics(96, app.cfg)
+	realM := app.computeMetrics(96, 1920, 48)
+	if mLow != realM {
+		t.Fatalf("preview metrics != real taskbar metrics: preview=%+v real=%+v", mLow, realM)
+	}
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 999_900_000, UploadBytesPerSec: 120_000_000}
+	mHigh := sw.resolvePreviewMetrics(96, app.cfg)
+	if mHigh != mLow {
+		t.Fatalf("expected preview metrics to stay fixed across speed jumps: low=%+v high=%+v", mLow, mHigh)
+	}
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 2_500_000, UploadBytesPerSec: 400_000}
+	sw.pageScroll[tabCustomize] = 0
+	render(false, "preview_exact_arrows_dark.png")
+	app.cfg.LabelStyle = config.LabelUD
+	render(false, "preview_exact_ud_dark.png")
+	app.cfg.LabelStyle = config.LabelWords
+	render(true, "preview_exact_words_light.png")
+	app.cfg.LabelStyle = config.LabelArrows
+	app.cfg.Layout = config.LayoutInline
+	render(false, "preview_exact_inline_dark.png")
+	app.cfg.Layout = config.LayoutStackedUp
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		app.rebuildDrawingResourcesWithColors(96, ColorsForTheme(false), 1920, 48)
+		var ogfx uintptr
+		if st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&ogfx))); st == 0 && ogfx != 0 {
+			_, _, _ = procGdipGraphicsClear.Call(ogfx, 0xFF171E2C)
+			app.drawOverlayContent(ogfx, app.formatRate(400_000), app.formatRate(2_500_000))
+			_, _, _ = procGdipDeleteGraphics.Call(ogfx)
+			saveSettingsPreviewPNG(&SettingsWindow{pBits: app.pBits, dibW: app.dibW, dibH: app.dibH}, filepath.Join(outDir, "real_overlay_arrows_dark.png"))
+		}
+	}
+
+	// Reset Customize restores 1s and Off.
+	app.cfg.ValueAnimation = config.ValueAnimRoll
+	app.cfg.SampleRateSec = 5
+	sw.handleAction(actResetCustom)
+	sw.handleAction(actConfirmYes)
+	if app.cfg.SampleRateSec != 1 || app.cfg.ValueAnimation != config.ValueAnimOff {
+		t.Fatalf("expected reset to restore 1s/off, got rate=%d anim=%q", app.cfg.SampleRateSec, app.cfg.ValueAnimation)
+	}
+}
+
+func TestBranchEdgeCasesAndConsistencyMatrix(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	// 1. valueGlowColor must preserve baseARGB alpha (WidgetOpacity).
+	const lowAlphaBase uint32 = 0x33FFFFFF
+	const opaqueAccent uint32 = 0xFF22D3EE
+	glowMid := valueGlowColor(lowAlphaBase, opaqueAccent, 0.25)
+	if (glowMid >> 24) != 0x33 {
+		t.Fatalf("expected valueGlowColor to preserve alpha 0x33, got 0x%02X (argb=0x%08X)", glowMid>>24, glowMid)
+	}
+
+	// 2. All animation labels and descriptions must stay free of em/en dashes.
+	for _, sp := range allValueAnimSpecs() {
+		if strings.ContainsAny(sp.label+sp.description, "\u2013\u2014") {
+			t.Fatalf("animation spec %q contains forbidden em/en dash", sp.anim)
+		}
+	}
+
+	// 3. Preview state resets on ModeHide and when leaving Customize.
+	app := NewApp(config.Default(), filepath.Join(t.TempDir(), "config.json"), network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	app.cfg.ValueAnimation = config.ValueAnimFade
+	sw := NewSettingsWindow(app)
+	app.settings = sw
+	sw.activeTab = tabCustomize
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	defer sw.releaseDrawResources()
+	defer app.releaseRenderResources()
+
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 1_000_000, UploadBytesPerSec: 200_000}
+	sw.syncPreviewAnimationOnSample()
+	if !sw.previewHasLast {
+		t.Fatal("expected previewHasLast set after sample sync")
+	}
+	app.cfg.DisplayMode = config.ModeHide
+	sw.syncPreviewAnimationOnSample()
+	if sw.previewHasLast || sw.previewAnimActive {
+		t.Fatal("expected ModeHide to clear previewHasLast and stop previewAnim")
+	}
+	app.cfg.DisplayMode = config.ModeBoth
+	sw.syncPreviewAnimationOnSample()
+	sw.handleAction(actTabGeneral)
+	if sw.previewHasLast || sw.previewAnimActive {
+		t.Fatal("expected leaving Customize to clear previewHasLast and stop previewAnim")
+	}
+	sw.activeTab = tabCustomize
+
+	// 4. Ultra-short viewport keeps Animation popover listClip empty and emits zero row controls.
+	sw.valueAnimPickerOpen = true
+	sw.valueAnimSideLocked = false
+	sw.valueAnimTriggerBounds = rect{Left: 100, Top: 20, Right: 420, Bottom: 56}
+	sw.ensureDrawResources(96, false)
+	sw.controls = nil
+	var pgfx uintptr
+	if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&pgfx))); st == 0 && pgfx != 0 {
+		pal := getDashboardPalette(false)
+		br, _ := gpCreateSolidBrush(pal.cardBG)
+		sw.drawValueAnimPickerPopover(pgfx, pal, 500, 40, 96, app.cfg, br, br, br, br, br, br, br, 0, 0)
+		if br != 0 {
+			_, _, _ = procGdipDeleteBrush.Call(br)
+		}
+		_, _, _ = procGdipDeleteGraphics.Call(pgfx)
+	}
+	for _, c := range sw.controls {
+		if c.action == actValueAnimOption {
+			t.Fatal("expected zero clickable animation rows on ultra-short viewport")
+		}
+	}
+	sw.closeValueAnimPicker()
+
+	// 5. Render matrix across horizontal + vertical splitUnit taskbars and all 10 non-off animations
+	//    covering growing, shrinking, unit-tier shifts, low opacity, and Pill/Seamless styles.
+	allAnims := []config.ValueAnimation{
+		config.ValueAnimFade, config.ValueAnimSlideUp, config.ValueAnimSlideDown, config.ValueAnimSmart, config.ValueAnimRoll,
+		config.ValueAnimWave, config.ValueAnimCascade, config.ValueAnimShutter, config.ValueAnimGlow, config.ValueAnimScramble,
+	}
+	taskbarDims := [][2]int32{{1920, 48}, {62, 1080}}
+	pairs := [][2]float64{
+		{0, 125_000_000},
+		{125_000_000, 450},
+		{1_200_000, 1_900_000},
+	}
+	layouts := []config.OverlayLayout{config.LayoutStackedUp, config.LayoutStackedDown, config.LayoutInline, config.LayoutCompact}
+	labels := []config.LabelStyle{config.LabelArrows, config.LabelUD, config.LabelWords}
+	now := time.Now()
+	for _, tb := range taskbarDims {
+		for _, ly := range layouts {
+			for _, lbl := range labels {
+				cfg := config.Default()
+				cfg.Layout = ly
+				cfg.LabelStyle = lbl
+				cfg.WidgetStyle = config.StylePill
+				cfg.WidgetOpacity = 20
+				cfg.SpeedDecimals = config.Decimals1
+				app.cfg = cfg
+				app.isLightTheme = tb[0] < tb[1]
+				app.rebuildDrawingResourcesWithColors(96, ApplyWidgetAppearanceColorsEx(
+					ColorsForTheme(app.isLightTheme), cfg.WidgetStyle, cfg.WidgetColor,
+					cfg.DownloadColor, cfg.UploadColor, cfg.ColorTarget, cfg.WidgetOpacity, false,
+				), tb[0], tb[1])
+
+				for _, anim := range allAnims {
+					app.cfg.ValueAnimation = anim
+					for _, pr := range pairs {
+						prevF := app.formatRate(pr[0])
+						nextF := app.formatRate(pr[1])
+						app.beginValueFadeIfChanged(true, prevF, prevF, nextF, nextF, pr[0], pr[0], pr[1], pr[1], true, now)
+						app.valueFadePos = 0.42
+						var ogfx uintptr
+						if st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&ogfx))); st == 0 && ogfx != 0 {
+							app.drawOverlayContent(ogfx, nextF, nextF)
+							_, _, _ = procGdipDeleteGraphics.Call(ogfx)
+						} else {
+							t.Fatalf("failed overlay context for tb=%v ly=%q lbl=%q anim=%q", tb, ly, lbl, anim)
+						}
+						app.stopValueFade()
+					}
+				}
+			}
+		}
+	}
+
+	// 6. Verify Animation popover renders cleanly with active scrollbar hover highlight in dark & light themes.
+	app.cfg = config.Default()
+	app.cfg.ValueAnimation = config.ValueAnimScramble
+	sw.activeTab = tabCustomize
+	sw.setCustomizeAdvancedOpen(true, false)
+	sw.pageScroll[tabCustomize] = 180
+	sw.handleAction(actValueAnimDropdown)
+	sw.hoveredAct = actValueAnimScrollbar
+	for _, isLight := range []bool{false, true} {
+		sw.ensureDrawResources(96, isLight)
+		var gfx uintptr
+		if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx))); st == 0 && gfx != 0 {
+			sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+			_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		}
+		if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+			name := "audit_anim_popover_dark.png"
+			if isLight {
+				name = "audit_anim_popover_light.png"
+			}
+			saveSettingsPreviewPNG(sw, filepath.Join(outDir, name))
+		}
+	}
+	sw.closeValueAnimPicker()
 }

@@ -56,6 +56,23 @@ const (
 	Decimals2    SpeedDecimals = "2"
 )
 
+// ValueAnimation controls how taskbar speed values transition when they change.
+type ValueAnimation string
+
+const (
+	ValueAnimOff       ValueAnimation = "off"
+	ValueAnimFade      ValueAnimation = "fade"
+	ValueAnimSlideUp   ValueAnimation = "slide_up"
+	ValueAnimSlideDown ValueAnimation = "slide_down"
+	ValueAnimSmart     ValueAnimation = "smart"
+	ValueAnimRoll      ValueAnimation = "roll"
+	ValueAnimWave      ValueAnimation = "wave"
+	ValueAnimCascade   ValueAnimation = "cascade"
+	ValueAnimShutter   ValueAnimation = "shutter"
+	ValueAnimGlow      ValueAnimation = "glow"
+	ValueAnimScramble  ValueAnimation = "scramble"
+)
+
 // LabelStyle controls how upload and download indicators are rendered on the taskbar.
 type LabelStyle string
 
@@ -160,6 +177,7 @@ const (
 	MinWidgetOpacity     = 20
 	MaxWidgetOpacity     = 100
 	DefaultWidgetOpacity = 100
+	DefaultSampleRateSec = 1
 	AutoSpacing          = -1
 	MaxItemSpacing       = 24
 	MaxLabelGap          = 16
@@ -167,10 +185,12 @@ const (
 
 // Config holds persisted user preferences.
 type Config struct {
-	DisplayMode      DisplayMode    `json:"display_mode"`
-	SpeedUnit        SpeedUnit      `json:"speed_unit"`
-	SpeedScale       SpeedScale     `json:"speed_scale"`
+	DisplayMode        DisplayMode    `json:"display_mode"`
+	SpeedUnit          SpeedUnit      `json:"speed_unit"`
+	SpeedScale         SpeedScale     `json:"speed_scale"`
 	SpeedDecimals      SpeedDecimals  `json:"speed_decimals"`
+	SampleRateSec      int            `json:"sample_rate_sec"`
+	ValueAnimation     ValueAnimation `json:"value_animation"`
 	NetworkAdapter     string         `json:"network_adapter"`
 	NetworkAdapterName string         `json:"network_adapter_name"`
 	LabelStyle         LabelStyle     `json:"label_style"`
@@ -204,6 +224,8 @@ func Default() Config {
 		SpeedUnit:        UnitBytes,
 		SpeedScale:       ScaleAuto,
 		SpeedDecimals:    DecimalsAuto,
+		SampleRateSec:    DefaultSampleRateSec,
+		ValueAnimation:   ValueAnimOff,
 		LabelStyle:       LabelArrows,
 		ArrowStyle:       ArrowClassic,
 		Layout:           LayoutStackedUp,
@@ -266,6 +288,44 @@ func ValidSpeedDecimals(dec SpeedDecimals) bool {
 	default:
 		return false
 	}
+}
+
+// ValidSampleRateSec reports whether sec is one of the supported sampling intervals in seconds.
+func ValidSampleRateSec(sec int) bool {
+	switch sec {
+	case 1, 2, 3, 5:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeSampleRateSec returns a supported sample interval in seconds, defaulting to 1.
+func NormalizeSampleRateSec(sec int) int {
+	if ValidSampleRateSec(sec) {
+		return sec
+	}
+	return DefaultSampleRateSec
+}
+
+// ValidValueAnimation reports whether anim is one of the supported taskbar value transition modes.
+func ValidValueAnimation(anim ValueAnimation) bool {
+	switch anim {
+	case ValueAnimOff, ValueAnimFade, ValueAnimSlideUp, ValueAnimSlideDown, ValueAnimSmart, ValueAnimRoll,
+		ValueAnimWave, ValueAnimCascade, ValueAnimShutter, ValueAnimGlow, ValueAnimScramble:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeValueAnimation returns a supported value transition mode, defaulting to Off.
+func NormalizeValueAnimation(anim ValueAnimation) ValueAnimation {
+	norm := ValueAnimation(strings.ToLower(strings.TrimSpace(string(anim))))
+	if ValidValueAnimation(norm) {
+		return norm
+	}
+	return ValueAnimOff
 }
 
 // ValidLabelStyle reports whether style is one of the supported direction label styles.
@@ -484,6 +544,8 @@ func Normalize(cfg Config) Config {
 	if !ValidSpeedDecimals(cfg.SpeedDecimals) {
 		cfg.SpeedDecimals = DecimalsAuto
 	}
+	cfg.SampleRateSec = NormalizeSampleRateSec(cfg.SampleRateSec)
+	cfg.ValueAnimation = NormalizeValueAnimation(cfg.ValueAnimation)
 	cfg.NetworkAdapter = NormalizeAdapterGUID(cfg.NetworkAdapter)
 	if cfg.NetworkAdapter == "" {
 		cfg.NetworkAdapterName = ""
@@ -568,6 +630,14 @@ func LoadFrom(path string) (Config, error) {
 	cleanData := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	if err := json.Unmarshal(cleanData, &cfg); err != nil {
 		return Default(), fmt.Errorf("parse config %q: %w", path, err)
+	}
+	// Migrate legacy smooth_value_fade boolean into ValueAnimation when value_animation is absent.
+	var legacy struct {
+		ValueAnimation  *string `json:"value_animation"`
+		SmoothValueFade bool    `json:"smooth_value_fade"`
+	}
+	if err := json.Unmarshal(cleanData, &legacy); err == nil && legacy.ValueAnimation == nil && legacy.SmoothValueFade {
+		cfg.ValueAnimation = ValueAnimFade
 	}
 	return normalizeConfig(cfg), nil
 }

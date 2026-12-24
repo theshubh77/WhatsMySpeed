@@ -257,3 +257,41 @@ func TestPersistenceThrottleFlushClearAndCorruptRecovery(t *testing.T) {
 		t.Fatalf("recovered Flush failed: %v", err)
 	}
 }
+
+func TestRecordSampleWithDurationTracksSampleSeconds(t *testing.T) {
+	s, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 24, 14, 0, 0, 0, time.Local)
+	s.RecordSampleWithDuration(network.SpeedSample{
+		Timestamp:           t0,
+		DownloadBytes:       5000,
+		UploadBytes:         1000,
+		DownloadBytesPerSec: 1000,
+		UploadBytesPerSec:   200,
+	}, 5)
+	s.RecordSampleWithDuration(network.SpeedSample{
+		Timestamp:           t0.Add(3 * time.Second),
+		DownloadBytes:       3000,
+		UploadBytes:         600,
+		DownloadBytesPerSec: 1000,
+		UploadBytesPerSec:   200,
+	}, 3)
+	// Zero duration falls back to 1 second.
+	s.RecordSampleWithDuration(network.SpeedSample{
+		Timestamp:     t0.Add(4 * time.Second),
+		DownloadBytes: 500,
+	}, 0)
+
+	snap := s.Snapshot(t0.Add(4 * time.Second))
+	if len(snap.Hours) != 1 || len(snap.Days) != 1 {
+		t.Fatalf("expected 1 hour and 1 day bucket, got hours=%d days=%d", len(snap.Hours), len(snap.Days))
+	}
+	if snap.Hours[0].SampleSeconds != 9 || snap.Days[0].SampleSeconds != 9 {
+		t.Fatalf("SampleSeconds = hour:%d day:%d, want 9/9", snap.Hours[0].SampleSeconds, snap.Days[0].SampleSeconds)
+	}
+	if snap.Hours[0].DownloadBytes != 8500 || snap.Hours[0].UploadBytes != 1600 {
+		t.Fatalf("unexpected byte totals: %+v", snap.Hours[0])
+	}
+}

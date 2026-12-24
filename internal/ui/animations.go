@@ -181,6 +181,7 @@ func (w *SettingsWindow) syncAllControlAnimations(animate bool) {
 		w.fontScrollAnim.snap(float64(w.fontPickerScroll))
 		w.adapterScrollAnim.snap(float64(w.adapterPickerScroll))
 		w.labelScrollAnim.snap(float64(w.labelPickerScroll))
+		w.valueAnimScrollAnim.snap(float64(w.valueAnimPickerScroll))
 		w.lastTipText = ""
 		w.lastTipAnchor = rect{}
 		w.hoverFade.snap(0.0)
@@ -389,6 +390,8 @@ func (w *SettingsWindow) hasActiveAnimations() bool {
 		w.fontScrollAnim.animating ||
 		w.adapterScrollAnim.animating ||
 		w.labelScrollAnim.animating ||
+		w.valueAnimScrollAnim.animating ||
+		w.previewAnimActive ||
 		w.hoverFade.animating ||
 		w.prevHoverFade.animating ||
 		w.pressFade.animating

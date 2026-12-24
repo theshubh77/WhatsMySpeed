@@ -17,15 +17,39 @@ import (
 )
 
 const (
-	hostClassName    = "WhatsMySpeedHostWindow"
-	overlayClassName = "WhatsMySpeedOverlayWindow"
-	timerSampleID    = 1
-	timerZOrderID    = 2
-	timerReassertID  = 3
-	sampleIntervalMs = 1000
-	zOrderIntervalMs = 200
+	hostClassName     = "WhatsMySpeedHostWindow"
+	overlayClassName  = "WhatsMySpeedOverlayWindow"
+	timerSampleID     = 1
+	timerZOrderID     = 2
+	timerReassertID   = 3
+	timerValueFadeID  = 5
+	zOrderIntervalMs  = 200
 	reassertDelayMs  = 50
+	valueFadeTickMs  = 10
 )
+
+func valueAnimDuration(anim config.ValueAnimation) time.Duration {
+	switch anim {
+	case config.ValueAnimFade:
+		return 380 * time.Millisecond
+	case config.ValueAnimSlideUp, config.ValueAnimSlideDown, config.ValueAnimSmart:
+		return 340 * time.Millisecond
+	case config.ValueAnimRoll:
+		return 420 * time.Millisecond
+	case config.ValueAnimWave:
+		return 440 * time.Millisecond
+	case config.ValueAnimCascade:
+		return 460 * time.Millisecond
+	case config.ValueAnimShutter:
+		return 380 * time.Millisecond
+	case config.ValueAnimGlow:
+		return 480 * time.Millisecond
+	case config.ValueAnimScramble:
+		return 440 * time.Millisecond
+	default:
+		return 0
+	}
+}
 
 type layoutMetrics struct {
 	width           int32
@@ -51,7 +75,7 @@ type layoutMetrics struct {
 	effectiveInline bool
 }
 
-// App manages the Win32 layered taskbar overlay, system tray icon, settings window, and 1-second refresh loop.
+// App manages the Win32 layered taskbar overlay, system tray icon, settings window, and configurable refresh loop.
 type App struct {
 	cfgPath     string
 	cfg         config.Config
@@ -139,6 +163,26 @@ type App struct {
 	upBuf           []byte
 	downBitmap      uintptr
 	downBuf         []byte
+
+	// Optional value-transition animation state (inactive and timer-free when ValueAnimation is Off).
+	valueFadeActive bool
+	valueFadeTimer  bool
+	valueFadeStart  time.Time
+	valueFadePos    float64
+	activeValueAnim config.ValueAnimation
+	fadePrevUp      network.FormattedSpeed
+	fadePrevDown    network.FormattedSpeed
+	fadePrevUpBps   float64
+	fadePrevDownBps float64
+	fadeNextUpBps   float64
+	fadeNextDownBps float64
+	fadeUpChanged   bool
+	fadeDownChanged bool
+	hasPrevDisplay  bool
+	prevUpFmt       network.FormattedSpeed
+	prevDownFmt     network.FormattedSpeed
+	prevUpBps       float64
+	prevDownBps     float64
 }
 
 var (
@@ -222,6 +266,7 @@ func (a *App) Run() error {
 	if s, err := a.monitor.Sample(); err == nil {
 		a.currentSample = s
 	}
+	a.syncDisplayedBaseline()
 	a.renderAndPosition()
 	if a.openOnStart {
 		a.OpenSettingsWindow(false)
@@ -232,12 +277,13 @@ func (a *App) Run() error {
 	a.ensureWinEventHooks(a.taskbarHWND)
 	defer a.uninstallWinEventHooks()
 
-	_, _, _ = procSetTimer.Call(a.hostHWND, timerSampleID, sampleIntervalMs, 0)
+	_, _, _ = procSetTimer.Call(a.hostHWND, timerSampleID, uintptr(a.sampleIntervalMs()), 0)
 	defer procKillTimer.Call(a.hostHWND, timerSampleID)
 	_, _, _ = procSetTimer.Call(a.hostHWND, timerZOrderID, zOrderIntervalMs, 0)
 	defer procKillTimer.Call(a.hostHWND, timerZOrderID)
 	defer procKillTimer.Call(a.hostHWND, timerReassertID)
 	defer procKillTimer.Call(a.hostHWND, timerTooltipID)
+	defer procKillTimer.Call(a.hostHWND, timerValueFadeID)
 
 	var m msg
 	for {
@@ -383,6 +429,8 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 		case timerReassertID:
 			_, _, _ = procKillTimer.Call(a.hostHWND, timerReassertID)
 			a.syncPositionAndZOrder()
+		case timerValueFadeID:
+			a.onValueFadeTick()
 		case timerTooltipID:
 			_, _, _ = procKillTimer.Call(a.hostHWND, timerTooltipID)
 			a.tooltipTimerOn = false
@@ -563,13 +611,16 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 
 	case wmPowerBroadcast:
 		if wParam == pbtApmSuspend {
+			a.stopValueFade()
 			a.monitor.Reset()
 			a.currentSample = network.SpeedSample{Timestamp: time.Now()}
+			a.syncDisplayedBaseline()
 			a.updateTrayTooltip()
 			a.renderAndPosition()
 			return 1
 		}
 		if wParam == pbtApmResumeAutomatic || wParam == pbtApmResumeSuspend {
+			a.stopValueFade()
 			a.hideOverlayTooltip()
 			a.monitor.Reset()
 			if s, err := a.monitor.Sample(); err == nil {
@@ -577,6 +628,7 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 			} else {
 				a.currentSample = network.SpeedSample{Timestamp: time.Now()}
 			}
+			a.syncDisplayedBaseline()
 			a.startupSettleUntil = time.Now().Add(15 * time.Second)
 			a.refreshEnvironment(true)
 			if a.taskbarHWND != 0 && !a.lastTaskbarRect.Empty() {
@@ -652,11 +704,219 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 	return ret
 }
 
+func (a *App) sampleIntervalMs() uint32 {
+	return uint32(config.NormalizeSampleRateSec(a.cfg.SampleRateSec)) * 1000
+}
+
+func (a *App) syncDisplayedBaseline() {
+	a.prevUpBps = a.currentSample.UploadBytesPerSec
+	a.prevDownBps = a.currentSample.DownloadBytesPerSec
+	a.prevUpFmt = a.formatRate(a.prevUpBps)
+	a.prevDownFmt = a.formatRate(a.prevDownBps)
+	a.hasPrevDisplay = true
+}
+
+func (a *App) stopValueFade() {
+	a.valueFadeActive = false
+	a.valueFadePos = 1.0
+	a.activeValueAnim = config.ValueAnimOff
+	a.fadeUpChanged = false
+	a.fadeDownChanged = false
+	if a.valueFadeTimer && a.hostHWND != 0 {
+		_, _, _ = procKillTimer.Call(a.hostHWND, timerValueFadeID)
+	}
+	a.valueFadeTimer = false
+}
+
+func (a *App) beginValueFadeIfChanged(
+	hadPrev bool,
+	prevUp, prevDown, nextUp, nextDown network.FormattedSpeed,
+	prevUpBps, prevDownBps, nextUpBps, nextDownBps float64,
+	allowAnim bool,
+	now time.Time,
+) bool {
+	a.prevUpFmt = nextUp
+	a.prevDownFmt = nextDown
+	a.prevUpBps = nextUpBps
+	a.prevDownBps = nextDownBps
+	a.hasPrevDisplay = true
+	anim := config.NormalizeValueAnimation(a.cfg.ValueAnimation)
+	if !hadPrev || !allowAnim || anim == config.ValueAnimOff {
+		a.stopValueFade()
+		return false
+	}
+	upChanged := prevUp != nextUp
+	downChanged := prevDown != nextDown
+	if a.cfg.DisplayMode == config.ModeDownload {
+		upChanged = false
+	} else if a.cfg.DisplayMode == config.ModeUpload {
+		downChanged = false
+	}
+	if !upChanged && !downChanged {
+		return false
+	}
+	a.activeValueAnim = anim
+	a.fadePrevUp = prevUp
+	a.fadePrevDown = prevDown
+	a.fadePrevUpBps = prevUpBps
+	a.fadePrevDownBps = prevDownBps
+	a.fadeNextUpBps = nextUpBps
+	a.fadeNextDownBps = nextDownBps
+	a.fadeUpChanged = upChanged
+	a.fadeDownChanged = downChanged
+	a.valueFadeStart = now
+	a.valueFadePos = 0.0
+	a.valueFadeActive = true
+	if a.hostHWND != 0 && !a.valueFadeTimer {
+		if ret, _, _ := procSetTimer.Call(a.hostHWND, timerValueFadeID, valueFadeTickMs, 0); ret != 0 {
+			a.valueFadeTimer = true
+		}
+	}
+	return true
+}
+
+// valueFadeAlphas returns smoothly overlapping cosine-eased outgoing and incoming opacities
+// for normalized fade progress u in [0, 1], keeping transitions fluid without harsh double-vision.
+func valueFadeAlphas(u float64) (outAlpha, inAlpha float64) {
+	u = clamp01(u)
+	const outEnd = 0.78
+	const inStart = 0.14
+	if u < outEnd {
+		t := u / outEnd
+		outAlpha = 0.5 * (1.0 + math.Cos(math.Pi*t))
+	}
+	if u > inStart {
+		t := (u - inStart) / (1.0 - inStart)
+		inAlpha = 0.5 * (1.0 - math.Cos(math.Pi*t))
+	}
+	return outAlpha, inAlpha
+}
+
+// valueAnimSlideOffsets returns outgoing/incoming vertical pixel offsets and opacities
+// for Slide Up, Slide Down, and Smart Flip transitions.
+func valueAnimSlideOffsets(anim config.ValueAnimation, prevBps, nextBps, u float64, slideDist float32) (oldY, newY float32, outAlpha, inAlpha float64) {
+	u = clamp01(u)
+	e := 1.0 - math.Pow(1.0-u, 3)
+	dir := float32(-1)
+	switch anim {
+	case config.ValueAnimSlideDown:
+		dir = 1
+	case config.ValueAnimSmart:
+		if nextBps < prevBps {
+			dir = 1
+		}
+	}
+	oldY = dir * slideDist * float32(e)
+	newY = -dir * slideDist * float32(1.0-e)
+	outAlpha = math.Pow(1.0-u, 1.35)
+	inAlpha = 1.0 - math.Pow(1.0-u, 2.0)
+	return oldY, newY, outAlpha, inAlpha
+}
+
+// valueRollRate smoothly interpolates a numeric speed rate using cubic ease-out.
+func valueRollRate(prevBps, nextBps, u float64) float64 {
+	e := 1.0 - math.Pow(1.0-clamp01(u), 3)
+	val := prevBps + (nextBps-prevBps)*e
+	if val < 0 {
+		return 0
+	}
+	return val
+}
+
+// valueWaveRevealFrac returns the left-to-right wipe fraction and leading accent sheen alpha.
+func valueWaveRevealFrac(u float64) (revealFrac, sheenAlpha float64) {
+	u = clamp01(u)
+	if u < 0.5 {
+		revealFrac = 4 * u * u * u
+	} else {
+		revealFrac = 1 - math.Pow(-2*u+2, 3)/2
+	}
+	sheenAlpha = math.Sin(math.Pi*u) * 0.55
+	return revealFrac, sheenAlpha
+}
+
+// valueShutterFrac returns the center-out vertical opening fraction using cubic ease-out.
+func valueShutterFrac(u float64) float64 {
+	u = clamp01(u)
+	return 1.0 - math.Pow(1.0-u, 3)
+}
+
+// valueGlowColor pulses baseARGB toward accentARGB smoothly while preserving baseARGB alpha (respecting WidgetOpacity).
+func valueGlowColor(baseARGB, accentARGB uint32, u float64) uint32 {
+	u = clamp01(u)
+	var p float64
+	if u < 0.25 {
+		p = math.Sin((u / 0.25) * (math.Pi / 2))
+	} else {
+		p = math.Pow(1.0-(u-0.25)/0.75, 2)
+	}
+	blended := lerpARGB(baseARGB, accentARGB, p*0.82)
+	return (baseARGB & 0xFF000000) | (blended & 0x00FFFFFF)
+}
+
+// valueScrambleText cycles changed digit positions deterministically and locks left-to-right onto targetStr.
+func valueScrambleText(prevStr, targetStr string, u float64) string {
+	u = clamp01(u)
+	if u >= 0.99 || targetStr == "" {
+		return targetStr
+	}
+	prevRunes := []rune(prevStr)
+	targetRunes := []rune(targetStr)
+	n := len(targetRunes)
+	lockCount := int(math.Floor(u * float64(n+1)))
+	tick := int(math.Floor(u * 14.0))
+
+	out := make([]rune, n)
+	for i, r := range targetRunes {
+		isDigit := r >= '0' && r <= '9'
+		sameAsPrev := i < len(prevRunes) && prevRunes[i] == r
+		if !isDigit || sameAsPrev || i < lockCount {
+			out[i] = r
+			continue
+		}
+		targetDigit := int(r - '0')
+		seed := (tick*7 + i*13 + targetDigit*3) % 10
+		if seed < 0 {
+			seed += 10
+		}
+		if seed == targetDigit {
+			seed = (seed + 1) % 10
+		}
+		out[i] = rune('0' + seed)
+	}
+	return string(out)
+}
+
+func (a *App) onValueFadeTick() {
+	anim := config.NormalizeValueAnimation(a.cfg.ValueAnimation)
+	dur := valueAnimDuration(anim)
+	if !a.valueFadeActive || anim == config.ValueAnimOff || dur <= 0 || a.dragging || a.dragPressed || !a.isVisible || a.cfg.DisplayMode == config.ModeHide {
+		a.stopValueFade()
+		a.paintLayered()
+		return
+	}
+	u := float64(time.Since(a.valueFadeStart)) / float64(dur)
+	if u >= 1.0 || u < 0 {
+		a.stopValueFade()
+		a.paintLayered()
+		return
+	}
+	a.valueFadePos = clamp01(u)
+	a.paintLayered()
+}
+
 func (a *App) onSampleTick() {
+	hadPrev := a.hasPrevDisplay
+	prevUp := a.prevUpFmt
+	prevDown := a.prevDownFmt
+	prevUpBps := a.prevUpBps
+	prevDownBps := a.prevDownBps
+	intervalSec := uint64(config.NormalizeSampleRateSec(a.cfg.SampleRateSec))
+
 	if s, err := a.monitor.Sample(); err == nil {
 		a.currentSample = s
 		if a.cfg.HistoryEnabled && a.history != nil {
-			a.history.RecordSample(s)
+			a.history.RecordSampleWithDuration(s, intervalSec)
 			_ = a.history.FlushIfDue(s.Timestamp)
 		}
 	} else {
@@ -665,6 +925,18 @@ func (a *App) onSampleTick() {
 
 	prevAppLight := a.isAppLightTheme
 	a.refreshEnvironment(false)
+	nextUpBps := a.currentSample.UploadBytesPerSec
+	nextDownBps := a.currentSample.DownloadBytesPerSec
+	nextUp := a.formatRate(nextUpBps)
+	nextDown := a.formatRate(nextDownBps)
+	allowAnim := config.NormalizeValueAnimation(a.cfg.ValueAnimation) != config.ValueAnimOff && !a.dragging && !a.dragPressed && a.isVisible && a.cfg.DisplayMode != config.ModeHide
+	if allowAnim {
+		if hc, _, _ := DetectHighContrast(); hc {
+			allowAnim = false
+		}
+	}
+	a.beginValueFadeIfChanged(hadPrev, prevUp, prevDown, nextUp, nextDown, prevUpBps, prevDownBps, nextUpBps, nextDownBps, allowAnim, time.Now())
+
 	if a.taskbarHWND != 0 && !a.lastTaskbarRect.Empty() {
 		minAge := 2 * time.Second
 		if time.Now().Before(a.startupSettleUntil) {
@@ -1447,6 +1719,7 @@ func (a *App) syncTooltipOnTick() {
 }
 
 func (a *App) hideOverlayWindow() {
+	a.stopValueFade()
 	a.isHovered = false
 	a.trackingLeave = false
 	a.hideOverlayTooltip()
@@ -1555,6 +1828,7 @@ func (a *App) beginOverlayDrag() {
 	if dpi == 0 {
 		dpi = getSystemDPI()
 	}
+	a.stopValueFade()
 	a.dragPressed = true
 	a.dragging = false
 	a.dragStartCursor = pt
@@ -2090,7 +2364,47 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 	if valBrush == 0 {
 		valBrush = a.textBrush
 	}
-	if valBrush != 0 {
+	if valBrush == 0 {
+		return
+	}
+
+	animating := a.valueFadeActive && ((isUpload && a.fadeUpChanged) || (!isUpload && a.fadeDownChanged))
+	prevSpeed := a.fadePrevDown
+	prevBps := a.fadePrevDownBps
+	nextBps := a.fadeNextDownBps
+	baseARGB := a.currentColors.DownValueARGB
+	if isUpload {
+		prevSpeed = a.fadePrevUp
+		prevBps = a.fadePrevUpBps
+		nextBps = a.fadeNextUpBps
+		baseARGB = a.currentColors.UpValueARGB
+	}
+	if baseARGB == 0 {
+		baseARGB = a.currentColors.TextARGB
+	}
+	ctx := valueTransitionCtx{
+		anim:         a.activeValueAnim,
+		u:            a.valueFadePos,
+		font:         a.gpFont,
+		subFont:      a.gpSubFont,
+		fmtNear:      a.fmtNear,
+		fmtCenter:    a.fmtCenter,
+		rowHeight:    a.metrics.rowHeight,
+		subRowHeight: a.metrics.subRowHeight,
+		itemWidth:    a.metrics.itemWidth,
+		valueWidth:   a.metrics.valueWidth,
+		unitGap:      a.metrics.unitGap,
+		unitWidth:    a.metrics.unitWidth,
+		splitUnit:    a.metrics.splitUnit,
+		accentARGB: valueAnimFallbackAccent(isUpload, a.isLightTheme, func() uint32 {
+			if isUpload {
+				return a.currentColors.UpARGB
+			}
+			return a.currentColors.DownARGB
+		}(), baseARGB),
+		formatRate: a.formatRate,
+	}
+	if !animating || a.activeValueAnim == config.ValueAnimOff {
 		if a.fmtNear != 0 {
 			maxRowW := float32(startX+a.metrics.itemWidth) - valX + 2
 			if maxRowW < 4 {
@@ -2100,33 +2414,436 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 				X: valX, Y: rowF, Width: maxRowW, Height: rowHF,
 			})
 		}
-		if a.metrics.splitUnit {
-			unitFont := a.gpSubFont
-			if unitFont == 0 {
-				unitFont = a.gpFont
+		drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, valBrush)
+		return
+	}
+	drawAnimatedSpeedValue(gfx, ctx, startX, valX, rowY, rowF, rowHF, prevSpeed, speed, prevBps, nextBps, baseARGB, valBrush)
+}
+
+type valueTransitionCtx struct {
+	anim         config.ValueAnimation
+	u            float64
+	font         uintptr
+	subFont      uintptr
+	fmtNear      uintptr
+	fmtCenter    uintptr
+	rowHeight    int32
+	subRowHeight int32
+	itemWidth    int32
+	valueWidth   int32
+	unitGap      int32
+	unitWidth    int32
+	splitUnit    bool
+	accentARGB   uint32
+	formatRate   func(bps float64) network.FormattedSpeed
+	clipRight    int32
+}
+
+func drawAnimatedSpeedValue(
+	gfx uintptr,
+	ctx valueTransitionCtx,
+	startX int32, valX float32, rowY int32, rowF, rowHF float32,
+	prevSpeed, speed network.FormattedSpeed,
+	prevBps, nextBps float64,
+	baseARGB uint32, valBrush uintptr,
+) {
+	if ctx.font == 0 || ctx.fmtNear == 0 || valBrush == 0 {
+		return
+	}
+	drawVal := func(rx float32, ry int32, rf float32, sp network.FormattedSpeed, measW float32, br uintptr, drawUnit bool) {
+		maxRowW := float32(startX+ctx.itemWidth) - rx + 2
+		if ctx.clipRight > 0 {
+			if alt := float32(ctx.clipRight) - rx + 2; alt > maxRowW {
+				maxRowW = alt
 			}
-			if a.fmtCenter != 0 {
-				gpDrawString(gfx, unitFont, a.fmtCenter, valBrush, speed.Unit, gpRectF{
-					X:      float32(startX),
-					Y:      float32(rowY + a.metrics.rowHeight),
-					Width:  float32(a.metrics.itemWidth),
-					Height: float32(a.metrics.subRowHeight),
-				})
-			}
-		} else if a.fmtNear != 0 {
-			if actualValW <= 0 {
-				actualValW = float32(a.metrics.valueWidth)
-			}
-			unitX := valX + actualValW + float32(a.metrics.unitGap)
-			unitW := float32(startX+a.metrics.itemWidth) - unitX + 2
-			if unitW < 4 {
-				unitW = float32(a.metrics.unitWidth)
-			}
-			gpDrawString(gfx, a.gpFont, a.fmtNear, valBrush, speed.Unit, gpRectF{
-				X: unitX, Y: rowF, Width: unitW, Height: rowHF,
-			})
+		}
+		if maxRowW < 4 {
+			maxRowW = 4
+		}
+		gpDrawString(gfx, ctx.font, ctx.fmtNear, br, sp.Value, gpRectF{
+			X: rx, Y: rf, Width: maxRowW, Height: rowHF,
+		})
+		if drawUnit {
+			drawUnitOnly(gfx, ctx, startX, rx, ry, rf, rowHF, sp.Unit, measW, br)
 		}
 	}
+
+	if ctx.anim == config.ValueAnimRoll && ctx.formatRate != nil {
+		rollSpeed := ctx.formatRate(valueRollRate(prevBps, nextBps, ctx.u))
+		actualValW := float32(0)
+		if mw, _ := gpMeasureString(gfx, ctx.font, ctx.fmtNear, speed.Value); mw > 0 {
+			actualValW = float32(math.Ceil(float64(mw)))
+		}
+		rollValW := float32(0)
+		if mw, _ := gpMeasureString(gfx, ctx.font, ctx.fmtNear, rollSpeed.Value); mw > 0 {
+			rollValW = float32(math.Ceil(float64(mw)))
+		}
+		if rollSpeed.Unit == speed.Unit && math.Abs(float64(rollValW-actualValW)) <= 1.0 {
+			drawVal(valX, rowY, rowF, rollSpeed, actualValW, valBrush, true)
+		} else {
+			drawVal(valX, rowY, rowF, rollSpeed, rollValW, valBrush, true)
+		}
+		return
+	}
+
+	actualValW := float32(0)
+	if mw, _ := gpMeasureString(gfx, ctx.font, ctx.fmtNear, speed.Value); mw > 0 {
+		actualValW = float32(math.Ceil(float64(mw)))
+	}
+	prevValW := float32(0)
+	if mw, _ := gpMeasureString(gfx, ctx.font, ctx.fmtNear, prevSpeed.Value); mw > 0 {
+		prevValW = float32(math.Ceil(float64(mw)))
+	}
+	sameUnitSpot := prevSpeed.Unit == speed.Unit && math.Abs(float64(prevValW-actualValW)) <= 1.0
+	u := clamp01(ctx.u)
+
+	switch ctx.anim {
+	case config.ValueAnimWave:
+		revealFrac, sheenAlpha := valueWaveRevealFrac(u)
+		left := int32(math.Floor(float64(valX)))
+		right := startX + ctx.itemWidth
+		if ctx.splitUnit {
+			left = startX
+		} else if sameUnitSpot && actualValW > 0 {
+			valRight := left + int32(math.Ceil(float64(actualValW))) + 2
+			if valRight > left+2 && valRight < right {
+				right = valRight
+			}
+		}
+		span := right - left
+		if span < 2 {
+			drawVal(valX, rowY, rowF, speed, actualValW, valBrush, true)
+			return
+		}
+		clipBottom := rowY + ctx.rowHeight
+		if !sameUnitSpot && ctx.splitUnit {
+			clipBottom += ctx.subRowHeight
+		}
+		revealX := left + int32(math.Round(float64(span)*revealFrac))
+		if revealX < right {
+			oldClip := rect{Left: revealX, Top: rowY, Right: right, Bottom: clipBottom}
+			if !oldClip.Empty() {
+				gpSetClipRect(gfx, oldClip)
+				oldAlpha := math.Pow(1.0-u, 0.7)
+				if oldAlpha > 0.02 {
+					if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, oldAlpha)); err == nil && br != 0 {
+						drawVal(valX, rowY, rowF, prevSpeed, prevValW, br, !sameUnitSpot)
+						_, _, _ = procGdipDeleteBrush.Call(br)
+					}
+				}
+				gpResetClip(gfx)
+			}
+		}
+		if revealX > left {
+			newClip := rect{Left: left, Top: rowY, Right: revealX, Bottom: clipBottom}
+			if !newClip.Empty() {
+				gpSetClipRect(gfx, newClip)
+				drawVal(valX, rowY, rowF, speed, actualValW, valBrush, !sameUnitSpot)
+				gpResetClip(gfx)
+			}
+		}
+		if sheenAlpha > 0.02 && revealX > left && revealX < right {
+			baseOpacity := float64((baseARGB>>24)&0xFF) / 255.0
+			beamAlpha := sheenAlpha * baseOpacity
+			if beamAlpha > 0.01 {
+				if br, err := gpCreateSolidBrush(scaleARGBAlpha(ctx.accentARGB, beamAlpha)); err == nil && br != 0 {
+					totalH := clipBottom - rowY
+					beamH := totalH - 4
+					if beamH < 6 {
+						beamH = totalH
+					}
+					gpFillRoundedRect(gfx, br, revealX-1, rowY+(totalH-beamH)/2, 2, beamH, 1)
+					_, _, _ = procGdipDeleteBrush.Call(br)
+				}
+			}
+		}
+		if sameUnitSpot {
+			drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, valBrush)
+		}
+
+	case config.ValueAnimShutter:
+		oldAlpha := math.Pow(1.0-u, 1.5)
+		if oldAlpha > 0.01 {
+			if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, oldAlpha)); err == nil && br != 0 {
+				drawVal(valX, rowY, rowF, prevSpeed, prevValW, br, !sameUnitSpot)
+				_, _, _ = procGdipDeleteBrush.Call(br)
+			}
+		}
+		clipH := ctx.rowHeight
+		if !sameUnitSpot && ctx.splitUnit {
+			clipH += ctx.subRowHeight
+		}
+		midY := rowY + clipH/2
+		halfH := int32(math.Round(float64(clipH) * 0.5 * valueShutterFrac(u)))
+		if halfH >= 1 {
+			openClip := rect{Left: startX, Top: midY - halfH, Right: startX + ctx.itemWidth, Bottom: midY + halfH}
+			if openClip.Top < rowY {
+				openClip.Top = rowY
+			}
+			if openClip.Bottom > rowY+clipH {
+				openClip.Bottom = rowY + clipH
+			}
+			if !openClip.Empty() {
+				gpSetClipRect(gfx, openClip)
+				drawVal(valX, rowY, rowF, speed, actualValW, valBrush, !sameUnitSpot)
+				gpResetClip(gfx)
+			}
+		}
+		if sameUnitSpot {
+			drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, valBrush)
+		}
+
+	case config.ValueAnimCascade:
+		newRunes := []rune(speed.Value)
+		prevRunes := []rune(prevSpeed.Value)
+		maxLen := len(newRunes)
+		if len(prevRunes) > maxLen {
+			maxLen = len(prevRunes)
+		}
+		if maxLen == 0 {
+			drawVal(valX, rowY, rowF, speed, actualValW, valBrush, true)
+			return
+		}
+		clipRect := rect{Left: startX, Top: rowY, Right: startX + ctx.itemWidth, Bottom: rowY + ctx.rowHeight}
+		if !clipRect.Empty() {
+			gpSetClipRect(gfx, clipRect)
+		}
+		slideAmp := float32(ctx.rowHeight) * 0.45
+		staggerStep := 0.08
+		if maxLen > 5 {
+			staggerStep = 0.05
+		}
+		maxW := float32(startX+ctx.itemWidth) - valX + 2
+		if maxW < 8 {
+			maxW = 8
+		}
+		measurePrefix := func(rs []rune, end int) float32 {
+			if end <= 0 {
+				return 0
+			}
+			mw, _ := gpMeasureString(gfx, ctx.font, ctx.fmtNear, string(rs[:end]))
+			return mw
+		}
+		for i := 0; i < maxLen; i++ {
+			hasNew := i < len(newRunes)
+			hasOld := i < len(prevRunes)
+			if hasNew && hasOld && prevRunes[i] == newRunes[i] {
+				px := valX + measurePrefix(newRunes, i)
+				charW := maxW
+				if d := (valX + measurePrefix(newRunes, i+1)) - px + 4; d > 4 && d < charW {
+					charW = d
+				}
+				gpDrawString(gfx, ctx.font, ctx.fmtNear, valBrush, string(newRunes[i]), gpRectF{
+					X: px, Y: rowF, Width: charW, Height: rowHF,
+				})
+				continue
+			}
+			localU := clamp01((u - float64(i)*staggerStep) / 0.52)
+			ease := 1.0 - math.Pow(1.0-localU, 3)
+			if hasOld {
+				outA := math.Pow(1.0-localU, 1.4)
+				if outA > 0.01 {
+					oldX := valX + measurePrefix(prevRunes, i)
+					oldY := rowF - slideAmp*float32(ease)
+					if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, outA)); err == nil && br != 0 {
+						gpDrawString(gfx, ctx.font, ctx.fmtNear, br, string(prevRunes[i]), gpRectF{
+							X: oldX, Y: oldY, Width: maxW, Height: rowHF,
+						})
+						_, _, _ = procGdipDeleteBrush.Call(br)
+					}
+				}
+			}
+			if hasNew {
+				inA := 1.0 - math.Pow(1.0-localU, 2.0)
+				if inA > 0.01 {
+					px := valX + measurePrefix(newRunes, i)
+					charW := maxW
+					if d := (valX + measurePrefix(newRunes, i+1)) - px + 4; d > 4 && d < charW {
+						charW = d
+					}
+					newY := rowF + slideAmp*float32(1.0-ease)
+					if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, inA)); err == nil && br != 0 {
+						gpDrawString(gfx, ctx.font, ctx.fmtNear, br, string(newRunes[i]), gpRectF{
+							X: px, Y: newY, Width: charW, Height: rowHF,
+						})
+						_, _, _ = procGdipDeleteBrush.Call(br)
+					}
+				}
+			}
+		}
+		if !clipRect.Empty() {
+			gpResetClip(gfx)
+		}
+		if sameUnitSpot {
+			drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, valBrush)
+		} else {
+			outA, inA := valueFadeAlphas(u)
+			if outA > 0.01 {
+				if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, outA)); err == nil && br != 0 {
+					drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, prevSpeed.Unit, prevValW, br)
+					_, _, _ = procGdipDeleteBrush.Call(br)
+				}
+			}
+			if inA > 0.01 {
+				if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, inA)); err == nil && br != 0 {
+					drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, br)
+					_, _, _ = procGdipDeleteBrush.Call(br)
+				}
+			}
+		}
+
+	case config.ValueAnimGlow:
+		glowARGB := valueGlowColor(baseARGB, ctx.accentARGB, u)
+		outA, inA := valueFadeAlphas(u)
+		if outA > 0.008 {
+			if br, err := gpCreateSolidBrush(scaleARGBAlpha(glowARGB, outA)); err == nil && br != 0 {
+				drawVal(valX, rowY, rowF, prevSpeed, prevValW, br, !sameUnitSpot)
+				_, _, _ = procGdipDeleteBrush.Call(br)
+			}
+		}
+		if inA > 0.008 {
+			if br, err := gpCreateSolidBrush(scaleARGBAlpha(glowARGB, inA)); err == nil && br != 0 {
+				drawVal(valX, rowY, rowF, speed, actualValW, br, !sameUnitSpot)
+				_, _, _ = procGdipDeleteBrush.Call(br)
+			}
+		}
+		if sameUnitSpot {
+			if br, err := gpCreateSolidBrush(glowARGB); err == nil && br != 0 {
+				drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, br)
+				_, _, _ = procGdipDeleteBrush.Call(br)
+			} else {
+				drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, valBrush)
+			}
+		}
+
+	case config.ValueAnimScramble:
+		curSpeed := network.FormattedSpeed{
+			Value: valueScrambleText(prevSpeed.Value, speed.Value, u),
+			Unit:  speed.Unit,
+		}
+		curValW := actualValW
+		if !sameUnitSpot {
+			if mw, _ := gpMeasureString(gfx, ctx.font, ctx.fmtNear, curSpeed.Value); mw > 0 {
+				curValW = float32(math.Ceil(float64(mw)))
+			}
+		}
+		drawVal(valX, rowY, rowF, curSpeed, curValW, valBrush, sameUnitSpot)
+		if !sameUnitSpot {
+			outA, inA := valueFadeAlphas(u)
+			if outA > 0.01 {
+				if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, outA)); err == nil && br != 0 {
+					drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, prevSpeed.Unit, prevValW, br)
+					_, _, _ = procGdipDeleteBrush.Call(br)
+				}
+			}
+			if inA > 0.01 {
+				if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, inA)); err == nil && br != 0 {
+					drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, br)
+					_, _, _ = procGdipDeleteBrush.Call(br)
+				}
+			}
+		}
+
+	case config.ValueAnimSlideUp, config.ValueAnimSlideDown, config.ValueAnimSmart:
+		slideDist := float32(ctx.rowHeight) * 0.72
+		oldY, newY, outAlpha, inAlpha := valueAnimSlideOffsets(ctx.anim, prevBps, nextBps, u, slideDist)
+		clipBottom := rowY + ctx.rowHeight
+		if !sameUnitSpot && ctx.splitUnit {
+			clipBottom += ctx.subRowHeight
+		}
+		slideClip := rect{Left: startX, Top: rowY, Right: startX + ctx.itemWidth, Bottom: clipBottom}
+		if !slideClip.Empty() {
+			gpSetClipRect(gfx, slideClip)
+		}
+		if outAlpha > 0.008 {
+			if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, outAlpha)); err == nil && br != 0 {
+				drawVal(valX, rowY+int32(math.Round(float64(oldY))), rowF+oldY, prevSpeed, prevValW, br, !sameUnitSpot)
+				_, _, _ = procGdipDeleteBrush.Call(br)
+			}
+		}
+		if inAlpha > 0.008 {
+			if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, inAlpha)); err == nil && br != 0 {
+				drawVal(valX, rowY+int32(math.Round(float64(newY))), rowF+newY, speed, actualValW, br, !sameUnitSpot)
+				_, _, _ = procGdipDeleteBrush.Call(br)
+			}
+		}
+		if !slideClip.Empty() {
+			gpResetClip(gfx)
+		}
+		if sameUnitSpot {
+			drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, valBrush)
+		}
+
+	default: // config.ValueAnimFade
+		outAlpha, inAlpha := valueFadeAlphas(u)
+		if outAlpha > 0.008 {
+			if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, outAlpha)); err == nil && br != 0 {
+				drawVal(valX, rowY, rowF, prevSpeed, prevValW, br, !sameUnitSpot)
+				_, _, _ = procGdipDeleteBrush.Call(br)
+			}
+		}
+		if inAlpha > 0.008 {
+			if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, inAlpha)); err == nil && br != 0 {
+				drawVal(valX, rowY, rowF, speed, actualValW, br, !sameUnitSpot)
+				_, _, _ = procGdipDeleteBrush.Call(br)
+			}
+		}
+		if sameUnitSpot {
+			drawUnitOnly(gfx, ctx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, valBrush)
+		}
+	}
+}
+
+func drawUnitOnly(
+	gfx uintptr, ctx valueTransitionCtx,
+	startX int32, valX float32, rowY int32, rowF, rowHF float32,
+	unit string, measuredValW float32, valBrush uintptr,
+) {
+	if ctx.splitUnit {
+		unitFont := ctx.subFont
+		if unitFont == 0 {
+			unitFont = ctx.font
+		}
+		if ctx.fmtCenter != 0 {
+			gpDrawString(gfx, unitFont, ctx.fmtCenter, valBrush, unit, gpRectF{
+				X:      float32(startX),
+				Y:      float32(rowY + ctx.rowHeight),
+				Width:  float32(ctx.itemWidth),
+				Height: float32(ctx.subRowHeight),
+			})
+		}
+		return
+	}
+	if ctx.fmtNear == 0 {
+		return
+	}
+	if measuredValW <= 0 {
+		measuredValW = float32(ctx.valueWidth)
+	}
+	unitX := valX + measuredValW + float32(ctx.unitGap)
+	unitW := float32(startX+ctx.itemWidth) - unitX + 2
+	if unitW < 4 {
+		unitW = float32(ctx.unitWidth)
+	}
+	gpDrawString(gfx, ctx.font, ctx.fmtNear, valBrush, unit, gpRectF{
+		X: unitX, Y: rowF, Width: unitW, Height: rowHF,
+	})
+}
+
+func valueAnimFallbackAccent(isUpload, isLight bool, accent, baseARGB uint32) uint32 {
+	if accent == 0 || (accent&0x00FFFFFF) == (baseARGB&0x00FFFFFF) {
+		if isLight {
+			if isUpload {
+				return 0xFF4D7C0F
+			}
+			return 0xFF0E7490
+		}
+		if isUpload {
+			return 0xFFA3E635
+		}
+		return 0xFF22D3EE
+	}
+	return accent
 }
 
 func (a *App) openContextMenu() {
@@ -2370,6 +3087,7 @@ func (a *App) applyConfig(next config.Config, save bool) {
 
 	wasHidden := a.cfg.DisplayMode == config.ModeHide
 	adapterChanged := next.NetworkAdapter != a.cfg.NetworkAdapter
+	sampleRateChanged := next.SampleRateSec != a.cfg.SampleRateSec
 	a.cfg = next
 	if save {
 		if a.cfgPath != "" {
@@ -2400,6 +3118,11 @@ func (a *App) applyConfig(next config.Config, save bool) {
 		} else {
 			a.currentSample = network.SpeedSample{Timestamp: time.Now()}
 		}
+	}
+	a.stopValueFade()
+	a.syncDisplayedBaseline()
+	if sampleRateChanged && a.hostHWND != 0 {
+		_, _, _ = procSetTimer.Call(a.hostHWND, timerSampleID, uintptr(a.sampleIntervalMs()), 0)
 	}
 
 	if a.hostHWND == 0 && a.hwnd == 0 {
@@ -2543,6 +3266,7 @@ func (a *App) releaseRenderResources() {
 }
 
 func (a *App) cleanupResources() {
+	a.stopValueFade()
 	if a.history != nil {
 		_ = a.history.Flush()
 	}

@@ -183,10 +183,18 @@ func localDayStart(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
 }
 
-// RecordSample accumulates a network sample's byte deltas and peak throughput into hourly and daily buckets.
+// RecordSample accumulates a 1-second network sample's byte deltas and peak throughput into hourly and daily buckets.
 func (s *Store) RecordSample(sample network.SpeedSample) {
+	s.RecordSampleWithDuration(sample, 1)
+}
+
+// RecordSampleWithDuration accumulates a network sample's byte deltas, peak throughput, and elapsed sample seconds into hourly and daily buckets.
+func (s *Store) RecordSampleWithDuration(sample network.SpeedSample, seconds uint64) {
 	if s == nil {
 		return
+	}
+	if seconds == 0 {
+		seconds = 1
 	}
 	hasActivity := sample.DownloadBytes > 0 ||
 		sample.UploadBytes > 0 ||
@@ -235,7 +243,7 @@ func (s *Store) RecordSample(sample network.SpeedSample) {
 	if upBps > h.PeakUploadBps {
 		h.PeakUploadBps = upBps
 	}
-	h.SampleSeconds++
+	h.SampleSeconds += seconds
 
 	d, ok := s.daysByDate[dayKey]
 	if !ok {
@@ -253,7 +261,7 @@ func (s *Store) RecordSample(sample network.SpeedSample) {
 	if upBps > d.PeakUploadBps {
 		d.PeakUploadBps = upBps
 	}
-	d.SampleSeconds++
+	d.SampleSeconds += seconds
 
 	s.pruneLocked()
 	s.dirty = true

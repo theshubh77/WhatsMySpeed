@@ -273,8 +273,40 @@ func (w *SettingsWindow) appendPopoverRowControl(c uiControl, clip rect) {
 	w.controls = append(w.controls, c)
 }
 
+type valueAnimSpec struct {
+	anim        config.ValueAnimation
+	label       string
+	description string
+}
+
+func allValueAnimSpecs() []valueAnimSpec {
+	return []valueAnimSpec{
+		{anim: config.ValueAnimOff, label: "Off (Instant)", description: "Instant updates with zero animation overhead (default)"},
+		{anim: config.ValueAnimFade, label: "Crossfade", description: "Smooth overlapping dissolve between old and new values"},
+		{anim: config.ValueAnimSlideUp, label: "Slide Up", description: "Old value rises out while the new value glides up"},
+		{anim: config.ValueAnimSlideDown, label: "Slide Down", description: "Old value drops out while the new value glides down"},
+		{anim: config.ValueAnimSmart, label: "Smart Flip", description: "Slides up when speed rises and down when speed drops"},
+		{anim: config.ValueAnimRoll, label: "Count Roll", description: "Smoothly counts up or down between speed readings"},
+		{anim: config.ValueAnimWave, label: "Wave Reveal", description: "Sweeps left-to-right with a soft accent shimmer"},
+		{anim: config.ValueAnimCascade, label: "Digit Ripple", description: "Changed digits glide in sequentially left-to-right"},
+		{anim: config.ValueAnimShutter, label: "Split Shutter", description: "Parts from center to reveal the updated reading"},
+		{anim: config.ValueAnimGlow, label: "Glow Pulse", description: "Crossfades with a soft luminous color pulse"},
+		{anim: config.ValueAnimScramble, label: "Scramble", description: "Briefly cycles changed digits before locking on"},
+	}
+}
+
+func valueAnimDisplayLabel(anim config.ValueAnimation) string {
+	norm := config.NormalizeValueAnimation(anim)
+	for _, spec := range allValueAnimSpecs() {
+		if spec.anim == norm {
+			return spec.label
+		}
+	}
+	return "Off (Instant)"
+}
+
 func formatAdvancedUnitSummary(cfg config.Config) string {
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 5)
 	if cfg.SpeedScale != config.ScaleAuto {
 		parts = append(parts, unitTierLabel(cfg.SpeedUnit, cfg.SpeedScale))
 	}
@@ -285,6 +317,12 @@ func formatAdvancedUnitSummary(cfg config.Config) string {
 		parts = append(parts, "0.1")
 	case config.Decimals2:
 		parts = append(parts, "0.12")
+	}
+	if rate := config.NormalizeSampleRateSec(cfg.SampleRateSec); rate != config.DefaultSampleRateSec {
+		parts = append(parts, fmt.Sprintf("%ds", rate))
+	}
+	if anim := config.NormalizeValueAnimation(cfg.ValueAnimation); anim != config.ValueAnimOff {
+		parts = append(parts, valueAnimDisplayLabel(anim))
 	}
 	if cfg.NetworkAdapter != "" {
 		parts = append(parts, shortAdapterBadgeLabel(cfg))
@@ -555,110 +593,42 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 		defer procReleaseDC.Call(0, screenDC)
 	}
 
-	isInline := cfg.Layout == config.LayoutInline && cfg.DisplayMode == config.ModeBoth
-	isCompact := cfg.Layout == config.LayoutCompact
-
-	basePt := 13
-	if isCompact && cfg.DisplayMode == config.ModeBoth {
-		basePt = 11
-	} else if isInline || cfg.DisplayMode != config.ModeBoth {
-		basePt = 16
-	}
-	if cfg.FontSize > 0 {
-		basePt = cfg.FontSize
-		if isInline || cfg.DisplayMode != config.ModeBoth {
-			basePt += 2
-		} else if isCompact {
-			basePt -= 2
-			if basePt < 9 {
-				basePt = 9
-			}
-		}
-	}
-	fontPx := scaleDPIInt(int32(basePt), dpi)
-	rowH := fontPx + scaleDPIInt(3, dpi)
-	rowGap := int32(1)
-	if isCompact {
-		rowGap = 0
-	}
-	if isInline || cfg.DisplayMode != config.ModeBoth {
-		rowH = fontPx + scaleDPIInt(8, dpi)
-		rowGap = 0
-	}
-	if cfg.ItemSpacing >= 0 && cfg.DisplayMode == config.ModeBoth && !isInline {
-		rowGap = scaleDPIInt(int32(cfg.ItemSpacing), dpi)
-	}
-
-	maxContentH := stageH - s(8)
-	if !isInline && cfg.DisplayMode == config.ModeBoth {
-		totalH := rowH*2 + rowGap + s(4)
-		if totalH > maxContentH && maxContentH > s(24) {
-			if rowGap > maxContentH/3 {
-				rowGap = maxContentH / 3
-			}
-			scaleF := float64(maxContentH-s(4)-rowGap) / float64(rowH*2)
-			fontPx = int32(math.Floor(float64(fontPx) * scaleF))
-			if fontPx < s(9) {
-				fontPx = s(9)
-			}
-			rowH = fontPx + s(2)
-		}
-	} else if rowH > maxContentH {
-		fontPx = maxContentH - s(4)
-		if fontPx < s(10) {
-			fontPx = s(10)
-		}
-		rowH = maxContentH
+	// Compute exact real taskbar metrics (cached per config/DPI) so Live Preview stays
+	// 1:1 with the real overlay and completely still across speed updates and animations.
+	m := w.resolvePreviewMetrics(dpi, cfg)
+	if m.width <= 0 || m.height <= 0 || m.fontPx <= 0 || m.rowHeight <= 0 {
+		return
 	}
 
 	fontFace, fontWeight := ResolveOverlayFontSpec(cfg.FontFamily, cfg.FontWeight)
-	prevFont, fErr := gpCreateFontPxStyled(screenDC, fontFace, fontPx, fontWeight, cfg.FontItalic)
+	prevFont, fErr := gpCreateFontPxStyled(screenDC, fontFace, m.fontPx, fontWeight, cfg.FontItalic)
 	if fErr != nil || prevFont == 0 {
-		prevFont, _ = gpCreateFontPxStyled(screenDC, "Segoe UI", fontPx, fontWeight, cfg.FontItalic)
+		prevFont, _ = gpCreateFontPxStyled(screenDC, "Segoe UI", m.fontPx, fontWeight, cfg.FontItalic)
 	}
 	if prevFont == 0 {
 		return
 	}
 	defer procGdipDeleteFont.Call(prevFont)
 
-	dlBps := 24_800_000.0
-	ulBps := 6_400_000.0
-	if w.app != nil && (w.app.currentSample.DownloadBytesPerSec > 0 || w.app.currentSample.UploadBytesPerSec > 0) {
-		dlBps = w.app.currentSample.DownloadBytesPerSec
-		ulBps = w.app.currentSample.UploadBytesPerSec
-	}
+	dlBps, ulBps := w.currentPreviewSampleBps()
 	dlRate := w.app.formatRate(dlBps)
 	ulRate := w.app.formatRate(ulBps)
-
-	padX := s(8)
-	iconGap := s(2)
-	inlineGap := s(12)
-	if isCompact || cfg.WidgetPadding == config.PaddingTight {
-		iconGap = s(1)
-	}
-	if isCompact {
-		padX = s(6)
-	}
-	if cfg.WidgetPadding == config.PaddingTight {
-		padX = s(4)
-	} else if cfg.WidgetPadding == config.PaddingWide {
-		padX = s(12)
-		if !isCompact {
-			iconGap = s(3)
-		}
-	}
-	if cfg.LabelGap >= 0 {
-		iconGap = scaleDPIInt(int32(cfg.LabelGap), dpi)
-	}
-	if cfg.ItemSpacing >= 0 && isInline {
-		inlineGap = scaleDPIInt(int32(cfg.ItemSpacing), dpi)
+	prevDlBps, prevUlBps := dlBps, ulBps
+	prevDlRate, prevUlRate := dlRate, ulRate
+	previewAnimating := w.previewAnimActive &&
+		w.previewAnimType != config.ValueAnimOff &&
+		w.previewAnimType == config.NormalizeValueAnimation(cfg.ValueAnimation) &&
+		w.previewLastScale == cfg.SpeedScale &&
+		w.previewLastDec == cfg.SpeedDecimals &&
+		w.previewLastUnit == cfg.SpeedUnit
+	if previewAnimating {
+		dlBps, ulBps = w.previewNextDnBps, w.previewNextUpBps
+		dlRate, ulRate = w.previewNextDnFmt, w.previewNextUpFmt
+		prevDlBps, prevUlBps = w.previewPrevDnBps, w.previewPrevUpBps
+		prevDlRate, prevUlRate = w.previewPrevDnFmt, w.previewPrevUpFmt
 	}
 
-	iconSz := fontPx + s(1)
-	if iconSz > rowH {
-		iconSz = rowH
-	}
-	arrowTrim := cachedArrowTrimMetrics(cfg.ArrowStyle, iconSz)
+	arrowTrim := cachedArrowTrimMetrics(cfg.ArrowStyle, m.iconSize)
 
 	fmtPrev, _ := gpCreateTypographicStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
 	if fmtPrev == 0 {
@@ -666,59 +636,11 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 	}
 	defer procGdipDeleteStringFormat.Call(fmtPrev)
 
-	measureItem := func(isUpload bool, text string) (indW, txtW int32) {
-		twF, _ := gpMeasureString(gfx, prevFont, fmtPrev, text)
-		txtW = int32(math.Ceil(float64(twF))) + s(2)
-		switch cfg.LabelStyle {
-		case config.LabelUD:
-			lbl := "D"
-			if isUpload {
-				lbl = "U"
-			}
-			iwF, _ := gpMeasureString(gfx, prevFont, fmtPrev, lbl)
-			indW = int32(math.Ceil(float64(iwF))) + s(1)
-		case config.LabelWords:
-			iwF, _ := gpMeasureString(gfx, prevFont, fmtPrev, "Down")
-			indW = int32(math.Ceil(float64(iwF))) + s(1)
-		default:
-			indW = arrowTrim.tightW
-			if indW <= 0 {
-				indW = iconSz
-			}
-		}
-		return indW, txtW
+	wx := stageX + (stageW-m.width)/2
+	wy := stageY + (stageH-m.height)/2
+	if wy < stageY+2 {
+		wy = stageY + 2
 	}
-
-	dlText := dlRate.Value + " " + dlRate.Unit
-	ulText := ulRate.Value + " " + ulRate.Unit
-	dlIndW, dlTxtW := measureItem(false, dlText)
-	ulIndW, ulTxtW := measureItem(true, ulText)
-	indColW := dlIndW
-	if ulIndW > indColW {
-		indColW = ulIndW
-	}
-	valColW := dlTxtW
-	if ulTxtW > valColW {
-		valColW = ulTxtW
-	}
-	itemW := indColW + iconGap + valColW
-
-	widgetW := padX*2 + itemW
-	widgetH := rowH + s(6)
-	if isInline {
-		widgetW = padX*2 + itemW*2 + inlineGap
-	} else if cfg.DisplayMode == config.ModeBoth {
-		widgetH = rowH*2 + rowGap + s(6)
-	}
-	if widgetH > stageH-s(4) {
-		widgetH = stageH - s(4)
-	}
-	if widgetW > stageW-s(8) {
-		widgetW = stageW - s(8)
-	}
-
-	wx := stageX + (stageW-widgetW)/2
-	wy := stageY + (stageH-widgetH)/2
 
 	prevColors := ApplyWidgetAppearanceColorsEx(
 		ColorsForTheme(prevLight),
@@ -733,21 +655,21 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 
 	if cfg.WidgetStyle == config.StylePill {
 		if bPB, err := gpCreateSolidBrush(prevColors.HoverBorderARGB); err == nil {
-			gpFillRoundedRect(gfx, bPB, wx, wy, widgetW, widgetH, s(6))
+			gpFillRoundedRect(gfx, bPB, wx, wy, m.width, m.height, m.cornerRad)
 			_, _, _ = procGdipDeleteBrush.Call(bPB)
 		}
 		if bPF, err := gpCreateSolidBrush(scaleARGBAlpha(prevColors.HoverFillARGB, 0.72)); err == nil {
-			gpFillRoundedRect(gfx, bPF, wx+1, wy+1, widgetW-2, widgetH-2, s(5))
+			gpFillRoundedRect(gfx, bPF, wx+1, wy+1, m.width-2, m.height-2, m.cornerRad-1)
 			_, _, _ = procGdipDeleteBrush.Call(bPF)
 		}
 	}
 
 	upAsset, downAsset := PhosphorArrowAssetPaths(cfg.ArrowStyle)
-	upBmp, _, _ := RasterizeSVGToBitmap(upAsset, iconSz, iconSz, prevColors.UpARGB)
+	upBmp, _, _ := RasterizeSVGToBitmap(upAsset, m.iconSize, m.iconSize, prevColors.UpARGB)
 	if upBmp != 0 {
 		defer procGdipDisposeImage.Call(upBmp)
 	}
-	downBmp, _, _ := RasterizeSVGToBitmap(downAsset, iconSz, iconSz, prevColors.DownARGB)
+	downBmp, _, _ := RasterizeSVGToBitmap(downAsset, m.iconSize, m.iconSize, prevColors.DownARGB)
 	if downBmp != 0 {
 		defer procGdipDisposeImage.Call(downBmp)
 	}
@@ -764,62 +686,106 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 		}
 	}()
 
-	drawItem := func(ix, iy int32, isUpload bool, text string) {
+	drawItem := func(ix, iy int32, isUpload bool, prevSpeed, speed network.FormattedSpeed, prevBps, nextBps float64) {
 		indBrush := bPrevDownInd
 		valBrush := bPrevDownVal
 		bmp := downBmp
 		wordLbl := "Down"
 		udLbl := "D"
+		baseARGB := prevColors.DownValueARGB
+		indARGB := prevColors.DownARGB
+		trimL := arrowTrim.downTrimL
+		visW := arrowTrim.downVisW
 		if isUpload {
 			indBrush = bPrevUpInd
 			valBrush = bPrevUpVal
 			bmp = upBmp
 			wordLbl = "Up"
 			udLbl = "U"
+			baseARGB = prevColors.UpValueARGB
+			indARGB = prevColors.UpARGB
+			trimL = arrowTrim.upTrimL
+			visW = arrowTrim.upVisW
 		}
+		if baseARGB == 0 {
+			baseARGB = prevColors.TextARGB
+		}
+
+		// Match App.drawSpeedItem exactly: fixed indicator column, fmtCenter for U/D, exact arrow trim.
 		if cfg.LabelStyle == config.LabelArrows && bmp != 0 {
-			iyBox := iy + (rowH-iconSz)/2
-			trimL := arrowTrim.downTrimL
-			visW := arrowTrim.downVisW
-			if isUpload {
-				trimL = arrowTrim.upTrimL
-				visW = arrowTrim.upVisW
-			}
-			ixBox := ix - trimL + (indColW-visW)/2
-			_, _, _ = procGdipDrawImageRectI.Call(gfx, bmp, uintptr(ixBox), uintptr(iyBox), uintptr(iconSz), uintptr(iconSz))
+			iconY := iy + (m.rowHeight-m.iconSize)/2
+			drawX := ix - trimL + (m.indicatorW-visW)/2
+			_, _, _ = procGdipDrawImageRectI.Call(gfx, bmp, uintptr(drawX), uintptr(iconY), uintptr(m.iconSize), uintptr(m.iconSize))
 		} else {
 			lbl := wordLbl
+			fmtHandle := fmtPrev
 			if cfg.LabelStyle == config.LabelUD {
 				lbl = udLbl
+				fmtHandle = fmtCenter
 			}
-			gpDrawString(gfx, prevFont, fmtPrev, indBrush, lbl, gpRectF{
-				X: float32(ix), Y: float32(iy), Width: float32(indColW + s(2)), Height: float32(rowH),
-			})
+			if fmtHandle != 0 {
+				gpDrawString(gfx, prevFont, fmtHandle, indBrush, lbl, gpRectF{
+					X: float32(ix), Y: float32(iy), Width: float32(m.indicatorW), Height: float32(m.rowHeight),
+				})
+			}
 		}
-		gpDrawString(gfx, prevFont, fmtPrev, valBrush, text, gpRectF{
-			X: float32(ix + indColW + iconGap), Y: float32(iy), Width: float32(valColW + s(4)), Height: float32(rowH),
-		})
+
+		valX := float32(ix + m.indicatorW + m.iconGap)
+		rowF := float32(iy)
+		rowHF := float32(m.rowHeight)
+		ctx := valueTransitionCtx{
+			anim:       w.previewAnimType,
+			u:          w.previewAnimPos,
+			font:       prevFont,
+			fmtNear:    fmtPrev,
+			fmtCenter:  fmtCenter,
+			rowHeight:  m.rowHeight,
+			itemWidth:  m.itemWidth,
+			valueWidth: m.valueWidth,
+			unitGap:    m.unitGap,
+			unitWidth:  m.unitWidth,
+			accentARGB: valueAnimFallbackAccent(isUpload, prevLight, indARGB, baseARGB),
+			formatRate: w.app.formatRate,
+		}
+		if !previewAnimating || prevSpeed == speed {
+			measW := float32(0)
+			if mw, _ := gpMeasureString(gfx, prevFont, fmtPrev, speed.Value); mw > 0 {
+				measW = float32(math.Ceil(float64(mw)))
+			}
+			maxRowW := float32(ix+m.itemWidth) - valX + 2
+			if maxRowW < 4 {
+				maxRowW = 4
+			}
+			gpDrawString(gfx, prevFont, fmtPrev, valBrush, speed.Value, gpRectF{
+				X: valX, Y: rowF, Width: maxRowW, Height: rowHF,
+			})
+			drawUnitOnly(gfx, ctx, ix, valX, iy, rowF, rowHF, speed.Unit, measW, valBrush)
+			return
+		}
+		drawAnimatedSpeedValue(gfx, ctx, ix, valX, iy, rowF, rowHF, prevSpeed, speed, prevBps, nextBps, baseARGB, valBrush)
 	}
 
 	switch cfg.DisplayMode {
 	case config.ModeDownload:
-		drawItem(wx+padX, wy+(widgetH-rowH)/2, false, dlText)
+		drawItem(wx+m.padX, wy+(m.height-m.rowHeight)/2, false, prevDlRate, dlRate, prevDlBps, dlBps)
 	case config.ModeUpload:
-		drawItem(wx+padX, wy+(widgetH-rowH)/2, true, ulText)
+		drawItem(wx+m.padX, wy+(m.height-m.rowHeight)/2, true, prevUlRate, ulRate, prevUlBps, ulBps)
 	default:
 		switch {
-		case isInline:
-			ry := wy + (widgetH-rowH)/2
-			drawItem(wx+padX, ry, true, ulText)
-			drawItem(wx+padX+itemW+inlineGap, ry, false, dlText)
+		case m.effectiveInline:
+			ry := wy + (m.height-m.rowHeight)/2
+			drawItem(wx+m.padX, ry, true, prevUlRate, ulRate, prevUlBps, ulBps)
+			drawItem(wx+m.padX+m.itemWidth+m.inlineGap, ry, false, prevDlRate, dlRate, prevDlBps, dlBps)
 		case cfg.Layout == config.LayoutStackedDown:
-			topY := wy + (widgetH-(rowH*2+rowGap))/2
-			drawItem(wx+padX, topY, false, dlText)
-			drawItem(wx+padX, topY+rowH+rowGap, true, ulText)
+			totalRowsH := m.rowHeight*2 + m.rowGap
+			topY := wy + (m.height-totalRowsH)/2
+			drawItem(wx+m.padX, topY, false, prevDlRate, dlRate, prevDlBps, dlBps)
+			drawItem(wx+m.padX, topY+m.rowHeight+m.rowGap, true, prevUlRate, ulRate, prevUlBps, ulBps)
 		default:
-			topY := wy + (widgetH-(rowH*2+rowGap))/2
-			drawItem(wx+padX, topY, true, ulText)
-			drawItem(wx+padX, topY+rowH+rowGap, false, dlText)
+			totalRowsH := m.rowHeight*2 + m.rowGap
+			topY := wy + (m.height-totalRowsH)/2
+			drawItem(wx+m.padX, topY, true, prevUlRate, ulRate, prevUlBps, ulBps)
+			drawItem(wx+m.padX, topY+m.rowHeight+m.rowGap, false, prevDlRate, dlRate, prevDlBps, dlBps)
 		}
 	}
 }
@@ -935,9 +901,9 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 
 	curY := startY
 
-	// Card 1: Display, Layout, Label (Phosphor icon dropdown), Unit, collapsible Advanced formatting
+	// Card 1: Display, Layout, Label (Phosphor icon dropdown), Unit, collapsible Advanced options
 	advP := w.advancedAnimProgress()
-	advSubH := s(144)
+	advSubH := s(240)
 	advExtraH := int32(math.Round(float64(advSubH) * advP))
 	c1H := s(272) + advExtraH
 	drawCard(marginX, curY, cardW, c1H, s(16))
@@ -989,7 +955,11 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 		selected: w.customizeAdvancedOpen,
 	}, &scrollClip)
 	advSummary := formatAdvancedUnitSummary(cfg)
-	advCustom := cfg.SpeedScale != config.ScaleAuto || cfg.SpeedDecimals != config.DecimalsAuto || cfg.NetworkAdapter != ""
+	advCustom := cfg.SpeedScale != config.ScaleAuto ||
+		cfg.SpeedDecimals != config.DecimalsAuto ||
+		cfg.NetworkAdapter != "" ||
+		config.NormalizeSampleRateSec(cfg.SampleRateSec) != config.DefaultSampleRateSec ||
+		config.NormalizeValueAnimation(cfg.ValueAnimation) != config.ValueAnimOff
 	borderMix := advP
 	if advCustom && borderMix < 0.5 {
 		borderMix = 0.5
@@ -1064,7 +1034,7 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 			slideY := int32(math.Round(float64(-s(8)) * (1.0 - advP)))
 			drawAdvRow := func(ry int32, title string, items []uiControl) {
 				if bLbl, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textMuted, advP)); err == nil {
-					gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, title, gpRectF{
+					gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, fitTextToWidth(gfx, w.fontSmall, fmtTypo, title, float32(labelColW-s(4))), gpRectF{
 						X: float32(marginX + s(16)), Y: float32(ry), Width: float32(labelColW - s(4)), Height: float32(rowH),
 					})
 					_, _, _ = procGdipDeleteBrush.Call(bLbl)
@@ -1117,8 +1087,66 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 				{action: actDec2, label: "0.12", selected: cfg.SpeedDecimals == config.Decimals2},
 			})
 			ry += rowStep
+			effRate := config.NormalizeSampleRateSec(cfg.SampleRateSec)
+			drawAdvRow(ry, "Refresh", []uiControl{
+				{action: actSampleRate1, label: "1s", selected: effRate == 1},
+				{action: actSampleRate2, label: "2s", selected: effRate == 2},
+				{action: actSampleRate3, label: "3s", selected: effRate == 3},
+				{action: actSampleRate5, label: "5s", selected: effRate == 5},
+			})
+			ry += rowStep
+			trigR := rowH / 2
 			if bLbl, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textMuted, advP)); err == nil {
-				gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, "Adapter", gpRectF{
+				gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, fitTextToWidth(gfx, w.fontSmall, fmtTypo, "Animation", float32(labelColW-s(4))), gpRectF{
+					X: float32(marginX + s(16)), Y: float32(ry), Width: float32(labelColW - s(4)), Height: float32(rowH),
+				})
+				_, _, _ = procGdipDeleteBrush.Call(bLbl)
+			}
+			animTrigRect := rect{Left: ctrlX, Top: ry, Right: ctrlX + ctrlW, Bottom: ry + rowH}
+			w.valueAnimTriggerBounds = animTrigRect
+			animTrigText := valueAnimDisplayLabel(cfg.ValueAnimation)
+			if w.customizeAdvancedOpen {
+				w.appendControlInView(uiControl{
+					action: actValueAnimDropdown,
+					bounds: animTrigRect,
+					label:  animTrigText,
+				}, &subClip)
+			}
+			animTrigBase := pal.pillBG
+			animTrigHov := pal.pillHoverBG
+			animTrigBorder := pal.cardBorder
+			if w.valueAnimPickerOpen {
+				animTrigBase = pal.cardBG
+				animTrigBorder = pal.brandCyan
+			}
+			if bTB, err := gpCreateSolidBrush(scaleARGBAlpha(animTrigBorder, advP)); err == nil {
+				gpFillRoundedRect(gfx, bTB, animTrigRect.Left, animTrigRect.Top, animTrigRect.Width(), animTrigRect.Height(), trigR)
+				_, _, _ = procGdipDeleteBrush.Call(bTB)
+			}
+			animTrigDy := w.fillAnimatedRoundedRect(gfx, 0, scaleARGBAlpha(animTrigBase, advP), scaleARGBAlpha(animTrigHov, advP), pal.isLight, actValueAnimDropdown, "", dpi, animTrigRect.Left+1, animTrigRect.Top+1, animTrigRect.Width()-2, animTrigRect.Height()-2, trigR-1)
+			chevSzV := s(11)
+			chevXV := animTrigRect.Right - s(13) - chevSzV
+			chevYV := animTrigRect.Top + animTrigDy + (rowH-chevSzV)/2
+			chevColV := pal.textMuted
+			chevProgV := 0.0
+			if w.valueAnimPickerOpen {
+				chevColV = pal.brandCyan
+				chevProgV = 1.0
+			}
+			if bChevV, err := gpCreateSolidBrush(scaleARGBAlpha(chevColV, advP)); err == nil {
+				drawRotatingChevron(gfx, bChevV, chevXV, chevYV, chevSzV, chevProgV)
+				_, _, _ = procGdipDeleteBrush.Call(bChevV)
+			}
+			maxVTW := float32(chevXV - (animTrigRect.Left + s(14)) - s(8))
+			if bVT, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textPrimary, advP)); err == nil {
+				gpDrawString(gfx, w.fontSmall, fmtNear, bVT, fitTextToWidth(gfx, w.fontSmall, fmtTypo, animTrigText, maxVTW), gpRectF{
+					X: float32(animTrigRect.Left + s(14)), Y: float32(animTrigRect.Top + animTrigDy), Width: maxVTW, Height: float32(rowH),
+				})
+				_, _, _ = procGdipDeleteBrush.Call(bVT)
+			}
+			ry += rowStep
+			if bLbl, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textMuted, advP)); err == nil {
+				gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, fitTextToWidth(gfx, w.fontSmall, fmtTypo, "Adapter", float32(labelColW-s(4))), gpRectF{
 					X: float32(marginX + s(16)), Y: float32(ry), Width: float32(labelColW - s(4)), Height: float32(rowH),
 				})
 				_, _, _ = procGdipDeleteBrush.Call(bLbl)
@@ -1132,7 +1160,6 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 					label:  adapterDisplayLabel(cfg, w.adapterChoices),
 				}, &subClip)
 			}
-			trigR := rowH / 2
 			trigBase := pal.pillBG
 			trigHov := pal.pillHoverBG
 			trigBorder := pal.cardBorder
@@ -1730,6 +1757,199 @@ func (w *SettingsWindow) drawLabelPickerPopover(
 			gpFillRoundedRect(gfx, bThumb, trackRect.Left, thumbY, trackRect.Width(), thumbH, trackRect.Width()/2)
 			_, _, _ = procGdipDeleteBrush.Call(bThumb)
 		}
+	}
+}
+
+func (w *SettingsWindow) drawValueAnimPickerPopover(
+	gfx uintptr,
+	pal dashboardPalette,
+	winW, winH int32,
+	dpi uint32,
+	cfg config.Config,
+	bCard, bCyan, bBorder, bPillHover, bText, bMuted, bAccentTxt, fmtNear, fmtTypo uintptr,
+) {
+	s := func(px int32) int32 { return scaleDPIInt(px, dpi) }
+	w.controls = append(w.controls, uiControl{
+		action: actValueAnimDropdownDismiss,
+		bounds: rect{Left: 0, Top: 0, Right: winW, Bottom: winH},
+	})
+
+	specs := allValueAnimSpecs()
+	normCur := config.NormalizeValueAnimation(cfg.ValueAnimation)
+	rowH := s(34)
+	pad := s(8)
+	hintH := s(26)
+	popW := w.valueAnimTriggerBounds.Width()
+	if popW < s(300) {
+		popW = s(300)
+	}
+	visibleCap := len(specs)
+	if visibleCap > 7 {
+		visibleCap = 7
+	}
+	desiredH := int32(visibleCap)*rowH + pad*2 + hintH
+	popX, popY, above, popH := computeStablePopoverPlacement(
+		w.valueAnimTriggerBounds, popW, desiredH, winW, winH, s(14), s(12), s(6),
+		w.valueAnimSideLocked, w.valueAnimOpenAbove,
+	)
+	if !w.valueAnimSideLocked {
+		w.valueAnimSideLocked = true
+		w.valueAnimOpenAbove = above
+	}
+
+	popRect := rect{Left: popX, Top: popY, Right: popX + popW, Bottom: popY + popH}
+	w.controls = append(w.controls, uiControl{action: actFontSearchFocus, bounds: popRect})
+
+	if bShadow, err := gpCreateSolidBrush(0x38000000); err == nil {
+		gpFillRoundedRect(gfx, bShadow, popX-s(2), popY+s(2), popW+s(4), popH+s(4), s(14))
+		_, _, _ = procGdipDeleteBrush.Call(bShadow)
+	}
+	gpFillRoundedRect(gfx, bBorder, popX, popY, popW, popH, s(12))
+	gpFillRoundedRect(gfx, bCard, popX+1, popY+1, popW-2, popH-2, s(11))
+
+	listTop := popY + pad
+	listBottom := popY + popH - pad - hintH
+	if listBottom < listTop {
+		listBottom = listTop
+	}
+	listH := listBottom - listTop
+	visibleRows := int(listH / rowH)
+	if visibleRows < 1 {
+		visibleRows = 1
+	}
+	if visibleRows > len(specs) {
+		visibleRows = len(specs)
+	}
+	w.valueAnimPickerTotal = len(specs)
+	w.valueAnimPickerVisible = visibleRows
+	maxScroll := fontPickerMaxScroll(len(specs), visibleRows)
+	w.valueAnimPickerScroll = clampFontPickerScroll(w.valueAnimPickerScroll, len(specs), visibleRows)
+	w.valueAnimScrollAnim.clamp(float64(maxScroll))
+	scrollPos := w.valueAnimScrollAnim.pos
+	scrollPx := scrollPos * float64(rowH)
+
+	needsScroll := len(specs) > visibleRows
+	scrollW := int32(0)
+	if needsScroll {
+		scrollW = s(8)
+	}
+	rowLeft := popX + pad
+	rowRight := popX + popW - pad - scrollW
+	if needsScroll {
+		rowRight -= s(4)
+	}
+
+	listClip := rect{Left: popX + 2, Top: listTop, Right: popX + popW - 2, Bottom: listBottom}
+	if !listClip.Empty() {
+		gpSetClipRect(gfx, listClip)
+		firstIdx := int(math.Floor(scrollPos))
+		if firstIdx < 0 {
+			firstIdx = 0
+		}
+		lastIdx := int(math.Ceil(scrollPos + float64(visibleRows)))
+		if lastIdx >= len(specs) {
+			lastIdx = len(specs) - 1
+		}
+
+		for idx := firstIdx; idx <= lastIdx; idx++ {
+			sp := specs[idx]
+			ry := listTop + int32(math.Round(float64(idx)*float64(rowH)-scrollPx))
+			rowRect := rect{Left: rowLeft, Top: ry, Right: rowRight, Bottom: ry + rowH - s(2)}
+			isSelected := normCur == sp.anim
+
+			w.appendPopoverRowControl(uiControl{
+				action:   actValueAnimOption,
+				bounds:   rowRect,
+				label:    sp.label,
+				dataStr:  string(sp.anim),
+				dataInt:  idx,
+				selected: isSelected,
+			}, listClip)
+
+			rowBrush := uintptr(0)
+			labelBrush := bText
+			if isSelected {
+				rowBrush = bCyan
+				labelBrush = bAccentTxt
+			} else if idx == w.hoveredValueAnimIdx {
+				rowBrush = bPillHover
+			}
+			if rowBrush != 0 {
+				gpFillRoundedRect(gfx, rowBrush, rowRect.Left, rowRect.Top, rowRect.Width(), rowRect.Height(), s(8))
+			}
+
+			txtX := rowRect.Left + s(12)
+			maxTW := float32(rowRect.Right - txtX - s(10))
+			if isSelected {
+				chkSz := s(12)
+				chkX := rowRect.Right - s(12) - chkSz
+				chkY := rowRect.Top + (rowRect.Height()-chkSz)/2
+				gpFillScaledPolygon(gfx, bAccentTxt, checkMarkGlyphPoly, 100, chkX, chkY, chkSz, chkSz)
+				maxTW = float32(chkX - txtX - s(8))
+			}
+			gpDrawString(gfx, w.fontSmall, fmtNear, labelBrush, fitTextToWidth(gfx, w.fontSmall, fmtTypo, sp.label, maxTW), gpRectF{
+				X: float32(txtX), Y: float32(rowRect.Top), Width: maxTW, Height: float32(rowRect.Height()),
+			})
+		}
+		gpResetClip(gfx)
+	}
+
+	if needsScroll && maxScroll > 0 {
+		trackRect := rect{
+			Left:   rowRight + s(4),
+			Top:    listTop,
+			Right:  popX + popW - pad,
+			Bottom: listTop + int32(visibleRows)*rowH - s(2),
+		}
+		w.valueAnimScrollTrack = trackRect
+		w.controls = append(w.controls, uiControl{action: actValueAnimScrollbar, bounds: trackRect})
+		if bTrack, err := gpCreateSolidBrush(pal.badgeBG); err == nil {
+			gpFillRoundedRect(gfx, bTrack, trackRect.Left, trackRect.Top, trackRect.Width(), trackRect.Height(), trackRect.Width()/2)
+			_, _, _ = procGdipDeleteBrush.Call(bTrack)
+		}
+		thumbH := trackRect.Height() * int32(visibleRows) / int32(len(specs))
+		if thumbH < s(20) {
+			thumbH = s(20)
+		}
+		thumbTravel := trackRect.Height() - thumbH
+		thumbY := trackRect.Top
+		if thumbTravel > 0 {
+			thumbY += int32(math.Round(float64(thumbTravel) * scrollPos / float64(maxScroll)))
+		}
+		thumbBrush := bMuted
+		if w.valueAnimScrollDragging || w.hoveredAct == actValueAnimScrollbar {
+			thumbBrush = bCyan
+		}
+		gpFillRoundedRect(gfx, thumbBrush, trackRect.Left, thumbY, trackRect.Width(), thumbH, trackRect.Width()/2)
+	} else {
+		w.valueAnimScrollTrack = rect{}
+	}
+
+	// Constant reserved hint footer prevents height/position flicker across hover changes.
+	hintText := ""
+	if w.hoveredValueAnimIdx >= 0 && w.hoveredValueAnimIdx < len(specs) {
+		hintText = specs[w.hoveredValueAnimIdx].description
+	} else {
+		for _, sp := range specs {
+			if sp.anim == normCur {
+				hintText = sp.description
+				break
+			}
+		}
+	}
+	if hintText != "" && popH > hintH+pad {
+		divY := popY + popH - hintH
+		if bDiv, err := gpCreateSolidBrush(pal.badgeBG); err == nil {
+			gpFillRoundedRect(gfx, bDiv, popX+pad, divY, popW-pad*2, 1, 0)
+			_, _, _ = procGdipDeleteBrush.Call(bDiv)
+		}
+		hintRect := gpRectF{
+			X:      float32(popX + pad + s(4)),
+			Y:      float32(divY + 1),
+			Width:  float32(popW - pad*2 - s(8)),
+			Height: float32(hintH - s(3)),
+		}
+		gpDrawString(gfx, w.fontCaption, fmtNear, bMuted, fitTextToWidth(gfx, w.fontCaption, fmtTypo, hintText, hintRect.Width), hintRect)
 	}
 }
 
