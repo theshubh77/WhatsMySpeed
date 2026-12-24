@@ -156,6 +156,10 @@ const (
 	actConfirmYes
 	actConfirmNo
 	actConfirmDismiss
+	actSupportBMC
+	actSupportClose
+	actSupportDismiss
+	actSupportDontShowToggle
 	actGitHub
 	actSponsor
 	actLinkedIn
@@ -345,9 +349,13 @@ type SettingsWindow struct {
 	labelArrowCache       []labelArrowBitmapPair
 	customizeAdvancedOpen bool
 
-	historyMode     historyViewMode
-	historyExpanded bool
-	pendingConfirm  confirmKind
+	historyMode           historyViewMode
+	historyExpanded       bool
+	pendingConfirm        confirmKind
+	supportPromptOpen     bool
+	supportPromptDontShow bool
+	supportPromptTimerOn  bool
+	supportPromptAnim     tweenState
 
 	pageScroll         [4]int32
 	pageMaxScroll      [4]int32
@@ -396,6 +404,11 @@ type SettingsWindow struct {
 	ghSponsorBuf      []byte
 	bmcBmp            uintptr
 	bmcBuf            []byte
+	bmcBtnBmp         uintptr
+	bmcBtnBuf         []byte
+	bmcBtnW           int32
+	bmcBtnH           int32
+	bmcBtnDPI         uint32
 	madeHeartBmp      uintptr
 	madeHeartBuf      []byte
 	dlSmallBmp        uintptr
@@ -544,6 +557,12 @@ func (w *SettingsWindow) ShowAbout() {
 func (w *SettingsWindow) showWithTab(startSpeedTest bool, tab settingsTab) {
 	w.activeTab = tab
 	w.pendingConfirm = confirmNone
+	if startSpeedTest && w.supportPromptOpen {
+		w.supportPromptOpen = false
+		w.supportPromptDontShow = false
+		w.supportPromptAnim.snap(0.0)
+		w.releaseSupportBMCBitmap()
+	}
 	if w.hwnd == 0 {
 		if err := w.create(); err != nil {
 			return
@@ -575,6 +594,7 @@ func (w *SettingsWindow) showWithTab(startSpeedTest bool, tab settingsTab) {
 	if startSpeedTest {
 		w.startSpeedTest()
 	}
+	w.scheduleSupportPrompt()
 }
 
 func (w *SettingsWindow) isVisible() bool {
@@ -812,9 +832,11 @@ func (w *SettingsWindow) CancelSpeedTest() {
 
 // Destroy releases window handles and GDI/GDI+ resources.
 func (w *SettingsWindow) Destroy() {
+	w.stopSupportPromptTimer()
 	w.stopPreviewAnim()
 	w.stopAnimTimer()
 	w.CancelSpeedTest()
+	w.releaseSupportBMCBitmap()
 	w.releaseDrawResources()
 	if w.hwnd != 0 {
 		_, _, _ = procDestroyWindow.Call(w.hwnd)
@@ -1203,7 +1225,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		return 0
 
 	case wmSetCursor:
-		if loWord(lParam) == 1 && ((w.hoveredAct != actNone && w.hoveredAct != actConfirmDismiss) || w.activeSlider != actNone || w.fontScrollDragging || w.adapterScrollDragging || w.valueAnimScrollDragging || w.pageScrollDragging) {
+		if loWord(lParam) == 1 && ((w.hoveredAct != actNone && w.hoveredAct != actConfirmDismiss && w.hoveredAct != actSupportDismiss) || w.activeSlider != actNone || w.fontScrollDragging || w.adapterScrollDragging || w.valueAnimScrollDragging || w.pageScrollDragging) {
 			hHand, _, _ := procLoadCursorW.Call(0, idcHand)
 			if hHand != 0 {
 				_, _, _ = procSetCursor.Call(hHand)
@@ -1309,7 +1331,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 
 	case wmMouseWheel:
 		w.resetTooltipHover()
-		if w.pendingConfirm != confirmNone {
+		if w.pendingConfirm != confirmNone || w.supportPromptOpen {
 			return 0
 		}
 		delta := int16((wParam >> 16) & 0xFFFF)
@@ -1352,6 +1374,12 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				w.handleAction(actConfirmNo)
 			case vkReturn:
 				w.handleAction(actConfirmYes)
+			}
+			return 0
+		}
+		if w.supportPromptOpen {
+			if uint32(wParam) == vkEscape {
+				w.handleAction(actSupportClose)
 			}
 			return 0
 		}
@@ -1422,7 +1450,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		}
 
 	case wmChar:
-		if w.pendingConfirm != confirmNone {
+		if w.pendingConfirm != confirmNone || w.supportPromptOpen {
 			return 0
 		}
 		if w.fontPickerOpen {
@@ -1469,6 +1497,8 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				w.activateTooltip(w.hoveredAct, w.hoveredDataStr, w.hoveredBounds)
 				w.invalidate()
 			}
+		case timerSupportPromptID:
+			w.onSupportPromptTimer()
 		}
 		return 0
 
@@ -1482,6 +1512,10 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		return 0
 
 	case wmClose:
+		w.stopSupportPromptTimer()
+		if w.supportPromptOpen {
+			w.dismissSupportPrompt(false)
+		}
 		w.resetTooltipHover()
 		w.hoveredAct = actNone
 		w.hoveredDataStr = ""
@@ -2306,6 +2340,18 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.hoveredAct = actNone
 		w.applyConfirmedAction(kind)
 		return
+	case actSupportDontShowToggle:
+		if w.supportPromptOpen {
+			w.supportPromptDontShow = !w.supportPromptDontShow
+			w.invalidate()
+		}
+		return
+	case actSupportClose, actSupportDismiss:
+		w.dismissSupportPrompt(false)
+		return
+	case actSupportBMC:
+		w.dismissSupportPrompt(true)
+		return
 	case actHistShowMore:
 		w.historyExpanded = !w.historyExpanded
 		w.invalidate()
@@ -2618,6 +2664,7 @@ func (w *SettingsWindow) stepAnimation() {
 	pillDone := w.pillSwitchAnim.step(dt)
 	lockDone := w.lockSwitchAnim.step(dt)
 	advDone := w.advancedAnim.step(dt)
+	supportDone := w.supportPromptAnim.step(dt)
 	tipDone := w.tooltipAnim.step(dt)
 	if tipDone && w.tooltipAnim.pos <= 0.005 && !w.tooltipReady {
 		w.lastTipText = ""
@@ -2669,7 +2716,7 @@ func (w *SettingsWindow) stepAnimation() {
 		w.animGaugeFrac = targetFrac
 		w.animDisplay = targetVal
 	}
-	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && advDone && tipDone && fontScrollDone && adapterScrollDone && labelScrollDone && valueAnimScrollDone && previewAnimDone && hoverDone && prevHoverDone && pressDone {
+	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && advDone && supportDone && tipDone && fontScrollDone && adapterScrollDone && labelScrollDone && valueAnimScrollDone && previewAnimDone && hoverDone && prevHoverDone && pressDone {
 		w.stopAnimTimer()
 	}
 	w.invalidate()
@@ -3981,6 +4028,8 @@ func (w *SettingsWindow) renderScene(gfx uintptr, width, height int32, dpi uint3
 	}
 	if w.pendingConfirm != confirmNone {
 		w.drawConfirmModal(gfx, pal, width, height, dpi, bBorder, bCard, bPill, bPillHover, bText, bMuted, fmtNear, fmtCenter)
+	} else if w.supportPromptOpen {
+		w.drawSupportModal(gfx, pal, width, height, dpi, bBorder, bFaintBorder, bCard, bPill, bPillHover, bCyan, bText, bMuted, bAccentTxt, fmtCenter, fmtTypo)
 	}
 }
 
@@ -4135,6 +4184,7 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 		}
 	}
 	w.labelArrowCache = nil
+	w.releaseSupportBMCBitmap()
 	w.thIconPx = 0
 	w.resDPI = 0
 }

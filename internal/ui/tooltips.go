@@ -207,6 +207,8 @@ func controlTooltipText(act controlAction, dataStr string, cfg config.Config, ru
 	// Shared footer
 	case actAutoStart:
 		return "Launch WhatsMySpeed automatically at sign-in"
+	case actSupportBMC:
+		return "Support on Buy Me a Coffee (buymeacoffee.com/theshubh77)"
 	case actGitHub:
 		return "Open source repository on GitHub"
 	case actSponsor:
@@ -268,6 +270,7 @@ func (w *SettingsWindow) activateTooltip(act controlAction, dataStr string, boun
 
 func (w *SettingsWindow) tooltipSuppressed() bool {
 	return w.pendingConfirm != confirmNone ||
+		w.supportPromptOpen ||
 		w.fontPickerOpen ||
 		w.labelPickerOpen ||
 		w.adapterPickerOpen ||

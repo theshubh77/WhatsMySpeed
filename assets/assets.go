@@ -17,6 +17,9 @@ var AppLogoMarkPNG []byte
 //go:embed app/bmc-wordmark.png
 var BMCWordmarkPNG []byte
 
+//go:embed app/bmc-button.png
+var BMCButtonPNG []byte
+
 // Icon asset paths within the embedded filesystem.
 const (
 	IconArrowUpBold      = "icons/arrow-up-bold.svg"

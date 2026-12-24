@@ -206,6 +206,17 @@ func NewApp(cfg config.Config, cfgPath string, monitor *network.Monitor, openOnS
 	}
 }
 
+func (a *App) saveSupportPromptSchedule(next config.Config) {
+	norm := config.Normalize(next)
+	a.cfg.SupportPromptInstalledAt = norm.SupportPromptInstalledAt
+	a.cfg.SupportPromptNextAt = norm.SupportPromptNextAt
+	if a.cfgPath != "" {
+		_ = config.SaveTo(a.cfgPath, a.cfg)
+	} else {
+		_ = config.Save(a.cfg)
+	}
+}
+
 // Run initializes Win32/GDI+, docks the overlay to the Windows taskbar,
 // and runs the message loop until Exit is selected.
 func (a *App) Run() error {
@@ -268,6 +279,9 @@ func (a *App) Run() error {
 	}
 	a.syncDisplayedBaseline()
 	a.renderAndPosition()
+	if nextCfg, changed := config.EnsureSupportPromptSchedule(a.cfg, time.Now()); changed {
+		a.saveSupportPromptSchedule(nextCfg)
+	}
 	if a.openOnStart {
 		a.OpenSettingsWindow(false)
 	} else {
