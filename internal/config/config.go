@@ -160,6 +160,7 @@ const (
 	MinWidgetOpacity     = 20
 	MaxWidgetOpacity     = 100
 	DefaultWidgetOpacity = 100
+	DefaultSampleRateSec = 1
 	AutoSpacing          = -1
 	MaxItemSpacing       = 24
 	MaxLabelGap          = 16
@@ -167,10 +168,12 @@ const (
 
 // Config holds persisted user preferences.
 type Config struct {
-	DisplayMode      DisplayMode    `json:"display_mode"`
-	SpeedUnit        SpeedUnit      `json:"speed_unit"`
-	SpeedScale       SpeedScale     `json:"speed_scale"`
+	DisplayMode        DisplayMode    `json:"display_mode"`
+	SpeedUnit          SpeedUnit      `json:"speed_unit"`
+	SpeedScale         SpeedScale     `json:"speed_scale"`
 	SpeedDecimals      SpeedDecimals  `json:"speed_decimals"`
+	SampleRateSec      int            `json:"sample_rate_sec"`
+	SmoothValueFade    bool           `json:"smooth_value_fade"`
 	NetworkAdapter     string         `json:"network_adapter"`
 	NetworkAdapterName string         `json:"network_adapter_name"`
 	LabelStyle         LabelStyle     `json:"label_style"`
@@ -204,6 +207,8 @@ func Default() Config {
 		SpeedUnit:        UnitBytes,
 		SpeedScale:       ScaleAuto,
 		SpeedDecimals:    DecimalsAuto,
+		SampleRateSec:    DefaultSampleRateSec,
+		SmoothValueFade:  false,
 		LabelStyle:       LabelArrows,
 		ArrowStyle:       ArrowClassic,
 		Layout:           LayoutStackedUp,
@@ -266,6 +271,24 @@ func ValidSpeedDecimals(dec SpeedDecimals) bool {
 	default:
 		return false
 	}
+}
+
+// ValidSampleRateSec reports whether sec is one of the supported sampling intervals in seconds.
+func ValidSampleRateSec(sec int) bool {
+	switch sec {
+	case 1, 2, 3, 5:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeSampleRateSec returns a supported sample interval in seconds, defaulting to 1.
+func NormalizeSampleRateSec(sec int) int {
+	if ValidSampleRateSec(sec) {
+		return sec
+	}
+	return DefaultSampleRateSec
 }
 
 // ValidLabelStyle reports whether style is one of the supported direction label styles.
@@ -484,6 +507,7 @@ func Normalize(cfg Config) Config {
 	if !ValidSpeedDecimals(cfg.SpeedDecimals) {
 		cfg.SpeedDecimals = DecimalsAuto
 	}
+	cfg.SampleRateSec = NormalizeSampleRateSec(cfg.SampleRateSec)
 	cfg.NetworkAdapter = NormalizeAdapterGUID(cfg.NetworkAdapter)
 	if cfg.NetworkAdapter == "" {
 		cfg.NetworkAdapterName = ""

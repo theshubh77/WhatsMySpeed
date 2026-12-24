@@ -17,14 +17,16 @@ import (
 )
 
 const (
-	hostClassName    = "WhatsMySpeedHostWindow"
-	overlayClassName = "WhatsMySpeedOverlayWindow"
-	timerSampleID    = 1
-	timerZOrderID    = 2
-	timerReassertID  = 3
-	sampleIntervalMs = 1000
-	zOrderIntervalMs = 200
-	reassertDelayMs  = 50
+	hostClassName     = "WhatsMySpeedHostWindow"
+	overlayClassName  = "WhatsMySpeedOverlayWindow"
+	timerSampleID     = 1
+	timerZOrderID     = 2
+	timerReassertID   = 3
+	timerValueFadeID  = 5
+	zOrderIntervalMs  = 200
+	reassertDelayMs   = 50
+	valueFadeTickMs   = 10
+	valueFadeDuration = 380 * time.Millisecond
 )
 
 type layoutMetrics struct {
@@ -51,7 +53,7 @@ type layoutMetrics struct {
 	effectiveInline bool
 }
 
-// App manages the Win32 layered taskbar overlay, system tray icon, settings window, and 1-second refresh loop.
+// App manages the Win32 layered taskbar overlay, system tray icon, settings window, and configurable refresh loop.
 type App struct {
 	cfgPath     string
 	cfg         config.Config
@@ -139,6 +141,19 @@ type App struct {
 	upBuf           []byte
 	downBitmap      uintptr
 	downBuf         []byte
+
+	// Optional value-fade transition state (inactive and timer-free when SmoothValueFade is false).
+	valueFadeActive bool
+	valueFadeTimer  bool
+	valueFadeStart  time.Time
+	valueFadePos    float64
+	fadePrevUp      network.FormattedSpeed
+	fadePrevDown    network.FormattedSpeed
+	fadeUpChanged   bool
+	fadeDownChanged bool
+	hasPrevDisplay  bool
+	prevUpFmt       network.FormattedSpeed
+	prevDownFmt     network.FormattedSpeed
 }
 
 var (
@@ -222,6 +237,7 @@ func (a *App) Run() error {
 	if s, err := a.monitor.Sample(); err == nil {
 		a.currentSample = s
 	}
+	a.syncDisplayedBaseline()
 	a.renderAndPosition()
 	if a.openOnStart {
 		a.OpenSettingsWindow(false)
@@ -232,12 +248,13 @@ func (a *App) Run() error {
 	a.ensureWinEventHooks(a.taskbarHWND)
 	defer a.uninstallWinEventHooks()
 
-	_, _, _ = procSetTimer.Call(a.hostHWND, timerSampleID, sampleIntervalMs, 0)
+	_, _, _ = procSetTimer.Call(a.hostHWND, timerSampleID, uintptr(a.sampleIntervalMs()), 0)
 	defer procKillTimer.Call(a.hostHWND, timerSampleID)
 	_, _, _ = procSetTimer.Call(a.hostHWND, timerZOrderID, zOrderIntervalMs, 0)
 	defer procKillTimer.Call(a.hostHWND, timerZOrderID)
 	defer procKillTimer.Call(a.hostHWND, timerReassertID)
 	defer procKillTimer.Call(a.hostHWND, timerTooltipID)
+	defer procKillTimer.Call(a.hostHWND, timerValueFadeID)
 
 	var m msg
 	for {
@@ -383,6 +400,8 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 		case timerReassertID:
 			_, _, _ = procKillTimer.Call(a.hostHWND, timerReassertID)
 			a.syncPositionAndZOrder()
+		case timerValueFadeID:
+			a.onValueFadeTick()
 		case timerTooltipID:
 			_, _, _ = procKillTimer.Call(a.hostHWND, timerTooltipID)
 			a.tooltipTimerOn = false
@@ -563,13 +582,16 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 
 	case wmPowerBroadcast:
 		if wParam == pbtApmSuspend {
+			a.stopValueFade()
 			a.monitor.Reset()
 			a.currentSample = network.SpeedSample{Timestamp: time.Now()}
+			a.syncDisplayedBaseline()
 			a.updateTrayTooltip()
 			a.renderAndPosition()
 			return 1
 		}
 		if wParam == pbtApmResumeAutomatic || wParam == pbtApmResumeSuspend {
+			a.stopValueFade()
 			a.hideOverlayTooltip()
 			a.monitor.Reset()
 			if s, err := a.monitor.Sample(); err == nil {
@@ -577,6 +599,7 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 			} else {
 				a.currentSample = network.SpeedSample{Timestamp: time.Now()}
 			}
+			a.syncDisplayedBaseline()
 			a.startupSettleUntil = time.Now().Add(15 * time.Second)
 			a.refreshEnvironment(true)
 			if a.taskbarHWND != 0 && !a.lastTaskbarRect.Empty() {
@@ -652,11 +675,103 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 	return ret
 }
 
+func (a *App) sampleIntervalMs() uint32 {
+	return uint32(config.NormalizeSampleRateSec(a.cfg.SampleRateSec)) * 1000
+}
+
+func (a *App) syncDisplayedBaseline() {
+	a.prevUpFmt = a.formatRate(a.currentSample.UploadBytesPerSec)
+	a.prevDownFmt = a.formatRate(a.currentSample.DownloadBytesPerSec)
+	a.hasPrevDisplay = true
+}
+
+func (a *App) stopValueFade() {
+	a.valueFadeActive = false
+	a.valueFadePos = 1.0
+	a.fadeUpChanged = false
+	a.fadeDownChanged = false
+	if a.valueFadeTimer && a.hostHWND != 0 {
+		_, _, _ = procKillTimer.Call(a.hostHWND, timerValueFadeID)
+	}
+	a.valueFadeTimer = false
+}
+
+func (a *App) beginValueFadeIfChanged(hadPrev bool, prevUp, prevDown, nextUp, nextDown network.FormattedSpeed, allowFade bool, now time.Time) bool {
+	a.prevUpFmt = nextUp
+	a.prevDownFmt = nextDown
+	a.hasPrevDisplay = true
+	if !hadPrev || !allowFade {
+		a.stopValueFade()
+		return false
+	}
+	upChanged := prevUp != nextUp
+	downChanged := prevDown != nextDown
+	if a.cfg.DisplayMode == config.ModeDownload {
+		upChanged = false
+	} else if a.cfg.DisplayMode == config.ModeUpload {
+		downChanged = false
+	}
+	if !upChanged && !downChanged {
+		return false
+	}
+	a.fadePrevUp = prevUp
+	a.fadePrevDown = prevDown
+	a.fadeUpChanged = upChanged
+	a.fadeDownChanged = downChanged
+	a.valueFadeStart = now
+	a.valueFadePos = 0.0
+	a.valueFadeActive = true
+	if a.hostHWND != 0 && !a.valueFadeTimer {
+		if ret, _, _ := procSetTimer.Call(a.hostHWND, timerValueFadeID, valueFadeTickMs, 0); ret != 0 {
+			a.valueFadeTimer = true
+		}
+	}
+	return true
+}
+
+// valueFadeAlphas returns smoothly overlapping cosine-eased outgoing and incoming opacities
+// for normalized fade progress u in [0, 1], keeping transitions fluid without harsh double-vision.
+func valueFadeAlphas(u float64) (outAlpha, inAlpha float64) {
+	u = clamp01(u)
+	const outEnd = 0.78
+	const inStart = 0.14
+	if u < outEnd {
+		t := u / outEnd
+		outAlpha = 0.5 * (1.0 + math.Cos(math.Pi*t))
+	}
+	if u > inStart {
+		t := (u - inStart) / (1.0 - inStart)
+		inAlpha = 0.5 * (1.0 - math.Cos(math.Pi*t))
+	}
+	return outAlpha, inAlpha
+}
+
+func (a *App) onValueFadeTick() {
+	if !a.valueFadeActive || !a.cfg.SmoothValueFade || a.dragging || a.dragPressed || !a.isVisible || a.cfg.DisplayMode == config.ModeHide {
+		a.stopValueFade()
+		a.paintLayered()
+		return
+	}
+	u := float64(time.Since(a.valueFadeStart)) / float64(valueFadeDuration)
+	if u >= 1.0 {
+		a.stopValueFade()
+		a.paintLayered()
+		return
+	}
+	a.valueFadePos = clamp01(u)
+	a.paintLayered()
+}
+
 func (a *App) onSampleTick() {
+	hadPrev := a.hasPrevDisplay
+	prevUp := a.prevUpFmt
+	prevDown := a.prevDownFmt
+	intervalSec := uint64(config.NormalizeSampleRateSec(a.cfg.SampleRateSec))
+
 	if s, err := a.monitor.Sample(); err == nil {
 		a.currentSample = s
 		if a.cfg.HistoryEnabled && a.history != nil {
-			a.history.RecordSample(s)
+			a.history.RecordSampleWithDuration(s, intervalSec)
 			_ = a.history.FlushIfDue(s.Timestamp)
 		}
 	} else {
@@ -665,6 +780,16 @@ func (a *App) onSampleTick() {
 
 	prevAppLight := a.isAppLightTheme
 	a.refreshEnvironment(false)
+	nextUp := a.formatRate(a.currentSample.UploadBytesPerSec)
+	nextDown := a.formatRate(a.currentSample.DownloadBytesPerSec)
+	allowFade := a.cfg.SmoothValueFade && !a.dragging && !a.dragPressed && a.isVisible && a.cfg.DisplayMode != config.ModeHide
+	if allowFade {
+		if hc, _, _ := DetectHighContrast(); hc {
+			allowFade = false
+		}
+	}
+	a.beginValueFadeIfChanged(hadPrev, prevUp, prevDown, nextUp, nextDown, allowFade, time.Now())
+
 	if a.taskbarHWND != 0 && !a.lastTaskbarRect.Empty() {
 		minAge := 2 * time.Second
 		if time.Now().Before(a.startupSettleUntil) {
@@ -1447,6 +1572,7 @@ func (a *App) syncTooltipOnTick() {
 }
 
 func (a *App) hideOverlayWindow() {
+	a.stopValueFade()
 	a.isHovered = false
 	a.trackingLeave = false
 	a.hideOverlayTooltip()
@@ -1555,6 +1681,7 @@ func (a *App) beginOverlayDrag() {
 	if dpi == 0 {
 		dpi = getSystemDPI()
 	}
+	a.stopValueFade()
 	a.dragPressed = true
 	a.dragging = false
 	a.dragStartCursor = pt
@@ -2090,42 +2217,92 @@ func (a *App) drawSpeedItem(gfx uintptr, startX, rowY int32, isUpload bool, spee
 	if valBrush == 0 {
 		valBrush = a.textBrush
 	}
-	if valBrush != 0 {
-		if a.fmtNear != 0 {
-			maxRowW := float32(startX+a.metrics.itemWidth) - valX + 2
-			if maxRowW < 4 {
-				maxRowW = 4
-			}
-			gpDrawString(gfx, a.gpFont, a.fmtNear, valBrush, speed.Value, gpRectF{
-				X: valX, Y: rowF, Width: maxRowW, Height: rowHF,
+	if valBrush == 0 {
+		return
+	}
+
+	fading := a.valueFadeActive && ((isUpload && a.fadeUpChanged) || (!isUpload && a.fadeDownChanged))
+	if !fading {
+		a.drawSpeedValueText(gfx, startX, valX, rowY, rowF, rowHF, speed, actualValW, valBrush, true)
+		return
+	}
+
+	prevSpeed := a.fadePrevDown
+	baseARGB := a.currentColors.DownValueARGB
+	if isUpload {
+		prevSpeed = a.fadePrevUp
+		baseARGB = a.currentColors.UpValueARGB
+	}
+	if baseARGB == 0 {
+		baseARGB = a.currentColors.TextARGB
+	}
+	prevValW := float32(0)
+	if a.fmtNear != 0 {
+		if mw, _ := gpMeasureString(gfx, a.gpFont, a.fmtNear, prevSpeed.Value); mw > 0 {
+			prevValW = float32(math.Ceil(float64(mw)))
+		}
+	}
+	sameUnitSpot := prevSpeed.Unit == speed.Unit && math.Abs(float64(prevValW-actualValW)) <= 1.0
+	outAlpha, inAlpha := valueFadeAlphas(a.valueFadePos)
+
+	if outAlpha > 0.008 {
+		if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, outAlpha)); err == nil && br != 0 {
+			a.drawSpeedValueText(gfx, startX, valX, rowY, rowF, rowHF, prevSpeed, prevValW, br, !sameUnitSpot)
+			_, _, _ = procGdipDeleteBrush.Call(br)
+		}
+	}
+	if inAlpha > 0.008 {
+		if br, err := gpCreateSolidBrush(scaleARGBAlpha(baseARGB, inAlpha)); err == nil && br != 0 {
+			a.drawSpeedValueText(gfx, startX, valX, rowY, rowF, rowHF, speed, actualValW, br, !sameUnitSpot)
+			_, _, _ = procGdipDeleteBrush.Call(br)
+		}
+	}
+	if sameUnitSpot {
+		a.drawSpeedUnitText(gfx, startX, valX, rowY, rowF, rowHF, speed.Unit, actualValW, valBrush)
+	}
+}
+
+func (a *App) drawSpeedValueText(gfx uintptr, startX int32, valX float32, rowY int32, rowF, rowHF float32, speed network.FormattedSpeed, measuredValW float32, valBrush uintptr, drawUnit bool) {
+	if a.fmtNear != 0 {
+		maxRowW := float32(startX+a.metrics.itemWidth) - valX + 2
+		if maxRowW < 4 {
+			maxRowW = 4
+		}
+		gpDrawString(gfx, a.gpFont, a.fmtNear, valBrush, speed.Value, gpRectF{
+			X: valX, Y: rowF, Width: maxRowW, Height: rowHF,
+		})
+	}
+	if drawUnit {
+		a.drawSpeedUnitText(gfx, startX, valX, rowY, rowF, rowHF, speed.Unit, measuredValW, valBrush)
+	}
+}
+
+func (a *App) drawSpeedUnitText(gfx uintptr, startX int32, valX float32, rowY int32, rowF, rowHF float32, unit string, measuredValW float32, valBrush uintptr) {
+	if a.metrics.splitUnit {
+		unitFont := a.gpSubFont
+		if unitFont == 0 {
+			unitFont = a.gpFont
+		}
+		if a.fmtCenter != 0 {
+			gpDrawString(gfx, unitFont, a.fmtCenter, valBrush, unit, gpRectF{
+				X:      float32(startX),
+				Y:      float32(rowY + a.metrics.rowHeight),
+				Width:  float32(a.metrics.itemWidth),
+				Height: float32(a.metrics.subRowHeight),
 			})
 		}
-		if a.metrics.splitUnit {
-			unitFont := a.gpSubFont
-			if unitFont == 0 {
-				unitFont = a.gpFont
-			}
-			if a.fmtCenter != 0 {
-				gpDrawString(gfx, unitFont, a.fmtCenter, valBrush, speed.Unit, gpRectF{
-					X:      float32(startX),
-					Y:      float32(rowY + a.metrics.rowHeight),
-					Width:  float32(a.metrics.itemWidth),
-					Height: float32(a.metrics.subRowHeight),
-				})
-			}
-		} else if a.fmtNear != 0 {
-			if actualValW <= 0 {
-				actualValW = float32(a.metrics.valueWidth)
-			}
-			unitX := valX + actualValW + float32(a.metrics.unitGap)
-			unitW := float32(startX+a.metrics.itemWidth) - unitX + 2
-			if unitW < 4 {
-				unitW = float32(a.metrics.unitWidth)
-			}
-			gpDrawString(gfx, a.gpFont, a.fmtNear, valBrush, speed.Unit, gpRectF{
-				X: unitX, Y: rowF, Width: unitW, Height: rowHF,
-			})
+	} else if a.fmtNear != 0 {
+		if measuredValW <= 0 {
+			measuredValW = float32(a.metrics.valueWidth)
 		}
+		unitX := valX + measuredValW + float32(a.metrics.unitGap)
+		unitW := float32(startX+a.metrics.itemWidth) - unitX + 2
+		if unitW < 4 {
+			unitW = float32(a.metrics.unitWidth)
+		}
+		gpDrawString(gfx, a.gpFont, a.fmtNear, valBrush, unit, gpRectF{
+			X: unitX, Y: rowF, Width: unitW, Height: rowHF,
+		})
 	}
 }
 
@@ -2370,6 +2547,7 @@ func (a *App) applyConfig(next config.Config, save bool) {
 
 	wasHidden := a.cfg.DisplayMode == config.ModeHide
 	adapterChanged := next.NetworkAdapter != a.cfg.NetworkAdapter
+	sampleRateChanged := next.SampleRateSec != a.cfg.SampleRateSec
 	a.cfg = next
 	if save {
 		if a.cfgPath != "" {
@@ -2400,6 +2578,11 @@ func (a *App) applyConfig(next config.Config, save bool) {
 		} else {
 			a.currentSample = network.SpeedSample{Timestamp: time.Now()}
 		}
+	}
+	a.stopValueFade()
+	a.syncDisplayedBaseline()
+	if sampleRateChanged && a.hostHWND != 0 {
+		_, _, _ = procSetTimer.Call(a.hostHWND, timerSampleID, uintptr(a.sampleIntervalMs()), 0)
 	}
 
 	if a.hostHWND == 0 && a.hwnd == 0 {
@@ -2543,6 +2726,7 @@ func (a *App) releaseRenderResources() {
 }
 
 func (a *App) cleanupResources() {
+	a.stopValueFade()
 	if a.history != nil {
 		_ = a.history.Flush()
 	}

@@ -274,7 +274,7 @@ func (w *SettingsWindow) appendPopoverRowControl(c uiControl, clip rect) {
 }
 
 func formatAdvancedUnitSummary(cfg config.Config) string {
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 5)
 	if cfg.SpeedScale != config.ScaleAuto {
 		parts = append(parts, unitTierLabel(cfg.SpeedUnit, cfg.SpeedScale))
 	}
@@ -288,6 +288,12 @@ func formatAdvancedUnitSummary(cfg config.Config) string {
 	}
 	if cfg.NetworkAdapter != "" {
 		parts = append(parts, shortAdapterBadgeLabel(cfg))
+	}
+	if rate := config.NormalizeSampleRateSec(cfg.SampleRateSec); rate != config.DefaultSampleRateSec {
+		parts = append(parts, fmt.Sprintf("%ds", rate))
+	}
+	if cfg.SmoothValueFade {
+		parts = append(parts, "Fade")
 	}
 	if len(parts) == 0 {
 		return "Auto"
@@ -935,9 +941,9 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 
 	curY := startY
 
-	// Card 1: Display, Layout, Label (Phosphor icon dropdown), Unit, collapsible Advanced formatting
+	// Card 1: Display, Layout, Label (Phosphor icon dropdown), Unit, collapsible Advanced options
 	advP := w.advancedAnimProgress()
-	advSubH := s(144)
+	advSubH := s(240)
 	advExtraH := int32(math.Round(float64(advSubH) * advP))
 	c1H := s(272) + advExtraH
 	drawCard(marginX, curY, cardW, c1H, s(16))
@@ -989,7 +995,11 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 		selected: w.customizeAdvancedOpen,
 	}, &scrollClip)
 	advSummary := formatAdvancedUnitSummary(cfg)
-	advCustom := cfg.SpeedScale != config.ScaleAuto || cfg.SpeedDecimals != config.DecimalsAuto || cfg.NetworkAdapter != ""
+	advCustom := cfg.SpeedScale != config.ScaleAuto ||
+		cfg.SpeedDecimals != config.DecimalsAuto ||
+		cfg.NetworkAdapter != "" ||
+		config.NormalizeSampleRateSec(cfg.SampleRateSec) != config.DefaultSampleRateSec ||
+		cfg.SmoothValueFade
 	borderMix := advP
 	if advCustom && borderMix < 0.5 {
 		borderMix = 0.5
@@ -1064,7 +1074,7 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 			slideY := int32(math.Round(float64(-s(8)) * (1.0 - advP)))
 			drawAdvRow := func(ry int32, title string, items []uiControl) {
 				if bLbl, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textMuted, advP)); err == nil {
-					gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, title, gpRectF{
+					gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, fitTextToWidth(gfx, w.fontSmall, fmtTypo, title, float32(labelColW-s(4))), gpRectF{
 						X: float32(marginX + s(16)), Y: float32(ry), Width: float32(labelColW - s(4)), Height: float32(rowH),
 					})
 					_, _, _ = procGdipDeleteBrush.Call(bLbl)
@@ -1166,6 +1176,19 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 				})
 				_, _, _ = procGdipDeleteBrush.Call(bAT)
 			}
+			ry += rowStep
+			effRate := config.NormalizeSampleRateSec(cfg.SampleRateSec)
+			drawAdvRow(ry, "Refresh", []uiControl{
+				{action: actSampleRate1, label: "1s", selected: effRate == 1},
+				{action: actSampleRate2, label: "2s", selected: effRate == 2},
+				{action: actSampleRate3, label: "3s", selected: effRate == 3},
+				{action: actSampleRate5, label: "5s", selected: effRate == 5},
+			})
+			ry += rowStep
+			drawAdvRow(ry, "Fade", []uiControl{
+				{action: actValueFadeOff, label: "Off", selected: !cfg.SmoothValueFade},
+				{action: actValueFadeOn, label: "On", selected: cfg.SmoothValueFade},
+			})
 			gpSetClipRect(gfx, scrollClip)
 		}
 	}

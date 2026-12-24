@@ -85,6 +85,8 @@ func TestSaveToAndLoadFromCustomizationOptionsAndClamping(t *testing.T) {
 		SpeedUnit:        UnitBits,
 		SpeedScale:       ScaleAuto,
 		SpeedDecimals:    DecimalsAuto,
+		SampleRateSec:    DefaultSampleRateSec,
+		SmoothValueFade:  false,
 		LabelStyle:       LabelArrows,
 		ArrowStyle:       ArrowFatFill,
 		Layout:           LayoutInline,
@@ -392,5 +394,53 @@ func TestNetworkAdapterDefaultsAndNormalization(t *testing.T) {
 	norm := Normalize(autoCfg)
 	if norm.NetworkAdapter != "" || norm.NetworkAdapterName != "" {
 		t.Fatalf("expected auto to clear adapter name, got guid=%q name=%q", norm.NetworkAdapter, norm.NetworkAdapterName)
+	}
+}
+
+func TestSampleRateAndValueFadeDefaultsAndValidation(t *testing.T) {
+	def := Default()
+	if def.SampleRateSec != 1 || def.SmoothValueFade {
+		t.Fatalf("expected defaults SampleRateSec=1 SmoothValueFade=false, got rate=%d fade=%v", def.SampleRateSec, def.SmoothValueFade)
+	}
+
+	dir := t.TempDir()
+	// Legacy JSON omitting new fields keeps safe defaults.
+	legacyPath := filepath.Join(dir, "legacy_v210.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"display_mode":"both","speed_unit":"bytes"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := LoadFrom(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.SampleRateSec != 1 || legacy.SmoothValueFade {
+		t.Fatalf("unexpected legacy defaults: rate=%d fade=%v", legacy.SampleRateSec, legacy.SmoothValueFade)
+	}
+
+	// Valid round-trip for every supported sample rate and SmoothValueFade=true.
+	for _, rate := range []int{1, 2, 3, 5} {
+		p := filepath.Join(dir, "rate.json")
+		want := Default()
+		want.SampleRateSec = rate
+		want.SmoothValueFade = true
+		if err := SaveTo(p, want); err != nil {
+			t.Fatalf("SaveTo(rate=%d) failed: %v", rate, err)
+		}
+		got, err := LoadFrom(p)
+		if err != nil {
+			t.Fatalf("LoadFrom(rate=%d) failed: %v", rate, err)
+		}
+		if got.SampleRateSec != rate || !got.SmoothValueFade {
+			t.Fatalf("round-trip mismatch for rate=%d: got rate=%d fade=%v", rate, got.SampleRateSec, got.SmoothValueFade)
+		}
+	}
+
+	// Unsupported values normalize back to 1s.
+	for _, bad := range []int{-5, 0, 4, 10, 60} {
+		cfg := Default()
+		cfg.SampleRateSec = bad
+		if norm := Normalize(cfg); norm.SampleRateSec != 1 {
+			t.Fatalf("expected invalid SampleRateSec=%d to normalize to 1, got %d", bad, norm.SampleRateSec)
+		}
 	}
 }

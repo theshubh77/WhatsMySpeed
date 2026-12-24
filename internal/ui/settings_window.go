@@ -103,6 +103,12 @@ const (
 	actAdapterOption
 	actAdapterDropdownDismiss
 	actAdapterScrollbar
+	actSampleRate1
+	actSampleRate2
+	actSampleRate3
+	actSampleRate5
+	actValueFadeOff
+	actValueFadeOn
 	actPosTray
 	actPosLeft
 	actPosCustom
@@ -1779,6 +1785,18 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		cfg.SpeedDecimals = config.Decimals1
 	case actDec2:
 		cfg.SpeedDecimals = config.Decimals2
+	case actSampleRate1:
+		cfg.SampleRateSec = 1
+	case actSampleRate2:
+		cfg.SampleRateSec = 2
+	case actSampleRate3:
+		cfg.SampleRateSec = 3
+	case actSampleRate5:
+		cfg.SampleRateSec = 5
+	case actValueFadeOff:
+		cfg.SmoothValueFade = false
+	case actValueFadeOn:
+		cfg.SmoothValueFade = true
 	case actPosTray:
 		if cfg.WidgetPosition == config.PositionCustom {
 			cfg.PositionOffsetX = 0
@@ -3619,6 +3637,8 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		cfg.SpeedUnit = def.SpeedUnit
 		cfg.SpeedScale = def.SpeedScale
 		cfg.SpeedDecimals = def.SpeedDecimals
+		cfg.SampleRateSec = def.SampleRateSec
+		cfg.SmoothValueFade = def.SmoothValueFade
 		cfg.NetworkAdapter = def.NetworkAdapter
 		cfg.NetworkAdapterName = def.NetworkAdapterName
 		cfg.FontFamily = def.FontFamily

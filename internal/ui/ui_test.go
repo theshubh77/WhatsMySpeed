@@ -3289,6 +3289,9 @@ func TestDashboardTooltipsCoverageAndPositioning(t *testing.T) {
 		actModeBoth, actModeDownload, actModeUpload, actModeHide,
 		actLayoutStackU, actLayoutStackD, actLayoutInline, actLayoutCompact,
 		actLabelDropdown, actUnitBytes, actUnitBits,
+		actCustomizeAdvancedToggle, actAdapterDropdown,
+		actSampleRate1, actSampleRate2, actSampleRate3, actSampleRate5,
+		actValueFadeOff, actValueFadeOn,
 		actFontDropdown, actWeightRegular, actWeightMedium, actWeightBold, actFontItalic,
 		actSliderFontSize, actFontSizeReset, actSliderOpacity, actPillToggle,
 		actSliderItemSpacing, actItemSpacingReset, actSliderLabelGap, actLabelGapReset,
@@ -4278,4 +4281,176 @@ func TestAdapterSelectionUIAndHistoryBadge(t *testing.T) {
 		t.Fatal("expected zero clickable adapter rows when listClip is empty on ultra-short viewport")
 	}
 	sw.closeAdapterPicker()
+}
+
+func TestSampleRateAndValueFadeBehavior(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	cfg := config.Default()
+	app := NewApp(cfg, filepath.Join(t.TempDir(), "config.json"), network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	app.isLightTheme = false
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 2_500_000, UploadBytesPerSec: 400_000}
+	app.currentColors = ColorsForTheme(false)
+	app.rebuildDrawingResourcesWithColors(96, app.currentColors, 1920, 48)
+	defer app.releaseRenderResources()
+
+	sw := NewSettingsWindow(app)
+	app.settings = sw
+	sw.activeTab = tabCustomize
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	sw.setCustomizeAdvancedOpen(true, false)
+	defer sw.releaseDrawResources()
+
+	render := func(isLight bool, outName string) {
+		t.Helper()
+		sw.ensureDrawResources(96, isLight)
+		var gfx uintptr
+		st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+		if st != 0 || gfx == 0 {
+			t.Fatalf("GdipGetImageGraphicsContext failed: %d", st)
+		}
+		sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" && outName != "" {
+			saveSettingsPreviewPNG(sw, filepath.Join(outDir, outName))
+		}
+	}
+
+	hasControl := func(act controlAction) bool {
+		for _, c := range sw.controls {
+			if c.action == act {
+				return true
+			}
+		}
+		return false
+	}
+
+	sw.pageScroll[tabCustomize] = 180
+	render(false, "issue11_advanced_open_dark.png")
+	for _, act := range []controlAction{
+		actSampleRate1, actSampleRate2, actSampleRate3, actSampleRate5,
+		actValueFadeOff, actValueFadeOn,
+	} {
+		if !hasControl(act) {
+			t.Fatalf("expected control %d inside expanded Advanced section", act)
+		}
+	}
+
+	// Default sample interval and summary.
+	if app.sampleIntervalMs() != 1000 {
+		t.Fatalf("default sampleIntervalMs = %d, want 1000", app.sampleIntervalMs())
+	}
+	if got := formatAdvancedUnitSummary(app.cfg); got != "Auto" {
+		t.Fatalf("default summary = %q, want Auto", got)
+	}
+
+	// Switch to 3s sample rate and enable value fade.
+	sw.handleAction(actSampleRate3)
+	sw.handleAction(actValueFadeOn)
+	if app.cfg.SampleRateSec != 3 || !app.cfg.SmoothValueFade || app.sampleIntervalMs() != 3000 {
+		t.Fatalf("unexpected cfg after actions: rate=%d fade=%v ms=%d", app.cfg.SampleRateSec, app.cfg.SmoothValueFade, app.sampleIntervalMs())
+	}
+	if got := formatAdvancedUnitSummary(app.cfg); got != "3s, Fade" {
+		t.Fatalf("summary = %q, want '3s, Fade'", got)
+	}
+	render(true, "issue11_advanced_open_light.png")
+	sw.pageScroll[tabCustomize] = 0
+
+	// Verify sample rate pills map to exact millisecond intervals.
+	for _, tc := range []struct {
+		act  controlAction
+		want uint32
+	}{
+		{actSampleRate1, 1000},
+		{actSampleRate2, 2000},
+		{actSampleRate5, 5000},
+	} {
+		sw.handleAction(tc.act)
+		if got := app.sampleIntervalMs(); got != tc.want {
+			t.Fatalf("action %d: sampleIntervalMs = %d, want %d", tc.act, got, tc.want)
+		}
+	}
+
+	// Fade state transitions.
+	up0 := network.FormattedSpeed{Value: "1.2", Unit: "MB/s"}
+	dn0 := network.FormattedSpeed{Value: "4.5", Unit: "MB/s"}
+	up1 := network.FormattedSpeed{Value: "2.8", Unit: "MB/s"}
+	dn1 := network.FormattedSpeed{Value: "9.1", Unit: "MB/s"}
+	now := time.Now()
+
+	if app.beginValueFadeIfChanged(true, up0, dn0, up1, dn1, false, now) || app.valueFadeActive {
+		t.Fatal("expected fade suppressed when allowFade=false")
+	}
+	if app.beginValueFadeIfChanged(false, up0, dn0, up1, dn1, true, now) || app.valueFadeActive {
+		t.Fatal("expected fade suppressed when hadPrev=false")
+	}
+	if app.beginValueFadeIfChanged(true, up0, dn0, up0, dn0, true, now) || app.valueFadeActive {
+		t.Fatal("expected no fade when formatted values did not change")
+	}
+
+	// Only download changed.
+	if !app.beginValueFadeIfChanged(true, up0, dn0, up0, dn1, true, now) {
+		t.Fatal("expected fade to start when download value changed")
+	}
+	if !app.valueFadeActive || app.fadeUpChanged || !app.fadeDownChanged {
+		t.Fatalf("unexpected fade flags: active=%v up=%v dn=%v", app.valueFadeActive, app.fadeUpChanged, app.fadeDownChanged)
+	}
+
+	// Verify staggered cosine fade curve endpoints and monotonic progression.
+	out0, in0 := valueFadeAlphas(0)
+	outMid, inMid := valueFadeAlphas(0.46)
+	out1, in1 := valueFadeAlphas(1)
+	if out0 != 1 || in0 != 0 || out1 != 0 || in1 != 1 {
+		t.Fatalf("unexpected fade endpoints: start=(%.2f,%.2f) end=(%.2f,%.2f)", out0, in0, out1, in1)
+	}
+	if outMid <= 0.2 || inMid <= 0.2 || outMid >= out0 || inMid >= in1 {
+		t.Fatalf("unexpected fade midpoint overlap: mid=(%.2f,%.2f)", outMid, inMid)
+	}
+	prevO, prevI := 1.0, 0.0
+	for step := 1; step <= 20; step++ {
+		o, i := valueFadeAlphas(float64(step) / 20.0)
+		if o > prevO+1e-9 || i < prevI-1e-9 {
+			t.Fatalf("fade curve non-monotonic at step %d: prev=(%.3f,%.3f) cur=(%.3f,%.3f)", step, prevO, prevI, o, i)
+		}
+		prevO, prevI = o, i
+	}
+
+	// Render overlay mid-fade (both normal and split-unit paths).
+	app.valueFadePos = 0.46
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 9_100_000, UploadBytesPerSec: 1_200_000}
+	var gfx uintptr
+	if st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&gfx))); st == 0 && gfx != 0 {
+		app.drawOverlayContent(gfx, up0, dn1)
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	} else {
+		t.Fatal("failed to acquire overlay graphics context for mid-fade render")
+	}
+
+	// Disabling SmoothValueFade stops an active fade immediately.
+	sw.handleAction(actValueFadeOff)
+	if app.valueFadeActive || app.cfg.SmoothValueFade {
+		t.Fatalf("expected disabling Value Fade to stop active fade: active=%v cfg=%v", app.valueFadeActive, app.cfg.SmoothValueFade)
+	}
+
+	// ModeDownload ignores upload-only changes.
+	app.cfg.DisplayMode = config.ModeDownload
+	app.cfg.SmoothValueFade = true
+	if app.beginValueFadeIfChanged(true, up0, dn0, up1, dn0, true, now) || app.valueFadeActive {
+		t.Fatal("expected ModeDownload to ignore upload-only fade")
+	}
+	app.cfg.DisplayMode = config.ModeBoth
+
+	// Reset Customize restores 1s and Value Fade off.
+	sw.handleAction(actResetCustom)
+	sw.handleAction(actConfirmYes)
+	if app.cfg.SampleRateSec != 1 || app.cfg.SmoothValueFade {
+		t.Fatalf("expected reset to restore 1s/off, got rate=%d fade=%v", app.cfg.SampleRateSec, app.cfg.SmoothValueFade)
+	}
 }

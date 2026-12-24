@@ -98,7 +98,7 @@ func controlTooltipText(act controlAction, dataStr string, cfg config.Config, ru
 	case actUnitBits:
 		return "Display speeds in bps, Kbps, Mbps, Gbps"
 	case actCustomizeAdvancedToggle:
-		return "Show or hide unit lock and decimal digit options"
+		return "Show or hide unit lock, decimals, adapter, refresh rate, and fade"
 	case actScaleAuto:
 		return "Automatically switch speed units as speed changes"
 	case actScaleKilo:
@@ -117,6 +117,18 @@ func controlTooltipText(act controlAction, dataStr string, cfg config.Config, ru
 		return "Show two decimal digits (for example, 12.34)"
 	case actAdapterDropdown:
 		return "Monitor all active connections or lock to one adapter"
+	case actSampleRate1:
+		return "Update and average live speeds every 1 second (default)"
+	case actSampleRate2:
+		return "Update and average live speeds every 2 seconds"
+	case actSampleRate3:
+		return "Update and average live speeds every 3 seconds"
+	case actSampleRate5:
+		return "Update and average live speeds every 5 seconds for calmer readings"
+	case actValueFadeOff:
+		return "Update speed numbers instantly (default, lowest overhead)"
+	case actValueFadeOn:
+		return "Smoothly crossfade speed numbers when values change"
 
 	// Customize tab: typography and surface
 	case actFontDropdown:
