@@ -2866,7 +2866,7 @@ func (a *App) openContextMenu() {
 	}
 	a.hideOverlayTooltip()
 	a.menuOpen = true
-	cmd := a.tray.ShowContextMenu(a.cfg, a.cfg.StartWithWindows)
+	cmd, adapterChoices := a.tray.ShowContextMenuWithAdapters(a.cfg, a.cfg.StartWithWindows)
 	a.menuOpen = false
 	if a.isHovered && a.hwnd != 0 {
 		var pt point
@@ -2961,6 +2961,14 @@ func (a *App) openContextMenu() {
 		next.SpeedDecimals = config.Decimals1
 	case cmdDec2:
 		next.SpeedDecimals = config.Decimals2
+	case cmdRefresh1s:
+		next.SampleRateSec = 1
+	case cmdRefresh2s:
+		next.SampleRateSec = 2
+	case cmdRefresh3s:
+		next.SampleRateSec = 3
+	case cmdRefresh5s:
+		next.SampleRateSec = 5
 	case cmdArrowClassic:
 		next.LabelStyle = config.LabelArrows
 		next.ArrowStyle = config.ArrowClassic
@@ -3006,7 +3014,23 @@ func (a *App) openContextMenu() {
 		_, _, _ = procPostMessageW.Call(target, wmClose, 0, 0)
 		return
 	default:
-		return
+		if cmd >= cmdAdapterBase && cmd <= cmdAdapterMax {
+			idx := int(cmd - cmdAdapterBase)
+			if idx >= 0 && idx < len(adapterChoices) {
+				chosen := adapterChoices[idx]
+				guid := config.NormalizeAdapterGUID(chosen.GUID)
+				next.NetworkAdapter = guid
+				if guid == "" {
+					next.NetworkAdapterName = ""
+				} else {
+					next.NetworkAdapterName = config.NormalizeAdapterName(chosen.DisplayName())
+				}
+			} else {
+				return
+			}
+		} else {
+			return
+		}
 	}
 
 	a.ApplyConfig(next)

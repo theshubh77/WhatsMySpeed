@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"strings"
 	"unsafe"
 
 	"github.com/WhatsMySpeed/WhatsMySpeed/assets"
 	"github.com/WhatsMySpeed/WhatsMySpeed/internal/config"
+	"github.com/WhatsMySpeed/WhatsMySpeed/internal/network"
 )
 
 const (
@@ -25,6 +27,10 @@ const (
 	cmdDec0            uint32 = 1037
 	cmdDec1            uint32 = 1038
 	cmdDec2            uint32 = 1039
+	cmdRefresh1s       uint32 = 1040
+	cmdRefresh2s       uint32 = 1041
+	cmdRefresh3s       uint32 = 1042
+	cmdRefresh5s       uint32 = 1043
 	cmdArrowClassic    uint32 = 1007
 	cmdLabelUD         uint32 = 1008
 	cmdLabelWords      uint32 = 1009
@@ -50,6 +56,9 @@ const (
 	cmdPosResetOffset  uint32 = 1023
 	cmdPosCustom       uint32 = 1024
 	cmdLockPosition    uint32 = 1025
+	cmdAdapterBase     uint32 = 2000
+	cmdAdapterMax      uint32 = 2099
+	maxMenuAdapters           = int(cmdAdapterMax - cmdAdapterBase + 1)
 )
 
 // TrayManager owns the Shell_NotifyIconW icon and popup context menu.
@@ -176,7 +185,49 @@ func resetPositionDefaults(cfg config.Config) config.Config {
 }
 
 func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
-	return []menuItemSpec{
+	items, _ := buildContextMenuItemsWithAdapters(cfg, autoStart, nil)
+	return items
+}
+
+func buildContextMenuItemsWithAdapters(cfg config.Config, autoStart bool, adapters []network.AdapterInfo) ([]menuItemSpec, []network.AdapterInfo) {
+	choices := buildAdapterPickerChoices(cfg, adapters)
+	if len(choices) > maxMenuAdapters {
+		selectedIdx := -1
+		if cfg.NetworkAdapter != "" {
+			for i, ch := range choices {
+				if strings.EqualFold(config.NormalizeAdapterGUID(ch.GUID), config.NormalizeAdapterGUID(cfg.NetworkAdapter)) {
+					selectedIdx = i
+					break
+				}
+			}
+		}
+		if selectedIdx >= maxMenuAdapters {
+			selected := choices[selectedIdx]
+			choices = append(choices[:maxMenuAdapters-1], selected)
+		} else {
+			choices = choices[:maxMenuAdapters]
+		}
+	}
+
+	adapterItems := make([]menuItemSpec, 0, len(choices))
+	normSaved := config.NormalizeAdapterGUID(cfg.NetworkAdapter)
+	for i, ch := range choices {
+		label := ch.DisplayName()
+		if ch.GUID == "" {
+			label = "Auto (All Active)"
+		} else if !ch.Connected && adapters != nil {
+			label += " (Offline)"
+		}
+		adapterItems = append(adapterItems, menuItemSpec{
+			id:      cmdAdapterBase + uint32(i),
+			text:    label,
+			isRadio: true,
+			checked: strings.EqualFold(config.NormalizeAdapterGUID(ch.GUID), normSaved),
+		})
+	}
+
+	rate := config.NormalizeSampleRateSec(cfg.SampleRateSec)
+	items := []menuItemSpec{
 		{id: cmdOpenWindow, text: "Open WhatsMySpeed", isDefault: true},
 		{id: cmdRunSpeedTest, text: "Run Speed Test"},
 		{id: cmdCustomizeWidget, text: "Customize..."},
@@ -187,6 +238,15 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 		{id: cmdHideSpeed, text: "Hide Speed", isRadio: true, checked: cfg.DisplayMode == config.ModeHide},
 		{isSep: true},
 		{
+			text: "Layout",
+			children: []menuItemSpec{
+				{id: cmdLayoutStackU, text: "Upload on Top", isRadio: true, checked: cfg.Layout == config.LayoutStackedUp},
+				{id: cmdLayoutStackD, text: "Download on Top", isRadio: true, checked: cfg.Layout == config.LayoutStackedDown},
+				{id: cmdLayoutInline, text: "Inline (Side by Side)", isRadio: true, checked: cfg.Layout == config.LayoutInline},
+				{id: cmdLayoutComp, text: "Compact", isRadio: true, checked: cfg.Layout == config.LayoutCompact},
+			},
+		},
+		{
 			text: "Label Style",
 			children: []menuItemSpec{
 				{id: cmdArrowClassic, text: "Line Arrows", isRadio: true, checked: cfg.LabelStyle == config.LabelArrows && cfg.ArrowStyle == config.ArrowClassic},
@@ -196,15 +256,6 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 				{isSep: true},
 				{id: cmdLabelUD, text: "U / D (Short Letters)", isRadio: true, checked: cfg.LabelStyle == config.LabelUD},
 				{id: cmdLabelWords, text: "Up / Down (Full Words)", isRadio: true, checked: cfg.LabelStyle == config.LabelWords},
-			},
-		},
-		{
-			text: "Layout",
-			children: []menuItemSpec{
-				{id: cmdLayoutStackU, text: "Upload on Top", isRadio: true, checked: cfg.Layout == config.LayoutStackedUp},
-				{id: cmdLayoutStackD, text: "Download on Top", isRadio: true, checked: cfg.Layout == config.LayoutStackedDown},
-				{id: cmdLayoutInline, text: "Inline (Side by Side)", isRadio: true, checked: cfg.Layout == config.LayoutInline},
-				{id: cmdLayoutComp, text: "Compact", isRadio: true, checked: cfg.Layout == config.LayoutCompact},
 			},
 		},
 		{
@@ -221,28 +272,6 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 			},
 		},
 		{
-			text: "Speed Unit",
-			children: []menuItemSpec{
-				{id: cmdUnitBytes, text: "Bytes/s (KB/s, MB/s)", isRadio: true, checked: cfg.SpeedUnit == config.UnitBytes},
-				{id: cmdUnitBits, text: "Bits/s (Kbps, Mbps)", isRadio: true, checked: cfg.SpeedUnit == config.UnitBits},
-				{isSep: true},
-				{
-					text: "Advanced",
-					children: []menuItemSpec{
-						{id: cmdScaleAuto, text: "Unit: Auto", isRadio: true, checked: cfg.SpeedScale == config.ScaleAuto},
-						{id: cmdScaleKilo, text: "Lock to " + unitTierLabel(cfg.SpeedUnit, config.ScaleKilo), isRadio: true, checked: cfg.SpeedScale == config.ScaleKilo},
-						{id: cmdScaleMega, text: "Lock to " + unitTierLabel(cfg.SpeedUnit, config.ScaleMega), isRadio: true, checked: cfg.SpeedScale == config.ScaleMega},
-						{id: cmdScaleGiga, text: "Lock to " + unitTierLabel(cfg.SpeedUnit, config.ScaleGiga), isRadio: true, checked: cfg.SpeedScale == config.ScaleGiga},
-						{isSep: true},
-						{id: cmdDecAuto, text: "Decimals: Auto", isRadio: true, checked: cfg.SpeedDecimals == config.DecimalsAuto},
-						{id: cmdDec0, text: "Decimals: 0", isRadio: true, checked: cfg.SpeedDecimals == config.Decimals0},
-						{id: cmdDec1, text: "Decimals: 0.1", isRadio: true, checked: cfg.SpeedDecimals == config.Decimals1},
-						{id: cmdDec2, text: "Decimals: 0.12", isRadio: true, checked: cfg.SpeedDecimals == config.Decimals2},
-					},
-				},
-			},
-		},
-		{
 			text: "Theme",
 			children: []menuItemSpec{
 				{id: cmdThemeSystem, text: "System (Auto)", isRadio: true, checked: cfg.Theme == config.ThemeSystem},
@@ -251,17 +280,56 @@ func buildContextMenuItems(cfg config.Config, autoStart bool) []menuItemSpec {
 			},
 		},
 		{isSep: true},
+		{
+			text: "Speed Unit",
+			children: []menuItemSpec{
+				{id: cmdUnitBytes, text: "Bytes/s (KB/s, MB/s)", isRadio: true, checked: cfg.SpeedUnit == config.UnitBytes},
+				{id: cmdUnitBits, text: "Bits/s (Kbps, Mbps)", isRadio: true, checked: cfg.SpeedUnit == config.UnitBits},
+				{isSep: true},
+				{id: cmdScaleAuto, text: "Lock: Auto", isRadio: true, checked: cfg.SpeedScale == config.ScaleAuto},
+				{id: cmdScaleKilo, text: "Lock to " + unitTierLabel(cfg.SpeedUnit, config.ScaleKilo), isRadio: true, checked: cfg.SpeedScale == config.ScaleKilo},
+				{id: cmdScaleMega, text: "Lock to " + unitTierLabel(cfg.SpeedUnit, config.ScaleMega), isRadio: true, checked: cfg.SpeedScale == config.ScaleMega},
+				{id: cmdScaleGiga, text: "Lock to " + unitTierLabel(cfg.SpeedUnit, config.ScaleGiga), isRadio: true, checked: cfg.SpeedScale == config.ScaleGiga},
+				{isSep: true},
+				{id: cmdDecAuto, text: "Decimals: Auto", isRadio: true, checked: cfg.SpeedDecimals == config.DecimalsAuto},
+				{id: cmdDec0, text: "Decimals: 0", isRadio: true, checked: cfg.SpeedDecimals == config.Decimals0},
+				{id: cmdDec1, text: "Decimals: 0.1", isRadio: true, checked: cfg.SpeedDecimals == config.Decimals1},
+				{id: cmdDec2, text: "Decimals: 0.12", isRadio: true, checked: cfg.SpeedDecimals == config.Decimals2},
+			},
+		},
+		{
+			text: "Refresh Rate",
+			children: []menuItemSpec{
+				{id: cmdRefresh1s, text: "1s (Default)", isRadio: true, checked: rate == 1},
+				{id: cmdRefresh2s, text: "2s", isRadio: true, checked: rate == 2},
+				{id: cmdRefresh3s, text: "3s", isRadio: true, checked: rate == 3},
+				{id: cmdRefresh5s, text: "5s", isRadio: true, checked: rate == 5},
+			},
+		},
+		{
+			text:     "Network Adapter",
+			children: adapterItems,
+		},
+		{isSep: true},
 		{id: cmdToggleHistory, text: "Record History", checked: cfg.HistoryEnabled},
 		{id: cmdAutoStart, text: "Start with Windows", checked: autoStart},
 		{isSep: true},
 		{id: cmdOpenAbout, text: "About..."},
 		{id: cmdExit, text: "Exit"},
 	}
+	return items, choices
 }
 
 // ShowContextMenu displays the custom DPI-scaled popup menu at the cursor position
 // and returns the selected command ID (or 0 if dismissed).
 func (t *TrayManager) ShowContextMenu(cfg config.Config, autoStart bool) uint32 {
+	cmd, _ := t.ShowContextMenuWithAdapters(cfg, autoStart)
+	return cmd
+}
+
+// ShowContextMenuWithAdapters displays the popup menu with live network adapters
+// and returns both the selected command ID and the adapter choice slice backing dynamic IDs.
+func (t *TrayManager) ShowContextMenuWithAdapters(cfg config.Config, autoStart bool) (uint32, []network.AdapterInfo) {
 	var pt point
 	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	dpi := t.dpi
@@ -277,12 +345,16 @@ func (t *TrayManager) ShowContextMenu(cfg config.Config, autoStart bool) uint32 
 		t.menuFont = ResolveTaskbarFontName()
 	}
 
-	items := buildContextMenuItems(cfg, autoStart)
+	var adapters []network.AdapterInfo
+	if list, err := network.ListAdapters(); err == nil {
+		adapters = list
+	}
+	items, choices := buildContextMenuItemsWithAdapters(cfg, autoStart, adapters)
 	pal := resolveMenuPalette(cfg)
 
 	// Foreground host first so SetForegroundWindow on the popup menu always succeeds.
 	if t.hwnd != 0 {
 		_, _, _ = procSetForegroundWindow.Call(t.hwnd)
 	}
-	return showCustomPopupMenu(t.hwnd, pt, dpi, t.menuFont, pal, items)
+	return showCustomPopupMenu(t.hwnd, pt, dpi, t.menuFont, pal, items), choices
 }

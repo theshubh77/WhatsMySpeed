@@ -3469,8 +3469,8 @@ func TestWindows10TaskbarAndDarkModeFallbacks(t *testing.T) {
 }
 
 func TestAboutTabNavigationAndRendering(t *testing.T) {
-	if config.AppVersion != "2.1.0" {
-		t.Fatalf("expected config.AppVersion=2.1.0, got %q", config.AppVersion)
+	if config.AppVersion != "2.2.0" {
+		t.Fatalf("expected config.AppVersion=2.2.0, got %q", config.AppVersion)
 	}
 	if int(tabAbout) >= len((&SettingsWindow{}).pageScroll) {
 		t.Fatalf("tabAbout (%d) exceeds pageScroll capacity", tabAbout)
@@ -3868,24 +3868,28 @@ func TestCustomizeAdvancedUnitAndDecimalsUX(t *testing.T) {
 	render(true, "customize_advanced_open_light.png")
 
 	// Verify tray context menu Speed Unit -> Advanced reflects active selections.
-	items := buildContextMenuItems(app.cfg, false)
-	var findByID func(list []menuItemSpec, id uint32) (menuItemSpec, bool)
-	findByID = func(list []menuItemSpec, id uint32) (menuItemSpec, bool) {
-		for _, it := range list {
-			if it.id == id {
-				return it, true
+	if items := buildContextMenuItems(app.cfg, false); true {
+		var findByID func(list []menuItemSpec, id uint32) (menuItemSpec, bool)
+		findByID = func(list []menuItemSpec, id uint32) (menuItemSpec, bool) {
+			for _, it := range list {
+				if it.id == id {
+					return it, true
+				}
+				if sub, ok := findByID(it.children, id); ok {
+					return sub, true
+				}
 			}
-			if sub, ok := findByID(it.children, id); ok {
-				return sub, true
-			}
+			return menuItemSpec{}, false
 		}
-		return menuItemSpec{}, false
-	}
-	if mbps, ok := findByID(items, cmdScaleMega); !ok || !mbps.checked || mbps.text != "Lock to Mbps" {
-		t.Fatalf("unexpected cmdScaleMega item: ok=%v %+v", ok, mbps)
-	}
-	if dec2, ok := findByID(items, cmdDec2); !ok || !dec2.checked || dec2.text != "Decimals: 0.12" {
-		t.Fatalf("unexpected cmdDec2 item: ok=%v %+v", ok, dec2)
+		if autoScale, ok := findByID(items, cmdScaleAuto); !ok || autoScale.text != "Lock: Auto" {
+			t.Fatalf("unexpected cmdScaleAuto item: ok=%v %+v", ok, autoScale)
+		}
+		if mbps, ok := findByID(items, cmdScaleMega); !ok || !mbps.checked || mbps.text != "Lock to Mbps" {
+			t.Fatalf("unexpected cmdScaleMega item: ok=%v %+v", ok, mbps)
+		}
+		if dec2, ok := findByID(items, cmdDec2); !ok || !dec2.checked || dec2.text != "Decimals: 0.12" {
+			t.Fatalf("unexpected cmdDec2 item: ok=%v %+v", ok, dec2)
+		}
 	}
 
 	// Confirming Reset Customize restores Auto/Auto and collapses Advanced.
@@ -3938,24 +3942,100 @@ func TestPopupMenuNestedSubmenuStack(t *testing.T) {
 	}
 	defer ShutdownGDIPlus(token)
 
-	items := buildContextMenuItems(config.Default(), false)
-	speedUnitIdx := -1
-	advIdx := -1
-	for i, it := range items {
-		if it.text == "Speed Unit" {
-			speedUnitIdx = i
-			for j, ch := range it.children {
-				if ch.text == "Advanced" {
-					advIdx = j
-					break
+	// Verify redesigned context menu keeps max 2-level nesting (Speed Unit is flat, no nested Advanced),
+	// orders submenus logically, and includes Refresh Rate + Network Adapter.
+	cfg := config.Default()
+	cfg.SampleRateSec = 3
+	cfg.NetworkAdapter = "{OFFLINE-GUID}"
+	cfg.NetworkAdapterName = "USB LAN"
+	liveAdapters := []network.AdapterInfo{
+		{GUID: "{WIFI-GUID}", Alias: "Wi-Fi", Connected: true},
+		{GUID: "{ETH-GUID}", Alias: "Ethernet", Connected: false},
+	}
+	realItems, choices := buildContextMenuItemsWithAdapters(cfg, false, liveAdapters)
+	var topLabels []string
+	var speedUnitChildren []menuItemSpec
+	var refreshItems, adapterMenuItems []menuItemSpec
+	for _, it := range realItems {
+		if it.isSep {
+			continue
+		}
+		topLabels = append(topLabels, it.text)
+		switch it.text {
+		case "Speed Unit":
+			speedUnitChildren = it.children
+			for _, ch := range it.children {
+				if len(ch.children) > 0 {
+					t.Fatalf("expected flat Speed Unit submenu (no nested Advanced), found nested %q", ch.text)
 				}
 			}
-			break
+		case "Refresh Rate":
+			refreshItems = it.children
+		case "Network Adapter":
+			adapterMenuItems = it.children
 		}
 	}
-	if speedUnitIdx < 0 || advIdx < 0 {
-		t.Fatalf("expected Speed Unit -> Advanced nested menu, got speedUnitIdx=%d advIdx=%d", speedUnitIdx, advIdx)
+	if len(speedUnitChildren) == 0 || len(refreshItems) != 4 || len(adapterMenuItems) != 4 {
+		t.Fatalf("unexpected submenu counts: speedUnit=%d refresh=%d adapters=%d", len(speedUnitChildren), len(refreshItems), len(adapterMenuItems))
 	}
+	if len(choices) != 4 || adapterMenuItems[3].text != "USB LAN (Offline)" || !adapterMenuItems[3].checked {
+		t.Fatalf("unexpected adapter choices/offline state: choices=%d item=%+v", len(choices), adapterMenuItems[3])
+	}
+	if !refreshItems[2].checked || refreshItems[2].text != "3s" {
+		t.Fatalf("expected 3s refresh rate checked, got %+v", refreshItems[2])
+	}
+	// Verify logical order: Layout -> Label Style -> Position -> Theme -> Speed Unit -> Refresh Rate -> Network Adapter.
+	wantOrder := []string{"Layout", "Label Style", "Position", "Theme", "Speed Unit", "Refresh Rate", "Network Adapter"}
+	pos := 0
+	for _, lbl := range topLabels {
+		if pos < len(wantOrder) && lbl == wantOrder[pos] {
+			pos++
+		}
+	}
+	if pos != len(wantOrder) {
+		t.Fatalf("unexpected top-level menu order: got %v, want subsequence %v", topLabels, wantOrder)
+	}
+	// Verify menu.go renders both Dark and Light root + Speed Unit submenu previews.
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		renderMenuPNG := func(list []menuItemSpec, mode config.ThemeMode, hoverIdx int, name string) {
+			c := config.Default()
+			c.Theme = mode
+			p := resolveMenuPalette(c)
+			fn := ResolveTaskbarFontName()
+			layout := measurePopupMenu(list, 96, fn)
+			buf := make([]byte, int(layout.width)*int(layout.height)*4)
+			var bmp uintptr
+			if st, _, _ := procGdipCreateBitmapFromScan0.Call(uintptr(layout.width), uintptr(layout.height), uintptr(layout.width*4), gpPixelFormat32bppPARGB, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bmp))); st == 0 && bmp != 0 {
+				var gfx uintptr
+				if st2, _, _ := procGdipGetImageGraphicsContext.Call(bmp, uintptr(unsafe.Pointer(&gfx))); st2 == 0 && gfx != 0 {
+					drawPopupMenuLevel(gfx, &popupMenuLevel{items: list, layout: layout, hoveredIdx: hoverIdx}, p, 96, fn, -1)
+					_, _, _ = procGdipDeleteGraphics.Call(gfx)
+					saveSettingsPreviewPNG(&SettingsWindow{pBits: unsafe.Pointer(&buf[0]), dibW: layout.width, dibH: layout.height}, filepath.Join(outDir, name))
+				}
+				_, _, _ = procGdipDisposeImage.Call(bmp)
+			}
+		}
+		renderMenuPNG(realItems, config.ThemeDark, 14, "menu_root_dark.png")
+		renderMenuPNG(realItems, config.ThemeLight, 14, "menu_root_light.png")
+		renderMenuPNG(speedUnitChildren, config.ThemeDark, 3, "menu_speed_unit_dark.png")
+	}
+
+	// Verify nested 2-level submenu stack mechanics still work cleanly using a synthetic menu.
+	items := []menuItemSpec{
+		{
+			text: "Speed Unit",
+			children: []menuItemSpec{
+				{
+					text: "Advanced",
+					children: []menuItemSpec{
+						{id: cmdScaleAuto, text: "Lock: Auto", isRadio: true, checked: true},
+					},
+				},
+			},
+		},
+	}
+	speedUnitIdx := 0
+	advIdx := 0
 
 	pal := resolveMenuPalette(config.Default())
 	fontName := ResolveTaskbarFontName()

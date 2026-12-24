@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.2.0 (December 24, 2026)
+
+- Added **Network Adapter** selection under **Customize -> Unit -> Advanced** so you can monitor all active connections (Auto) or pick a specific adapter.
+- Added a **Refresh** rate option (`1s`, `2s`, `3s`, `5s`) under **Advanced** for calmer live readings.
+- Added an **Animation** dropdown under **Advanced** with 10 optional speed-change animations (`Off` by default) and matching live preview animations.
+- Updated the **Live Preview** card to match the real taskbar widget layout and spacing more closely.
+- Improved dropdown menus with steadier placement and smoother scrolling.
+- Reorganized the right-click menu into logical groups, flattened **Unit Lock** and **Decimals** directly into **Speed Unit**, and added **Refresh Rate** and **Network Adapter** submenus.
+
 ## v2.1.0 (December 20, 2026)
 
 - Added an **Advanced** section under **Customize -> Unit** and **Speed Unit -> Advanced** in the right-click menu.
