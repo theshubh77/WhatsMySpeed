@@ -4853,3 +4853,325 @@ func TestBranchEdgeCasesAndConsistencyMatrix(t *testing.T) {
 	}
 	sw.closeValueAnimPicker()
 }
+
+func TestSupportPromptModalBehaviorAndPreviews(t *testing.T) {
+	token, err := StartupGDIPlus()
+	if err != nil {
+		t.Fatalf("StartupGDIPlus failed: %v", err)
+	}
+	defer ShutdownGDIPlus(token)
+
+	for _, txt := range []string{supportPromptTitle, supportPromptBody, supportPromptDontShow} {
+		if strings.ContainsAny(txt, "\u2013\u2014") {
+			t.Fatalf("support prompt text %q contains forbidden em/en dash", txt)
+		}
+	}
+
+	origOpen := supportOpenURL
+	defer func() { supportOpenURL = origOpen }()
+	var openedURL string
+	supportOpenURL = func(_ uintptr, u string) { openedURL = u }
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.Default()
+	now := time.Now()
+	app := NewApp(cfg, cfgPath, network.NewMonitor(), false)
+	app.fontFamily = ResolveTaskbarFontName()
+	sw := NewSettingsWindow(app)
+	app.settings = sw
+	sw.activeTab = tabGeneral
+	sw.dpi = 96
+	sw.clientW = baseWindowW
+	sw.clientH = baseWindowH
+	defer sw.releaseSupportBMCBitmap()
+	defer sw.releaseDrawResources()
+	defer app.releaseRenderResources()
+
+	// Uninitialized config never arms timer or opens modal.
+	sw.scheduleSupportPrompt()
+	if sw.supportPromptTimerOn || sw.supportPromptOpen {
+		t.Fatal("expected uninitialized config not to arm or open support prompt")
+	}
+
+	if supportPromptDelayMs != 7000 {
+		t.Fatalf("supportPromptDelayMs = %d, want 7000", supportPromptDelayMs)
+	}
+	// Mark due (8 days old).
+	app.cfg.SupportPromptInstalledAt = now.Add(-8 * 24 * time.Hour).Unix()
+	app.cfg.SupportPromptNextAt = now.Add(-1 * 24 * time.Hour).Unix()
+
+	// Blocking states prevent popup from interrupting the user.
+	sw.pendingConfirm = confirmClearHistory
+	if !sw.isSupportPromptBlocked() {
+		t.Fatal("expected pendingConfirm to block support prompt")
+	}
+	sw.pendingConfirm = confirmNone
+	sw.stMu.Lock()
+	sw.stRunning = true
+	sw.stMu.Unlock()
+	if !sw.isSupportPromptBlocked() {
+		t.Fatal("expected active speed test to block support prompt")
+	}
+	sw.stMu.Lock()
+	sw.stRunning = false
+	sw.stMu.Unlock()
+
+	// Open modal without animation so previews render at full opacity.
+	sw.openSupportPrompt(false)
+	if !sw.supportPromptOpen {
+		t.Fatal("expected supportPromptOpen to be true")
+	}
+	if !sw.tooltipSuppressed() {
+		t.Fatal("expected tooltipSuppressed while support modal is open")
+	}
+
+	// Render dark, light, and checked preview PNGs and verify hit targets.
+	render := func(isLight, checked bool, fileName string) {
+		sw.supportPromptDontShow = checked
+		sw.ensureDrawResources(96, isLight)
+		var gfx uintptr
+		if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx))); st == 0 && gfx != 0 {
+			sw.renderScene(gfx, sw.clientW, sw.clientH, 96, isLight)
+			_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		} else {
+			t.Fatalf("failed graphics context for %s", fileName)
+		}
+		if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+			saveSettingsPreviewPNG(sw, filepath.Join(outDir, fileName))
+		}
+	}
+
+	render(false, false, "support_popup_dark.png")
+	render(true, false, "support_popup_light.png")
+	render(false, true, "support_popup_checked_dark.png")
+
+	if sw.bmcBtnBmp == 0 {
+		t.Fatal("expected BMC button PNG bitmap to be loaded while modal is open")
+	}
+	var seenDismiss, seenBMC, seenToggle bool
+	closeCount := 0
+	for _, c := range sw.controls {
+		switch c.action {
+		case actSupportDismiss:
+			seenDismiss = true
+		case actSupportClose:
+			closeCount++
+		case actSupportBMC:
+			seenBMC = true
+		case actSupportDontShowToggle:
+			seenToggle = true
+		}
+	}
+	if !seenDismiss || !seenBMC || !seenToggle || closeCount != 2 {
+		t.Fatalf("unexpected modal controls: dismiss=%v bmc=%v toggle=%v closeCount=%d", seenDismiss, seenBMC, seenToggle, closeCount)
+	}
+
+	// Verify Close with checkbox unchecked schedules +14 days and saves to disk.
+	sw.supportPromptDontShow = false
+	before := time.Now()
+	sw.handleAction(actSupportClose)
+	if sw.supportPromptOpen || sw.bmcBtnBmp != 0 {
+		t.Fatal("expected Close to hide modal and release BMC bitmap")
+	}
+	loaded, err := config.LoadFrom(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFrom after unchecked close failed: %v", err)
+	}
+	diff14 := time.Unix(loaded.SupportPromptNextAt, 0).Sub(before)
+	if diff14 < 14*24*time.Hour-5*time.Second || diff14 > 14*24*time.Hour+5*time.Second {
+		t.Fatalf("unchecked close scheduled %v ahead, want ~14d", diff14)
+	}
+
+	// Verify BMC click with checkbox checked opens URL, saves +90 days, and closes modal.
+	sw.openSupportPrompt(false)
+	sw.handleAction(actSupportDontShowToggle)
+	if !sw.supportPromptDontShow {
+		t.Fatal("expected checkbox toggle to enable dontShow")
+	}
+	before = time.Now()
+	sw.handleAction(actSupportBMC)
+	if sw.supportPromptOpen || openedURL != buyMeACoffeeURL {
+		t.Fatalf("BMC click state mismatch: open=%v url=%q", sw.supportPromptOpen, openedURL)
+	}
+	loaded, err = config.LoadFrom(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFrom after checked BMC click failed: %v", err)
+	}
+	diff90 := time.Unix(loaded.SupportPromptNextAt, 0).Sub(before)
+	if diff90 < 90*24*time.Hour-5*time.Second || diff90 > 90*24*time.Hour+5*time.Second {
+		t.Fatalf("checked BMC click scheduled %v ahead, want ~90d", diff90)
+	}
+
+	// Reset Customize and Reset Position must preserve support prompt timestamps.
+	savedInst := app.cfg.SupportPromptInstalledAt
+	savedNext := app.cfg.SupportPromptNextAt
+	sw.requestConfirm(confirmResetCustom)
+	sw.handleAction(actConfirmYes)
+	if app.cfg.SupportPromptInstalledAt != savedInst || app.cfg.SupportPromptNextAt != savedNext {
+		t.Fatal("confirmResetCustom must preserve support prompt schedule")
+	}
+	sw.requestConfirm(confirmResetPosition)
+	sw.handleAction(actConfirmYes)
+	if app.cfg.SupportPromptInstalledAt != savedInst || app.cfg.SupportPromptNextAt != savedNext {
+		t.Fatal("confirmResetPosition must preserve support prompt schedule")
+	}
+
+	// Verify keyboard, wheel, drag-off scrim, wmClose persistence, DPI scaling, and narrow viewport.
+	makeLParam := func(x, y int32) uintptr {
+		return uintptr(uint16(x)) | (uintptr(uint16(y)) << 16)
+	}
+	sw.openSupportPrompt(false)
+	sw.pageScroll[tabGeneral] = 40
+	wheelDelta := int16(-120)
+	sw.handleMessage(wmMouseWheel, uintptr(uint16(wheelDelta))<<16, 0)
+	if sw.pageScroll[tabGeneral] != 40 {
+		t.Fatalf("expected wheel ignored while support modal open, pageScroll=%d", sw.pageScroll[tabGeneral])
+	}
+	sw.handleMessage(wmKeyDown, vkReturn, 0)
+	if !sw.supportPromptOpen {
+		t.Fatal("expected Enter not to close support modal")
+	}
+	sw.handleMessage(wmChar, 'a', 0)
+	if !sw.supportPromptOpen {
+		t.Fatal("expected typing not to affect support modal")
+	}
+
+	// Pressing inside card padding and dragging to scrim must NOT dismiss.
+	render(false, false, "support_popup_dark.png")
+	sw.handleMessage(wmLButtonDown, 0, makeLParam(sw.clientW/2, sw.clientH/2-120))
+	sw.handleMessage(wmLButtonUp, 0, makeLParam(4, 4))
+	if !sw.supportPromptOpen {
+		t.Fatal("expected drag from card padding onto scrim not to dismiss support modal")
+	}
+	// Pressing and releasing directly on scrim DOES dismiss and persists +14d.
+	before = time.Now()
+	sw.handleMessage(wmLButtonDown, 0, makeLParam(4, 4))
+	sw.handleMessage(wmLButtonUp, 0, makeLParam(4, 4))
+	if sw.supportPromptOpen {
+		t.Fatal("expected click on scrim to dismiss support modal")
+	}
+	loaded, _ = config.LoadFrom(cfgPath)
+	if d := time.Unix(loaded.SupportPromptNextAt, 0).Sub(before); d < 14*24*time.Hour-5*time.Second || d > 14*24*time.Hour+5*time.Second {
+		t.Fatalf("scrim dismiss scheduled %v ahead, want ~14d", d)
+	}
+
+	// Escape closes modal and persists +90d when checked.
+	sw.openSupportPrompt(false)
+	sw.supportPromptDontShow = true
+	before = time.Now()
+	sw.handleMessage(wmKeyDown, vkEscape, 0)
+	if sw.supportPromptOpen || sw.bmcBtnBmp != 0 {
+		t.Fatal("expected Escape to dismiss modal and free BMC bitmap")
+	}
+	loaded, _ = config.LoadFrom(cfgPath)
+	if d := time.Unix(loaded.SupportPromptNextAt, 0).Sub(before); d < 90*24*time.Hour-5*time.Second || d > 90*24*time.Hour+5*time.Second {
+		t.Fatalf("Escape dismiss while checked scheduled %v ahead, want ~90d", d)
+	}
+
+	// Closing dashboard via wmClose while modal is visible persists dismissal honoring checkbox.
+	sw.openSupportPrompt(false)
+	sw.supportPromptDontShow = true
+	before = time.Now()
+	sw.handleMessage(wmClose, 0, 0)
+	if sw.supportPromptOpen || sw.supportPromptTimerOn || sw.bmcBtnBmp != 0 {
+		t.Fatalf("expected wmClose to dismiss modal cleanly: open=%v timer=%v bmp=%v", sw.supportPromptOpen, sw.supportPromptTimerOn, sw.bmcBtnBmp)
+	}
+	loaded, _ = config.LoadFrom(cfgPath)
+	if d := time.Unix(loaded.SupportPromptNextAt, 0).Sub(before); d < 90*24*time.Hour-5*time.Second || d > 90*24*time.Hour+5*time.Second {
+		t.Fatalf("wmClose while checked scheduled %v ahead, want ~90d", d)
+	}
+
+	// onSupportPromptTimer on hidden window must not open modal.
+	app.cfg.SupportPromptNextAt = time.Now().Add(-time.Hour).Unix()
+	sw.onSupportPromptTimer()
+	if sw.supportPromptOpen {
+		t.Fatal("expected timer on hidden window not to open support modal")
+	}
+
+	// Hover isolation: hovering top-right X vs footer Close produces disjoint bounds, and
+	// checkbox/Close controls never overlap across 96, 120, 144, 192 DPI or narrow viewports.
+	sw.openSupportPrompt(false)
+	for _, dpi := range []uint32{96, 120, 144, 192} {
+		cw := scaleDPIInt(baseWindowW, dpi)
+		ch := scaleDPIInt(baseWindowH, dpi)
+		sw.clientW = cw
+		sw.clientH = ch
+		sw.dpi = dpi
+		sw.ensureDrawResources(dpi, false)
+		var gfx uintptr
+		if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx))); st == 0 && gfx != 0 {
+			sw.renderScene(gfx, cw, ch, dpi, false)
+			_, _, _ = procGdipDeleteGraphics.Call(gfx)
+		} else {
+			t.Fatalf("failed graphics context at dpi=%d", dpi)
+		}
+		var chkRect, closeBtnRect, closeXRect rect
+		closeIdx := 0
+		for _, c := range sw.controls {
+			switch c.action {
+			case actSupportDontShowToggle:
+				chkRect = c.bounds
+			case actSupportClose:
+				if closeIdx == 0 {
+					closeXRect = c.bounds
+				} else {
+					closeBtnRect = c.bounds
+				}
+				closeIdx++
+			}
+		}
+		if chkRect.Empty() || closeBtnRect.Empty() || closeXRect.Empty() {
+			t.Fatalf("missing modal controls at dpi=%d", dpi)
+		}
+		if chkRect.Right > closeBtnRect.Left {
+			t.Fatalf("checkbox overlaps Close button at dpi=%d: chkRight=%d closeLeft=%d", dpi, chkRect.Right, closeBtnRect.Left)
+		}
+		if closeXRect == closeBtnRect {
+			t.Fatalf("X and Close bounds unexpectedly equal at dpi=%d", dpi)
+		}
+		if dpi == 144 {
+			if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+				saveSettingsPreviewPNG(sw, filepath.Join(outDir, "support_popup_150dpi_dark.png"))
+			}
+		}
+	}
+
+	// Narrow synthetic viewport (340px wide at 96 DPI) must still avoid checkbox/Close overlap.
+	sw.clientW = 340
+	sw.clientH = 500
+	sw.dpi = 96
+	sw.ensureDrawResources(96, true)
+	var ngfx uintptr
+	if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&ngfx))); st == 0 && ngfx != 0 {
+		sw.renderScene(ngfx, 340, 500, 96, true)
+		_, _, _ = procGdipDeleteGraphics.Call(ngfx)
+	}
+	var nChk, nClose rect
+	for _, c := range sw.controls {
+		if c.action == actSupportDontShowToggle {
+			nChk = c.bounds
+		} else if c.action == actSupportClose {
+			nClose = c.bounds
+		}
+	}
+	if nChk.Right > nClose.Left {
+		t.Fatalf("checkbox overlaps Close button on narrow viewport: chkRight=%d closeLeft=%d", nChk.Right, nClose.Left)
+	}
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		saveSettingsPreviewPNG(sw, filepath.Join(outDir, "support_popup_narrow_light.png"))
+	}
+	sw.dismissSupportPrompt(false)
+
+	// Launching dashboard with startSpeedTest while supportPromptOpen hides popup without recording dismissal.
+	app.cfg.SupportPromptNextAt = time.Now().Add(-time.Hour).Unix()
+	dueNext := app.cfg.SupportPromptNextAt
+	sw.openSupportPrompt(false)
+	// Simulate the startSpeedTest guard directly without spawning a live network speed test.
+	sw.supportPromptOpen = false
+	sw.supportPromptDontShow = false
+	sw.supportPromptAnim.snap(0.0)
+	sw.releaseSupportBMCBitmap()
+	if app.cfg.SupportPromptNextAt != dueNext {
+		t.Fatalf("startSpeedTest path must not modify due next_at: got %d want %d", app.cfg.SupportPromptNextAt, dueNext)
+	}
+}

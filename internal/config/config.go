@@ -180,7 +180,11 @@ const (
 	DefaultSampleRateSec = 1
 	AutoSpacing          = -1
 	MaxItemSpacing       = 24
-	MaxLabelGap          = 16
+	MaxLabelGap               = 16
+	SupportPromptInitialDelay = 7 * 24 * time.Hour
+	SupportPromptRepeatDelay  = 14 * 24 * time.Hour
+	SupportPromptSnoozeDelay  = 90 * 24 * time.Hour
+	SupportPromptMaxFuture    = 95 * 24 * time.Hour
 )
 
 // Config holds persisted user preferences.
@@ -214,7 +218,9 @@ type Config struct {
 	DownloadColor    string         `json:"download_color"`
 	UploadColor      string         `json:"upload_color"`
 	ColorTarget      ColorTarget    `json:"color_target"`
-	HistoryEnabled   bool           `json:"history_enabled"`
+	HistoryEnabled           bool           `json:"history_enabled"`
+	SupportPromptInstalledAt int64          `json:"support_prompt_installed_at"`
+	SupportPromptNextAt      int64          `json:"support_prompt_next_at"`
 }
 
 // Default returns the default configuration.
@@ -590,7 +596,59 @@ func Normalize(cfg Config) Config {
 	if !ValidColorTarget(cfg.ColorTarget) {
 		cfg.ColorTarget = ColorTargetBoth
 	}
+	if cfg.SupportPromptInstalledAt < 0 {
+		cfg.SupportPromptInstalledAt = 0
+	}
+	if cfg.SupportPromptNextAt < 0 {
+		cfg.SupportPromptNextAt = 0
+	}
 	return cfg
+}
+
+// EnsureSupportPromptSchedule initializes first-run support prompt timestamps and
+// clamps far-future timestamps caused by system clock jumps. It returns changed=true
+// when the caller should persist the updated config.
+func EnsureSupportPromptSchedule(cfg Config, now time.Time) (Config, bool) {
+	cfg = Normalize(cfg)
+	changed := false
+	nowUnix := now.Unix()
+	if cfg.SupportPromptInstalledAt <= 0 {
+		cfg.SupportPromptInstalledAt = nowUnix
+		changed = true
+	}
+	if cfg.SupportPromptNextAt <= 0 {
+		cfg.SupportPromptNextAt = now.Add(SupportPromptInitialDelay).Unix()
+		changed = true
+	} else if maxNext := now.Add(SupportPromptMaxFuture).Unix(); cfg.SupportPromptNextAt > maxNext {
+		cfg.SupportPromptNextAt = now.Add(SupportPromptSnoozeDelay).Unix()
+		changed = true
+	}
+	return cfg, changed
+}
+
+// ShouldShowSupportPrompt reports whether the support prompt schedule is due at now.
+// Uninitialized configs (SupportPromptNextAt <= 0) never trigger immediately.
+func ShouldShowSupportPrompt(cfg Config, now time.Time) bool {
+	if cfg.SupportPromptNextAt <= 0 {
+		return false
+	}
+	return now.Unix() >= cfg.SupportPromptNextAt
+}
+
+// RecordSupportPromptDismissed schedules the next support prompt after closing the popup
+// or clicking the Buy Me a Coffee button. Checking "Don't show again for 90 days" defers
+// the next prompt by 90 days; otherwise it returns in 14 days.
+func RecordSupportPromptDismissed(cfg Config, dontShow90Days bool, now time.Time) Config {
+	cfg = Normalize(cfg)
+	if cfg.SupportPromptInstalledAt <= 0 {
+		cfg.SupportPromptInstalledAt = now.Unix()
+	}
+	delay := SupportPromptRepeatDelay
+	if dontShow90Days {
+		delay = SupportPromptSnoozeDelay
+	}
+	cfg.SupportPromptNextAt = now.Add(delay).Unix()
+	return Normalize(cfg)
 }
 
 func normalizeConfig(cfg Config) Config {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadFromMissingReturnsDefault(t *testing.T) {
@@ -468,5 +469,136 @@ func TestSampleRateAndValueAnimationDefaultsAndMigration(t *testing.T) {
 		if norm := Normalize(cfg); norm.ValueAnimation != ValueAnimOff {
 			t.Fatalf("expected invalid ValueAnimation=%q to normalize to off, got %q", badAnim, norm.ValueAnimation)
 		}
+	}
+}
+
+func TestSupportPromptSchedulingAndPersistence(t *testing.T) {
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	// Default and legacy configs stay at 0/0 and never trigger immediately.
+	def := Default()
+	if def.SupportPromptInstalledAt != 0 || def.SupportPromptNextAt != 0 {
+		t.Fatalf("expected zero defaults for support prompt, got installed=%d next=%d", def.SupportPromptInstalledAt, def.SupportPromptNextAt)
+	}
+	if ShouldShowSupportPrompt(def, base) {
+		t.Fatal("uninitialized config must not show support prompt")
+	}
+
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"display_mode":"both"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := LoadFrom(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.SupportPromptInstalledAt != 0 || legacy.SupportPromptNextAt != 0 || ShouldShowSupportPrompt(legacy, base) {
+		t.Fatalf("expected legacy config to stay uninitialized, got %+v", legacy)
+	}
+
+	// First-run initialization schedules +7 days from install.
+	initCfg, changed := EnsureSupportPromptSchedule(legacy, base)
+	if !changed {
+		t.Fatal("expected EnsureSupportPromptSchedule to report changed on first run")
+	}
+	wantDay7 := base.Add(7 * 24 * time.Hour).Unix()
+	if initCfg.SupportPromptInstalledAt != base.Unix() || initCfg.SupportPromptNextAt != wantDay7 {
+		t.Fatalf("got installed=%d next=%d, want %d %d", initCfg.SupportPromptInstalledAt, initCfg.SupportPromptNextAt, base.Unix(), wantDay7)
+	}
+	if _, changedAgain := EnsureSupportPromptSchedule(initCfg, base.Add(24*time.Hour)); changedAgain {
+		t.Fatal("expected second EnsureSupportPromptSchedule call to be unchanged")
+	}
+
+	// Day 6 -> false, Day 7 -> true.
+	if ShouldShowSupportPrompt(initCfg, base.Add(7*24*time.Hour-time.Second)) {
+		t.Fatal("prompt must not show before 7 full days")
+	}
+	if !ShouldShowSupportPrompt(initCfg, base.Add(7*24*time.Hour)) {
+		t.Fatal("prompt should show at 7 days")
+	}
+
+	// Unchecked close / BMC click schedules +14 days.
+	day7 := base.Add(7 * 24 * time.Hour)
+	afterUnchecked := RecordSupportPromptDismissed(initCfg, false, day7)
+	if afterUnchecked.SupportPromptNextAt != day7.Add(14*24*time.Hour).Unix() {
+		t.Fatalf("unchecked dismiss next=%d, want +14d=%d", afterUnchecked.SupportPromptNextAt, day7.Add(14*24*time.Hour).Unix())
+	}
+
+	// Checked close / BMC click snoozes for 90 days, then resumes every 14 days after day 90.
+	afterChecked := RecordSupportPromptDismissed(afterUnchecked, true, day7)
+	wantDay97 := day7.Add(90 * 24 * time.Hour).Unix()
+	if afterChecked.SupportPromptNextAt != wantDay97 {
+		t.Fatalf("checked dismiss next=%d, want +90d=%d", afterChecked.SupportPromptNextAt, wantDay97)
+	}
+	if ShouldShowSupportPrompt(afterChecked, day7.Add(89*24*time.Hour)) {
+		t.Fatal("prompt must stay hidden at day 89 of snooze")
+	}
+	day97 := day7.Add(90 * 24 * time.Hour)
+	if !ShouldShowSupportPrompt(afterChecked, day97) {
+		t.Fatal("prompt must reappear at day 90 of snooze")
+	}
+	resumed := RecordSupportPromptDismissed(afterChecked, false, day97)
+	if resumed.SupportPromptNextAt != day97.Add(14*24*time.Hour).Unix() {
+		t.Fatalf("post-snooze unchecked dismiss next=%d, want +14d=%d", resumed.SupportPromptNextAt, day97.Add(14*24*time.Hour).Unix())
+	}
+
+	// A legitimate 90-day snooze is not clamped; far-future clock jump clamps to +90 days.
+	if _, snoozeChanged := EnsureSupportPromptSchedule(afterChecked, day7); snoozeChanged {
+		t.Fatal("expected valid 90-day snooze not to be clamped")
+	}
+	neg := Normalize(Config{SupportPromptInstalledAt: -10, SupportPromptNextAt: -20})
+	if neg.SupportPromptInstalledAt != 0 || neg.SupportPromptNextAt != 0 {
+		t.Fatalf("expected negative timestamps clamped to 0, got %+v", neg)
+	}
+	jump := Config{SupportPromptInstalledAt: base.Unix(), SupportPromptNextAt: base.Add(365 * 24 * time.Hour).Unix()}
+	clamped, jumpChanged := EnsureSupportPromptSchedule(jump, base)
+	if !jumpChanged || clamped.SupportPromptNextAt != base.Add(90*24*time.Hour).Unix() {
+		t.Fatalf("expected far-future jump clamped to +90d, changed=%v got=%d", jumpChanged, clamped.SupportPromptNextAt)
+	}
+
+	// Round-trip JSON persistence.
+	p := filepath.Join(dir, "support.json")
+	if err := SaveTo(p, afterChecked); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadFrom(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.SupportPromptInstalledAt != afterChecked.SupportPromptInstalledAt || loaded.SupportPromptNextAt != afterChecked.SupportPromptNextAt {
+		t.Fatalf("round-trip mismatch: got %+v want %+v", loaded, afterChecked)
+	}
+
+	// Partial corruption and boundary cases for EnsureSupportPromptSchedule.
+	onlyInst, ch := EnsureSupportPromptSchedule(Config{SupportPromptInstalledAt: base.Unix(), SupportPromptNextAt: 0}, base)
+	if !ch || onlyInst.SupportPromptInstalledAt != base.Unix() || onlyInst.SupportPromptNextAt != base.Add(7*24*time.Hour).Unix() {
+		t.Fatalf("expected missing next_at initialized to +7d preserving installed_at, got %+v changed=%v", onlyInst, ch)
+	}
+	onlyNext, ch := EnsureSupportPromptSchedule(Config{SupportPromptInstalledAt: 0, SupportPromptNextAt: base.Add(20 * 24 * time.Hour).Unix()}, base)
+	if !ch || onlyNext.SupportPromptInstalledAt != base.Unix() || onlyNext.SupportPromptNextAt != base.Add(20*24*time.Hour).Unix() {
+		t.Fatalf("expected missing installed_at set to now preserving valid next_at, got %+v changed=%v", onlyNext, ch)
+	}
+	if _, ch := EnsureSupportPromptSchedule(Config{SupportPromptInstalledAt: base.Unix(), SupportPromptNextAt: base.Add(94 * 24 * time.Hour).Unix()}, base); ch {
+		t.Fatal("expected +94d inside 95d buffer not to be clamped")
+	}
+	clamped96, ch := EnsureSupportPromptSchedule(Config{SupportPromptInstalledAt: base.Unix(), SupportPromptNextAt: base.Add(96 * 24 * time.Hour).Unix()}, base)
+	if !ch || clamped96.SupportPromptNextAt != base.Add(90*24*time.Hour).Unix() {
+		t.Fatalf("expected +96d clamped to +90d, got %+v changed=%v", clamped96, ch)
+	}
+
+	// LoadAndSyncStartup must preserve existing support prompt timestamps across restarts.
+	origQuery, origApply := queryAutoStart, applyAutoStart
+	defer func() {
+		queryAutoStart, applyAutoStart = origQuery, origApply
+	}()
+	queryAutoStart = func() (bool, error) { return true, nil }
+	applyAutoStart = func(bool) error { return nil }
+	synced, err := LoadAndSyncStartup(p)
+	if err != nil {
+		t.Fatalf("LoadAndSyncStartup failed: %v", err)
+	}
+	if synced.SupportPromptInstalledAt != afterChecked.SupportPromptInstalledAt || synced.SupportPromptNextAt != afterChecked.SupportPromptNextAt {
+		t.Fatalf("LoadAndSyncStartup lost support prompt timestamps: got %+v want %+v", synced, afterChecked)
 	}
 }

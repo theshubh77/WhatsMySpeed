@@ -177,6 +177,7 @@ func (w *SettingsWindow) syncAllControlAnimations(animate bool) {
 	if !animate {
 		w.tabEnterAnim.snap(1.0)
 		w.advancedAnim.snap(togglePosFromBool(w.customizeAdvancedOpen))
+		w.supportPromptAnim.snap(togglePosFromBool(w.supportPromptOpen))
 		w.tooltipAnim.snap(0.0)
 		w.fontScrollAnim.snap(float64(w.fontPickerScroll))
 		w.adapterScrollAnim.snap(float64(w.adapterPickerScroll))
@@ -386,6 +387,7 @@ func (w *SettingsWindow) hasActiveAnimations() bool {
 		w.pillSwitchAnim.animating ||
 		w.lockSwitchAnim.animating ||
 		w.advancedAnim.animating ||
+		w.supportPromptAnim.animating ||
 		w.tooltipAnim.animating ||
 		w.fontScrollAnim.animating ||
 		w.adapterScrollAnim.animating ||
