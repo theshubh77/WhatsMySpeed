@@ -1279,6 +1279,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		return 0
 
 	case wmLButtonUp:
+		prevPressedAct := w.pressedAct
 		w.setPressedTarget(actNone, "")
 		x := int32(int16(lParam & 0xFFFF))
 		y := int32(int16((lParam >> 16) & 0xFFFF))
@@ -1311,6 +1312,9 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			return 0
 		}
 		if ctrl := w.hitTestControl(x, y); ctrl != nil {
+			if ctrl.action == actSupportDismiss && prevPressedAct != actSupportDismiss {
+				return 0
+			}
 			w.handleControlAction(ctrl)
 		}
 		return 0

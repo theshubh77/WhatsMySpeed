@@ -37,8 +37,17 @@ func (w *SettingsWindow) isSpeedTestRunning() bool {
 	return running
 }
 
+func (w *SettingsWindow) isMinimized() bool {
+	if w.hwnd == 0 {
+		return false
+	}
+	iconic, _, _ := procIsIconic.Call(w.hwnd)
+	return iconic != 0
+}
+
 func (w *SettingsWindow) isSupportPromptBlocked() bool {
-	return w.pendingConfirm != confirmNone ||
+	return w.isMinimized() ||
+		w.pendingConfirm != confirmNone ||
 		w.fontPickerOpen ||
 		w.labelPickerOpen ||
 		w.adapterPickerOpen ||
@@ -179,6 +188,9 @@ func (w *SettingsWindow) drawSupportModal(
 ) {
 	if !w.supportPromptOpen {
 		return
+	}
+	if dpi == 0 {
+		dpi = 96
 	}
 	s := func(px int32) int32 { return scaleDPIInt(px, dpi) }
 
@@ -401,13 +413,27 @@ func (w *SettingsWindow) drawSupportModal(
 	footerMidY := divY + s(30)
 	padX := s(22)
 
+	// Footer right: Close pill button (measured first so checkbox label never overlaps on narrow viewports).
+	btnW := s(96)
+	btnH := s(34)
+	btnX := cardX + cardW - padX - btnW
+	btnY := footerMidY - btnH/2
+
 	// Footer left: checkbox "Don't show again for 90 days".
 	boxSz := s(16)
 	gap := s(8)
-	chkTextWFloat, _ := gpMeasureString(gfx, w.fontSmall, fmtTypo, supportPromptDontShow)
-	chkTextW := int32(math.Ceil(float64(chkTextWFloat)))
 	chkX := cardX + padX
 	chkY := footerMidY - boxSz/2
+	maxChkTextW := btnX - s(12) - (chkX + boxSz + gap)
+	if maxChkTextW < s(40) {
+		maxChkTextW = s(40)
+	}
+	chkLabel := fitTextToWidth(gfx, w.fontSmall, fmtTypo, supportPromptDontShow, float32(maxChkTextW))
+	chkTextWFloat, _ := gpMeasureString(gfx, w.fontSmall, fmtTypo, chkLabel)
+	chkTextW := int32(math.Ceil(float64(chkTextWFloat)))
+	if chkTextW > maxChkTextW {
+		chkTextW = maxChkTextW
+	}
 	chkCtrl := uiControl{
 		action:   actSupportDontShowToggle,
 		bounds:   rect{Left: chkX - s(4), Top: divY + s(8), Right: chkX + boxSz + gap + chkTextW + s(6), Bottom: cardY + cardH - s(8)},
@@ -439,18 +465,13 @@ func (w *SettingsWindow) drawSupportModal(
 	if w.supportPromptDontShow || controlMatches(w.hoveredAct, w.hoveredDataStr, actSupportDontShowToggle, "") {
 		chkTxtBr = bText
 	}
-	gpDrawString(gfx, w.fontSmall, fmtTypo, chkTxtBr, supportPromptDontShow, gpRectF{
+	gpDrawString(gfx, w.fontSmall, fmtTypo, chkTxtBr, chkLabel, gpRectF{
 		X:      float32(chkX + boxSz + gap),
 		Y:      float32(footerMidY - s(10)),
 		Width:  float32(chkTextW + s(4)),
 		Height: float32(s(20)),
 	})
 
-	// Footer right: Close pill button.
-	btnW := s(96)
-	btnH := s(34)
-	btnX := cardX + cardW - padX - btnW
-	btnY := footerMidY - btnH/2
 	closeBtnCtrl := uiControl{
 		action: actSupportClose,
 		bounds: rect{Left: btnX, Top: btnY, Right: btnX + btnW, Bottom: btnY + btnH},

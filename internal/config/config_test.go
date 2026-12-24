@@ -569,4 +569,36 @@ func TestSupportPromptSchedulingAndPersistence(t *testing.T) {
 	if loaded.SupportPromptInstalledAt != afterChecked.SupportPromptInstalledAt || loaded.SupportPromptNextAt != afterChecked.SupportPromptNextAt {
 		t.Fatalf("round-trip mismatch: got %+v want %+v", loaded, afterChecked)
 	}
+
+	// Partial corruption and boundary cases for EnsureSupportPromptSchedule.
+	onlyInst, ch := EnsureSupportPromptSchedule(Config{SupportPromptInstalledAt: base.Unix(), SupportPromptNextAt: 0}, base)
+	if !ch || onlyInst.SupportPromptInstalledAt != base.Unix() || onlyInst.SupportPromptNextAt != base.Add(7*24*time.Hour).Unix() {
+		t.Fatalf("expected missing next_at initialized to +7d preserving installed_at, got %+v changed=%v", onlyInst, ch)
+	}
+	onlyNext, ch := EnsureSupportPromptSchedule(Config{SupportPromptInstalledAt: 0, SupportPromptNextAt: base.Add(20 * 24 * time.Hour).Unix()}, base)
+	if !ch || onlyNext.SupportPromptInstalledAt != base.Unix() || onlyNext.SupportPromptNextAt != base.Add(20*24*time.Hour).Unix() {
+		t.Fatalf("expected missing installed_at set to now preserving valid next_at, got %+v changed=%v", onlyNext, ch)
+	}
+	if _, ch := EnsureSupportPromptSchedule(Config{SupportPromptInstalledAt: base.Unix(), SupportPromptNextAt: base.Add(94 * 24 * time.Hour).Unix()}, base); ch {
+		t.Fatal("expected +94d inside 95d buffer not to be clamped")
+	}
+	clamped96, ch := EnsureSupportPromptSchedule(Config{SupportPromptInstalledAt: base.Unix(), SupportPromptNextAt: base.Add(96 * 24 * time.Hour).Unix()}, base)
+	if !ch || clamped96.SupportPromptNextAt != base.Add(90*24*time.Hour).Unix() {
+		t.Fatalf("expected +96d clamped to +90d, got %+v changed=%v", clamped96, ch)
+	}
+
+	// LoadAndSyncStartup must preserve existing support prompt timestamps across restarts.
+	origQuery, origApply := queryAutoStart, applyAutoStart
+	defer func() {
+		queryAutoStart, applyAutoStart = origQuery, origApply
+	}()
+	queryAutoStart = func() (bool, error) { return true, nil }
+	applyAutoStart = func(bool) error { return nil }
+	synced, err := LoadAndSyncStartup(p)
+	if err != nil {
+		t.Fatalf("LoadAndSyncStartup failed: %v", err)
+	}
+	if synced.SupportPromptInstalledAt != afterChecked.SupportPromptInstalledAt || synced.SupportPromptNextAt != afterChecked.SupportPromptNextAt {
+		t.Fatalf("LoadAndSyncStartup lost support prompt timestamps: got %+v want %+v", synced, afterChecked)
+	}
 }
