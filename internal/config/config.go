@@ -66,6 +66,11 @@ const (
 	ValueAnimSlideDown ValueAnimation = "slide_down"
 	ValueAnimSmart     ValueAnimation = "smart"
 	ValueAnimRoll      ValueAnimation = "roll"
+	ValueAnimWave      ValueAnimation = "wave"
+	ValueAnimCascade   ValueAnimation = "cascade"
+	ValueAnimShutter   ValueAnimation = "shutter"
+	ValueAnimGlow      ValueAnimation = "glow"
+	ValueAnimScramble  ValueAnimation = "scramble"
 )
 
 // LabelStyle controls how upload and download indicators are rendered on the taskbar.
@@ -306,7 +311,8 @@ func NormalizeSampleRateSec(sec int) int {
 // ValidValueAnimation reports whether anim is one of the supported taskbar value transition modes.
 func ValidValueAnimation(anim ValueAnimation) bool {
 	switch anim {
-	case ValueAnimOff, ValueAnimFade, ValueAnimSlideUp, ValueAnimSlideDown, ValueAnimSmart, ValueAnimRoll:
+	case ValueAnimOff, ValueAnimFade, ValueAnimSlideUp, ValueAnimSlideDown, ValueAnimSmart, ValueAnimRoll,
+		ValueAnimWave, ValueAnimCascade, ValueAnimShutter, ValueAnimGlow, ValueAnimScramble:
 		return true
 	default:
 		return false

@@ -288,6 +288,11 @@ func allValueAnimSpecs() []valueAnimSpec {
 		{anim: config.ValueAnimSlideDown, label: "Slide Down", shortLabel: "Slide Dn", description: "Old value drops out while the new value glides down"},
 		{anim: config.ValueAnimSmart, label: "Smart Flip", shortLabel: "Smart", description: "Slides up when speed rises and down when speed drops"},
 		{anim: config.ValueAnimRoll, label: "Count Roll", shortLabel: "Roll", description: "Smoothly counts up or down between speed readings"},
+		{anim: config.ValueAnimWave, label: "Wave Reveal", shortLabel: "Wave", description: "Sweeps left-to-right with a soft accent shimmer"},
+		{anim: config.ValueAnimCascade, label: "Digit Ripple", shortLabel: "Ripple", description: "Changed digits glide in sequentially left-to-right"},
+		{anim: config.ValueAnimShutter, label: "Split Shutter", shortLabel: "Shutter", description: "Parts from center to reveal the updated reading"},
+		{anim: config.ValueAnimGlow, label: "Glow Pulse", shortLabel: "Glow", description: "Crossfades with a soft luminous color pulse"},
+		{anim: config.ValueAnimScramble, label: "Scramble", shortLabel: "Scramble", description: "Briefly cycles changed digits before locking on"},
 	}
 }
 
@@ -1861,7 +1866,11 @@ func (w *SettingsWindow) drawValueAnimPickerPopover(
 	if popW < s(300) {
 		popW = s(300)
 	}
-	desiredH := int32(len(specs))*rowH + pad*2 + hintH
+	visibleCap := len(specs)
+	if visibleCap > 7 {
+		visibleCap = 7
+	}
+	desiredH := int32(visibleCap)*rowH + pad*2 + hintH
 	popX, popY, above, popH := computeStablePopoverPlacement(
 		w.valueAnimTriggerBounds, popW, desiredH, winW, winH, s(14), s(12), s(6),
 		w.valueAnimSideLocked, w.valueAnimOpenAbove,

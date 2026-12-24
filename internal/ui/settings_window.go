@@ -1761,7 +1761,14 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 			w.valueAnimPickerOpen = true
 			w.valueAnimSideLocked = false
 			w.valueAnimPickerScroll = 0
-			w.valueAnimScrollAnim.snap(0)
+			normCur := config.NormalizeValueAnimation(cfg.ValueAnimation)
+			for idx, sp := range allValueAnimSpecs() {
+				if sp.anim == normCur && idx > 5 {
+					w.valueAnimPickerScroll = idx - 5
+					break
+				}
+			}
+			w.valueAnimScrollAnim.snap(float64(w.valueAnimPickerScroll))
 			w.hoveredValueAnimIdx = -1
 		}
 		w.invalidate()

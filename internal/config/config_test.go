@@ -431,7 +431,10 @@ func TestSampleRateAndValueAnimationDefaultsAndMigration(t *testing.T) {
 	}
 
 	// Valid round-trip for every supported sample rate and animation mode.
-	anims := []ValueAnimation{ValueAnimOff, ValueAnimFade, ValueAnimSlideUp, ValueAnimSlideDown, ValueAnimSmart, ValueAnimRoll}
+	anims := []ValueAnimation{
+		ValueAnimOff, ValueAnimFade, ValueAnimSlideUp, ValueAnimSlideDown, ValueAnimSmart, ValueAnimRoll,
+		ValueAnimWave, ValueAnimCascade, ValueAnimShutter, ValueAnimGlow, ValueAnimScramble,
+	}
 	rates := []int{1, 2, 3, 5}
 	for i, anim := range anims {
 		rate := rates[i%len(rates)]
