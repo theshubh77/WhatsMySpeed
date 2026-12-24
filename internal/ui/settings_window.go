@@ -34,7 +34,7 @@ const (
 	baseWindowW        = 636
 	baseWindowH        = 668
 	timerAnimID        = 10
-	animIntervalMs     = 16
+	animIntervalMs     = 10
 	switchAnimDuration = 0.16
 )
 
@@ -110,6 +110,7 @@ const (
 	actValueAnimDropdown
 	actValueAnimOption
 	actValueAnimDropdownDismiss
+	actValueAnimScrollbar
 	actPosTray
 	actPosLeft
 	actPosCustom
@@ -306,6 +307,8 @@ type SettingsWindow struct {
 	adapterOpenAbove      bool
 	valueAnimPickerOpen   bool
 	valueAnimTriggerBounds rect
+	valueAnimScrollTrack  rect
+	valueAnimScrollDragging bool
 	hoveredValueAnimIdx   int
 	valueAnimPickerScroll int
 	valueAnimScrollAnim   dropdownScrollState
@@ -313,6 +316,28 @@ type SettingsWindow struct {
 	valueAnimPickerTotal  int
 	valueAnimSideLocked   bool
 	valueAnimOpenAbove    bool
+
+	previewAnimActive  bool
+	previewAnimType    config.ValueAnimation
+	previewAnimStart   time.Time
+	previewAnimPos     float64
+	previewAnimFlip    bool
+	previewPrevUpBps   float64
+	previewPrevDnBps   float64
+	previewNextUpBps   float64
+	previewNextDnBps   float64
+	previewPrevUpFmt   network.FormattedSpeed
+	previewPrevDnFmt   network.FormattedSpeed
+	previewNextUpFmt   network.FormattedSpeed
+	previewNextDnFmt   network.FormattedSpeed
+	previewHasLast     bool
+	previewLastUpBps   float64
+	previewLastDnBps   float64
+	previewLastUpFmt   network.FormattedSpeed
+	previewLastDnFmt   network.FormattedSpeed
+	previewLastScale   config.SpeedScale
+	previewLastDec     config.SpeedDecimals
+	previewLastUnit    config.SpeedUnit
 	previewBgOverride     int
 	labelArrowCache       []labelArrowBitmapPair
 	customizeAdvancedOpen bool
@@ -569,11 +594,142 @@ func (w *SettingsWindow) RefreshAppearance() {
 	}
 }
 
-// NotifySampleUpdated refreshes the live header readout when the window is visible.
+// NotifySampleUpdated refreshes the live header readout and drives Live Preview animations when visible.
 func (w *SettingsWindow) NotifySampleUpdated() {
-	if w.isVisible() {
-		w.invalidate()
+	if !w.isVisible() {
+		return
 	}
+	w.syncPreviewAnimationOnSample()
+	w.invalidate()
+}
+
+func (w *SettingsWindow) stopPreviewAnim() {
+	w.previewAnimActive = false
+	w.previewAnimPos = 1.0
+}
+
+func (w *SettingsWindow) currentPreviewSampleBps() (dlBps, ulBps float64) {
+	if w.app != nil && (w.app.currentSample.DownloadBytesPerSec > 0 || w.app.currentSample.UploadBytesPerSec > 0) {
+		return w.app.currentSample.DownloadBytesPerSec, w.app.currentSample.UploadBytesPerSec
+	}
+	return 24_800_000.0, 6_400_000.0
+}
+
+func (w *SettingsWindow) syncPreviewAnimationOnSample() {
+	if w.app == nil {
+		return
+	}
+	cfg := w.app.cfg
+	dlBps, ulBps := w.currentPreviewSampleBps()
+	dlFmt := w.app.formatRate(dlBps)
+	ulFmt := w.app.formatRate(ulBps)
+	anim := config.NormalizeValueAnimation(cfg.ValueAnimation)
+
+	sameFmtOpts := w.previewHasLast &&
+		w.previewLastScale == cfg.SpeedScale &&
+		w.previewLastDec == cfg.SpeedDecimals &&
+		w.previewLastUnit == cfg.SpeedUnit
+	canAnimate := w.activeTab == tabCustomize &&
+		cfg.DisplayMode != config.ModeHide &&
+		anim != config.ValueAnimOff &&
+		sameFmtOpts
+
+	if canAnimate {
+		upChg := ulFmt != w.previewLastUpFmt
+		dnChg := dlFmt != w.previewLastDnFmt
+		if cfg.DisplayMode == config.ModeDownload {
+			upChg = false
+		} else if cfg.DisplayMode == config.ModeUpload {
+			dnChg = false
+		}
+		if upChg || dnChg {
+			w.previewAnimType = anim
+			w.previewPrevUpBps = w.previewLastUpBps
+			w.previewPrevDnBps = w.previewLastDnBps
+			w.previewPrevUpFmt = w.previewLastUpFmt
+			w.previewPrevDnFmt = w.previewLastDnFmt
+			w.previewNextUpBps = ulBps
+			w.previewNextDnBps = dlBps
+			w.previewNextUpFmt = ulFmt
+			w.previewNextDnFmt = dlFmt
+			w.previewAnimStart = time.Now()
+			w.previewAnimPos = 0.0
+			w.previewAnimActive = true
+			w.startAnimTimer()
+		}
+	}
+
+	w.previewLastUpBps = ulBps
+	w.previewLastDnBps = dlBps
+	w.previewLastUpFmt = ulFmt
+	w.previewLastDnFmt = dlFmt
+	w.previewLastScale = cfg.SpeedScale
+	w.previewLastDec = cfg.SpeedDecimals
+	w.previewLastUnit = cfg.SpeedUnit
+	w.previewHasLast = true
+}
+
+func (w *SettingsWindow) triggerPreviewAnimationDemo(anim config.ValueAnimation) {
+	if w.app == nil {
+		return
+	}
+	norm := config.NormalizeValueAnimation(anim)
+	if norm == config.ValueAnimOff || w.app.cfg.DisplayMode == config.ModeHide {
+		w.stopPreviewAnim()
+		return
+	}
+	toDl, toUl := w.currentPreviewSampleBps()
+	// Alternate rise/drop deltas on repeat picks so Smart Flip clearly demonstrates both directions.
+	w.previewAnimFlip = !w.previewAnimFlip
+	fromDl := toDl * 0.38
+	fromUl := toUl * 0.42
+	if w.previewAnimFlip {
+		fromDl = toDl * 1.72
+		fromUl = toUl * 1.65
+	}
+	if fromDl < 1_000_000 {
+		fromDl = 4_200_000
+	}
+	if fromUl < 400_000 {
+		fromUl = 1_800_000
+	}
+	w.previewAnimType = norm
+	w.previewPrevDnBps = fromDl
+	w.previewPrevUpBps = fromUl
+	w.previewPrevDnFmt = w.app.formatRate(fromDl)
+	w.previewPrevUpFmt = w.app.formatRate(fromUl)
+	w.previewNextDnBps = toDl
+	w.previewNextUpBps = toUl
+	w.previewNextDnFmt = w.app.formatRate(toDl)
+	w.previewNextUpFmt = w.app.formatRate(toUl)
+	if w.previewPrevDnFmt == w.previewNextDnFmt {
+		alt := toDl * 2.4
+		if alt < 12_500_000 {
+			alt = 12_500_000
+		}
+		w.previewPrevDnBps = alt
+		w.previewPrevDnFmt = w.app.formatRate(alt)
+	}
+	if w.previewPrevUpFmt == w.previewNextUpFmt {
+		alt := toUl * 2.4
+		if alt < 3_600_000 {
+			alt = 3_600_000
+		}
+		w.previewPrevUpBps = alt
+		w.previewPrevUpFmt = w.app.formatRate(alt)
+	}
+	w.previewAnimStart = time.Now()
+	w.previewAnimPos = 0.0
+	w.previewAnimActive = true
+	w.previewLastDnBps = toDl
+	w.previewLastUpBps = toUl
+	w.previewLastDnFmt = w.previewNextDnFmt
+	w.previewLastUpFmt = w.previewNextUpFmt
+	w.previewLastScale = w.app.cfg.SpeedScale
+	w.previewLastDec = w.app.cfg.SpeedDecimals
+	w.previewLastUnit = w.app.cfg.SpeedUnit
+	w.previewHasLast = true
+	w.startAnimTimer()
 }
 
 // CancelSpeedTest stops any active background speed test.
@@ -588,6 +744,7 @@ func (w *SettingsWindow) CancelSpeedTest() {
 
 // Destroy releases window handles and GDI/GDI+ resources.
 func (w *SettingsWindow) Destroy() {
+	w.stopPreviewAnim()
 	w.stopAnimTimer()
 	w.CancelSpeedTest()
 	w.releaseDrawResources()
@@ -910,6 +1067,10 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			w.scrollAdapterPickerToY(y)
 			return 0
 		}
+		if w.valueAnimScrollDragging {
+			w.scrollValueAnimPickerToY(y)
+			return 0
+		}
 		if w.pageScrollDragging {
 			w.scrollPageToY(y)
 			return 0
@@ -974,7 +1135,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		return 0
 
 	case wmSetCursor:
-		if loWord(lParam) == 1 && ((w.hoveredAct != actNone && w.hoveredAct != actConfirmDismiss) || w.activeSlider != actNone || w.fontScrollDragging || w.adapterScrollDragging || w.pageScrollDragging) {
+		if loWord(lParam) == 1 && ((w.hoveredAct != actNone && w.hoveredAct != actConfirmDismiss) || w.activeSlider != actNone || w.fontScrollDragging || w.adapterScrollDragging || w.valueAnimScrollDragging || w.pageScrollDragging) {
 			hHand, _, _ := procLoadCursorW.Call(0, idcHand)
 			if hHand != 0 {
 				_, _, _ = procSetCursor.Call(hHand)
@@ -1006,6 +1167,13 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 				w.adapterScrollTrack = ctrl.bounds
 				_, _, _ = procSetCapture.Call(w.hwnd)
 				w.scrollAdapterPickerToY(y)
+				return 0
+			}
+			if ctrl.action == actValueAnimScrollbar {
+				w.valueAnimScrollDragging = true
+				w.valueAnimScrollTrack = ctrl.bounds
+				_, _, _ = procSetCapture.Call(w.hwnd)
+				w.scrollValueAnimPickerToY(y)
 				return 0
 			}
 			if ctrl.action == actPageScrollbar {
@@ -1042,6 +1210,11 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 			_, _, _ = procReleaseCapture.Call()
 			return 0
 		}
+		if w.valueAnimScrollDragging {
+			w.valueAnimScrollDragging = false
+			_, _, _ = procReleaseCapture.Call()
+			return 0
+		}
 		if w.pageScrollDragging {
 			w.pageScrollDragging = false
 			_, _, _ = procReleaseCapture.Call()
@@ -1061,6 +1234,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		}
 		w.fontScrollDragging = false
 		w.adapterScrollDragging = false
+		w.valueAnimScrollDragging = false
 		w.pageScrollDragging = false
 		w.setPressedTarget(actNone, "")
 		return 0
@@ -1261,7 +1435,9 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.adapterSideLocked = false
 		w.adapterChoices = nil
 		w.valueAnimPickerOpen = false
+		w.valueAnimScrollDragging = false
 		w.valueAnimSideLocked = false
+		w.stopPreviewAnim()
 		w.pageScrollDragging = false
 		w.pendingConfirm = confirmNone
 		w.syncAllControlAnimations(false)
@@ -1419,8 +1595,33 @@ func (w *SettingsWindow) closeAdapterPicker() {
 func (w *SettingsWindow) closeValueAnimPicker() {
 	w.valueAnimPickerOpen = false
 	w.valueAnimSideLocked = false
+	w.valueAnimScrollDragging = false
 	w.hoveredValueAnimIdx = -1
 	w.valueAnimScrollAnim.snap(float64(w.valueAnimPickerScroll))
+}
+
+func (w *SettingsWindow) scrollValueAnimPickerToY(y int32) {
+	if w.valueAnimScrollTrack.Empty() {
+		return
+	}
+	maxScroll := fontPickerMaxScroll(w.valueAnimPickerTotal, w.valueAnimPickerVisible)
+	if maxScroll <= 0 {
+		w.valueAnimPickerScroll = 0
+		w.valueAnimScrollAnim.snap(0)
+		return
+	}
+	t := float64(y-w.valueAnimScrollTrack.Top) / float64(w.valueAnimScrollTrack.Height())
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	target := math.Round(t * float64(maxScroll))
+	next := int(target)
+	w.valueAnimPickerScroll = next
+	w.valueAnimScrollAnim.snap(target)
+	w.hoveredValueAnimIdx = -1
+	w.invalidate()
 }
 
 func (w *SettingsWindow) scrollValueAnimPickerByDelta(delta float64) {
@@ -1625,9 +1826,11 @@ func (w *SettingsWindow) handleControlAction(c *uiControl) {
 			return
 		case actValueAnimOption:
 			cfg := w.app.cfg
-			cfg.ValueAnimation = config.NormalizeValueAnimation(config.ValueAnimation(c.dataStr))
+			anim := config.NormalizeValueAnimation(config.ValueAnimation(c.dataStr))
+			cfg.ValueAnimation = anim
 			w.closeValueAnimPicker()
 			w.app.ApplyConfig(cfg)
+			w.triggerPreviewAnimationDemo(anim)
 			w.invalidate()
 			return
 		case actDownloadColorOption:
@@ -1655,6 +1858,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.closeLabelPicker()
 		w.closeAdapterPicker()
 		w.closeValueAnimPicker()
+		w.stopPreviewAnim()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabGeneral {
 			w.activeTab = tabGeneral
@@ -1678,6 +1882,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.closeLabelPicker()
 		w.closeAdapterPicker()
 		w.closeValueAnimPicker()
+		w.stopPreviewAnim()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabPosition {
 			w.activeTab = tabPosition
@@ -1690,6 +1895,7 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 		w.closeLabelPicker()
 		w.closeAdapterPicker()
 		w.closeValueAnimPicker()
+		w.stopPreviewAnim()
 		w.pendingConfirm = confirmNone
 		if w.activeTab != tabAbout {
 			w.activeTab = tabAbout
@@ -1763,8 +1969,8 @@ func (w *SettingsWindow) handleAction(act controlAction) {
 			w.valueAnimPickerScroll = 0
 			normCur := config.NormalizeValueAnimation(cfg.ValueAnimation)
 			for idx, sp := range allValueAnimSpecs() {
-				if sp.anim == normCur && idx > 5 {
-					w.valueAnimPickerScroll = idx - 5
+				if sp.anim == normCur && idx >= 7 {
+					w.valueAnimPickerScroll = idx - 6
 					break
 				}
 			}
@@ -2350,6 +2556,21 @@ func (w *SettingsWindow) stepAnimation() {
 	adapterScrollDone := w.adapterScrollAnim.step(dt)
 	labelScrollDone := w.labelScrollAnim.step(dt)
 	valueAnimScrollDone := w.valueAnimScrollAnim.step(dt)
+	previewAnimDone := true
+	if w.previewAnimActive {
+		dur := valueAnimDuration(w.previewAnimType)
+		if dur <= 0 || w.activeTab != tabCustomize || (w.app != nil && w.app.cfg.DisplayMode == config.ModeHide) {
+			w.stopPreviewAnim()
+		} else {
+			u := float64(time.Since(w.previewAnimStart)) / float64(dur)
+			if u >= 1.0 || u < 0 {
+				w.stopPreviewAnim()
+			} else {
+				w.previewAnimPos = clamp01(u)
+				previewAnimDone = false
+			}
+		}
+	}
 	hoverDone := w.hoverFade.step(dt)
 	prevHoverDone := w.prevHoverFade.step(dt)
 	if prevHoverDone && w.prevHoverFade.pos <= 0.001 {
@@ -2377,7 +2598,7 @@ func (w *SettingsWindow) stepAnimation() {
 		w.animGaugeFrac = targetFrac
 		w.animDisplay = targetVal
 	}
-	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && advDone && tipDone && fontScrollDone && adapterScrollDone && labelScrollDone && valueAnimScrollDone && hoverDone && prevHoverDone && pressDone {
+	if gaugeDone && switchDone && themeDone && navDone && enterDone && histDone && pillDone && lockDone && advDone && tipDone && fontScrollDone && adapterScrollDone && labelScrollDone && valueAnimScrollDone && previewAnimDone && hoverDone && prevHoverDone && pressDone {
 		w.stopAnimTimer()
 	}
 	w.invalidate()
@@ -3767,6 +3988,7 @@ func (w *SettingsWindow) applyConfirmedAction(kind confirmKind) {
 		w.closeLabelPicker()
 		w.closeAdapterPicker()
 		w.closeValueAnimPicker()
+		w.stopPreviewAnim()
 		w.setCustomizeAdvancedOpen(false, false)
 		w.app.ApplyConfig(cfg)
 	}

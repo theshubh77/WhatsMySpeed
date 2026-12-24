@@ -4058,6 +4058,7 @@ func TestAdapterSelectionUIAndHistoryBadge(t *testing.T) {
 	}
 
 	sw.setCustomizeAdvancedOpen(true, false)
+	sw.pageScroll[tabCustomize] = 180
 	sw.adapterChoices = []network.AdapterInfo{
 		{GUID: "{1111-ETH}", Alias: "Ethernet", Description: "Intel I225-V", Connected: true, IsVirtualOrVPN: false},
 		{GUID: "{2222-VPN}", Alias: "WireGuard", Description: "WireGuard Tunnel", Connected: true, IsVirtualOrVPN: true},
@@ -4343,6 +4344,25 @@ func TestSampleRateAndValueAnimationBehavior(t *testing.T) {
 		}
 	}
 
+	// Verify logical order inside Advanced: Lock Unit -> Decimals -> Refresh -> Animation -> Adapter.
+	findTop := func(act controlAction) int32 {
+		for _, c := range sw.controls {
+			if c.action == act {
+				return c.bounds.Top
+			}
+		}
+		return -1
+	}
+	yScale := findTop(actScaleAuto)
+	yDec := findTop(actDecAuto)
+	yRefresh := findTop(actSampleRate1)
+	yAnim := findTop(actValueAnimDropdown)
+	yAdapter := findTop(actAdapterDropdown)
+	if !(yScale >= 0 && yScale < yDec && yDec < yRefresh && yRefresh < yAnim && yAnim < yAdapter) {
+		t.Fatalf("unexpected Advanced row order: LockUnit=%d Decimals=%d Refresh=%d Animation=%d Adapter=%d",
+			yScale, yDec, yRefresh, yAnim, yAdapter)
+	}
+
 	// Default sample interval and summary.
 	if app.sampleIntervalMs() != 1000 {
 		t.Fatalf("default sampleIntervalMs = %d, want 1000", app.sampleIntervalMs())
@@ -4351,15 +4371,49 @@ func TestSampleRateAndValueAnimationBehavior(t *testing.T) {
 		t.Fatalf("default summary = %q, want Auto", got)
 	}
 
-	// Open Animation dropdown, verify tooltip suppression, capped visible rows, and scrolling.
+	// Verify exact display labels appear in the Advanced summary (no abbreviations).
+	for _, tc := range []struct {
+		anim config.ValueAnimation
+		want string
+	}{
+		{config.ValueAnimFade, "Crossfade"},
+		{config.ValueAnimSlideUp, "Slide Up"},
+		{config.ValueAnimSlideDown, "Slide Down"},
+		{config.ValueAnimSmart, "Smart Flip"},
+		{config.ValueAnimRoll, "Count Roll"},
+		{config.ValueAnimWave, "Wave Reveal"},
+		{config.ValueAnimCascade, "Digit Ripple"},
+		{config.ValueAnimShutter, "Split Shutter"},
+		{config.ValueAnimGlow, "Glow Pulse"},
+		{config.ValueAnimScramble, "Scramble"},
+	} {
+		tmpCfg := config.Default()
+		tmpCfg.ValueAnimation = tc.anim
+		if got := formatAdvancedUnitSummary(tmpCfg); got != tc.want {
+			t.Fatalf("summary for %q = %q, want exact %q", tc.anim, got, tc.want)
+		}
+	}
+
+	// Open Animation dropdown, verify tooltip suppression, capped visible rows, draggable scrollbar, and scrolling.
 	sw.handleAction(actValueAnimDropdown)
 	if !sw.valueAnimPickerOpen || !sw.tooltipSuppressed() {
 		t.Fatal("expected Animation popover open and tooltips suppressed")
 	}
 	sw.hoveredValueAnimIdx = 4
-	render(false, "anim11_popover_top_dark.png")
+	render(false, "anim_ordered_popover_dark.png")
 	if sw.valueAnimPickerVisible > 7 || sw.valueAnimPickerTotal != len(allValueAnimSpecs()) {
 		t.Fatalf("unexpected visible/total rows: vis=%d total=%d want total=%d", sw.valueAnimPickerVisible, sw.valueAnimPickerTotal, len(allValueAnimSpecs()))
+	}
+	if !hasControl(actValueAnimScrollbar) || sw.valueAnimScrollTrack.Empty() {
+		t.Fatal("expected draggable actValueAnimScrollbar when Animation list overflows")
+	}
+	sw.scrollValueAnimPickerToY(sw.valueAnimScrollTrack.Bottom)
+	if sw.valueAnimPickerScroll != len(allValueAnimSpecs())-sw.valueAnimPickerVisible {
+		t.Fatalf("expected scroll at bottom=%d, got %d", len(allValueAnimSpecs())-sw.valueAnimPickerVisible, sw.valueAnimPickerScroll)
+	}
+	sw.scrollValueAnimPickerToY(sw.valueAnimScrollTrack.Top)
+	if sw.valueAnimPickerScroll != 0 {
+		t.Fatalf("expected scroll at top=0, got %d", sw.valueAnimPickerScroll)
 	}
 	optCount := 0
 	var smartCtrl uiControl
@@ -4378,7 +4432,7 @@ func TestSampleRateAndValueAnimationBehavior(t *testing.T) {
 	// Scroll to bottom and verify Scramble is visible and selectable.
 	sw.valueAnimScrollAnim.snap(float64(len(allValueAnimSpecs())))
 	sw.hoveredValueAnimIdx = 10
-	render(true, "anim11_popover_scrolled_light.png")
+	render(true, "anim_ordered_popover_light.png")
 	var scrambleFound bool
 	for _, c := range sw.controls {
 		if c.action == actValueAnimOption && c.dataStr == string(config.ValueAnimScramble) {
@@ -4391,22 +4445,68 @@ func TestSampleRateAndValueAnimationBehavior(t *testing.T) {
 	}
 	sw.valueAnimScrollAnim.snap(0)
 
-	// Select Smart Flip and 3s sample rate.
+	// Selecting Smart Flip triggers Live Preview demo animation immediately and shows exact summary label.
 	sw.handleControlAction(&smartCtrl)
+	if !sw.previewAnimActive || !sw.hasActiveAnimations() || sw.previewAnimType != config.ValueAnimSmart {
+		t.Fatalf("expected Live Preview demo animation started for Smart Flip: active=%v type=%q", sw.previewAnimActive, sw.previewAnimType)
+	}
 	sw.handleAction(actSampleRate3)
 	if sw.valueAnimPickerOpen || app.cfg.ValueAnimation != config.ValueAnimSmart || app.cfg.SampleRateSec != 3 {
 		t.Fatalf("unexpected state after selection: open=%v anim=%q rate=%d", sw.valueAnimPickerOpen, app.cfg.ValueAnimation, app.cfg.SampleRateSec)
 	}
-	if got := formatAdvancedUnitSummary(app.cfg); got != "3s, Smart" {
-		t.Fatalf("summary = %q, want '3s, Smart'", got)
+	if got := formatAdvancedUnitSummary(app.cfg); got != "3s, Smart Flip" {
+		t.Fatalf("summary = %q, want '3s, Smart Flip'", got)
 	}
-	render(true, "anim_advanced_open_light.png")
+	sw.previewAnimPos = 0.42
+	render(true, "anim_ordered_light.png")
+	sw.stopPreviewAnim()
 
-	// Open popover in light theme with Scramble selected; auto-scroll should reveal it.
+	// Crossfade shows exact "Crossfade" label in the Advanced header (not "Fade").
+	app.cfg.ValueAnimation = config.ValueAnimFade
+	app.cfg.SampleRateSec = 1
+	if got := formatAdvancedUnitSummary(app.cfg); got != "Crossfade" {
+		t.Fatalf("expected exact 'Crossfade' summary, got %q", got)
+	}
+	render(false, "anim_crossfade_dark.png")
+	app.cfg.ValueAnimation = config.ValueAnimSmart
+	app.cfg.SampleRateSec = 3
+
+	// Live sample updates trigger Live Preview animation on Customize tab.
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 12_000_000, UploadBytesPerSec: 1_200_000}
+	sw.syncPreviewAnimationOnSample()
+	sw.stopPreviewAnim()
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 48_000_000, UploadBytesPerSec: 6_400_000}
+	sw.syncPreviewAnimationOnSample()
+	if !sw.previewAnimActive || sw.previewAnimType != config.ValueAnimSmart {
+		t.Fatalf("expected Live Preview animation on sample update: active=%v type=%q", sw.previewAnimActive, sw.previewAnimType)
+	}
+	sw.stopPreviewAnim()
+
+	// Verify Live Preview renders cleanly mid-animation across all 10 non-off modes.
+	for _, anim := range []config.ValueAnimation{
+		config.ValueAnimFade, config.ValueAnimSlideUp, config.ValueAnimSlideDown, config.ValueAnimSmart, config.ValueAnimRoll,
+		config.ValueAnimWave, config.ValueAnimCascade, config.ValueAnimShutter, config.ValueAnimGlow, config.ValueAnimScramble,
+	} {
+		app.cfg.ValueAnimation = anim
+		sw.triggerPreviewAnimationDemo(anim)
+		sw.previewAnimPos = 0.46
+		render(false, "")
+		sw.stopPreviewAnim()
+	}
+	app.cfg.ValueAnimation = config.ValueAnimSmart
+
+	// Open popover with Scramble selected; auto-scroll should reveal it.
 	app.cfg.ValueAnimation = config.ValueAnimScramble
 	sw.handleAction(actValueAnimDropdown)
 	if sw.valueAnimPickerScroll <= 0 {
 		t.Fatalf("expected auto-scroll when opening dropdown with Scramble selected, got %d", sw.valueAnimPickerScroll)
+	}
+	sw.closeValueAnimPicker()
+	// Wave Reveal (index 6) fits in the initial 7-row viewport without unnecessary scrolling.
+	app.cfg.ValueAnimation = config.ValueAnimWave
+	sw.handleAction(actValueAnimDropdown)
+	if sw.valueAnimPickerScroll != 0 {
+		t.Fatalf("expected Wave Reveal (index 6) at scroll=0, got %d", sw.valueAnimPickerScroll)
 	}
 	sw.closeValueAnimPicker()
 	app.cfg.ValueAnimation = config.ValueAnimSmart
@@ -4481,8 +4581,8 @@ func TestSampleRateAndValueAnimationBehavior(t *testing.T) {
 	if valueGlowColor(baseCol, accentCol, 0) != baseCol || valueGlowColor(baseCol, accentCol, 1) != baseCol || valueGlowColor(baseCol, accentCol, 0.25) == baseCol {
 		t.Fatalf("unexpected glow color curve")
 	}
-	if got := valueScrambleText("12.3", "12.8", 0.35); !strings.HasPrefix(got, "12.") || len(got) != 4 {
-		t.Fatalf("expected scramble to preserve matching prefix '12.', got %q", got)
+	if got := valueScrambleText("12.3", "12.8", 0.35); !strings.HasPrefix(got, "12.") || len(got) != 4 || got == "12.8" {
+		t.Fatalf("expected scramble to preserve matching prefix '12.' and cycle last digit, got %q", got)
 	}
 	if got := valueScrambleText("12.3", "98.7", 1.0); got != "98.7" {
 		t.Fatalf("expected scramble at u=1 to lock exact target '98.7', got %q", got)
@@ -4494,6 +4594,17 @@ func TestSampleRateAndValueAnimationBehavior(t *testing.T) {
 	up1 := network.FormattedSpeed{Value: "2.8", Unit: "MB/s"}
 	dn1 := network.FormattedSpeed{Value: "9.1", Unit: "MB/s"}
 	now := time.Now()
+
+	// Verify Cascade handles shrinking strings ("104.2" -> "8.4") without panicking.
+	app.cfg.ValueAnimation = config.ValueAnimCascade
+	app.beginValueFadeIfChanged(true, up0, network.FormattedSpeed{Value: "104.2", Unit: "MB/s"}, up0, network.FormattedSpeed{Value: "8.4", Unit: "MB/s"}, 1.2e6, 104.2e6, 1.2e6, 8.4e6, true, now)
+	app.valueFadePos = 0.3
+	var gfxShrink uintptr
+	if st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&gfxShrink))); st == 0 && gfxShrink != 0 {
+		app.drawOverlayContent(gfxShrink, up0, network.FormattedSpeed{Value: "8.4", Unit: "MB/s"})
+		_, _, _ = procGdipDeleteGraphics.Call(gfxShrink)
+	}
+	app.stopValueFade()
 
 	app.cfg.ValueAnimation = config.ValueAnimOff
 	if app.beginValueFadeIfChanged(true, up0, dn0, up1, dn1, 1.2e6, 4.5e6, 2.8e6, 9.1e6, true, now) || app.valueFadeActive {

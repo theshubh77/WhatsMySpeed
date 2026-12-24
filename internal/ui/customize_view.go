@@ -276,23 +276,22 @@ func (w *SettingsWindow) appendPopoverRowControl(c uiControl, clip rect) {
 type valueAnimSpec struct {
 	anim        config.ValueAnimation
 	label       string
-	shortLabel  string
 	description string
 }
 
 func allValueAnimSpecs() []valueAnimSpec {
 	return []valueAnimSpec{
-		{anim: config.ValueAnimOff, label: "Off (Instant)", shortLabel: "Off", description: "Instant updates with zero animation overhead (default)"},
-		{anim: config.ValueAnimFade, label: "Crossfade", shortLabel: "Fade", description: "Smooth overlapping dissolve between old and new values"},
-		{anim: config.ValueAnimSlideUp, label: "Slide Up", shortLabel: "Slide Up", description: "Old value rises out while the new value glides up"},
-		{anim: config.ValueAnimSlideDown, label: "Slide Down", shortLabel: "Slide Dn", description: "Old value drops out while the new value glides down"},
-		{anim: config.ValueAnimSmart, label: "Smart Flip", shortLabel: "Smart", description: "Slides up when speed rises and down when speed drops"},
-		{anim: config.ValueAnimRoll, label: "Count Roll", shortLabel: "Roll", description: "Smoothly counts up or down between speed readings"},
-		{anim: config.ValueAnimWave, label: "Wave Reveal", shortLabel: "Wave", description: "Sweeps left-to-right with a soft accent shimmer"},
-		{anim: config.ValueAnimCascade, label: "Digit Ripple", shortLabel: "Ripple", description: "Changed digits glide in sequentially left-to-right"},
-		{anim: config.ValueAnimShutter, label: "Split Shutter", shortLabel: "Shutter", description: "Parts from center to reveal the updated reading"},
-		{anim: config.ValueAnimGlow, label: "Glow Pulse", shortLabel: "Glow", description: "Crossfades with a soft luminous color pulse"},
-		{anim: config.ValueAnimScramble, label: "Scramble", shortLabel: "Scramble", description: "Briefly cycles changed digits before locking on"},
+		{anim: config.ValueAnimOff, label: "Off (Instant)", description: "Instant updates with zero animation overhead (default)"},
+		{anim: config.ValueAnimFade, label: "Crossfade", description: "Smooth overlapping dissolve between old and new values"},
+		{anim: config.ValueAnimSlideUp, label: "Slide Up", description: "Old value rises out while the new value glides up"},
+		{anim: config.ValueAnimSlideDown, label: "Slide Down", description: "Old value drops out while the new value glides down"},
+		{anim: config.ValueAnimSmart, label: "Smart Flip", description: "Slides up when speed rises and down when speed drops"},
+		{anim: config.ValueAnimRoll, label: "Count Roll", description: "Smoothly counts up or down between speed readings"},
+		{anim: config.ValueAnimWave, label: "Wave Reveal", description: "Sweeps left-to-right with a soft accent shimmer"},
+		{anim: config.ValueAnimCascade, label: "Digit Ripple", description: "Changed digits glide in sequentially left-to-right"},
+		{anim: config.ValueAnimShutter, label: "Split Shutter", description: "Parts from center to reveal the updated reading"},
+		{anim: config.ValueAnimGlow, label: "Glow Pulse", description: "Crossfades with a soft luminous color pulse"},
+		{anim: config.ValueAnimScramble, label: "Scramble", description: "Briefly cycles changed digits before locking on"},
 	}
 }
 
@@ -304,16 +303,6 @@ func valueAnimDisplayLabel(anim config.ValueAnimation) string {
 		}
 	}
 	return "Off (Instant)"
-}
-
-func valueAnimShortLabel(anim config.ValueAnimation) string {
-	norm := config.NormalizeValueAnimation(anim)
-	for _, spec := range allValueAnimSpecs() {
-		if spec.anim == norm {
-			return spec.shortLabel
-		}
-	}
-	return "Off"
 }
 
 func formatAdvancedUnitSummary(cfg config.Config) string {
@@ -329,14 +318,14 @@ func formatAdvancedUnitSummary(cfg config.Config) string {
 	case config.Decimals2:
 		parts = append(parts, "0.12")
 	}
-	if cfg.NetworkAdapter != "" {
-		parts = append(parts, shortAdapterBadgeLabel(cfg))
-	}
 	if rate := config.NormalizeSampleRateSec(cfg.SampleRateSec); rate != config.DefaultSampleRateSec {
 		parts = append(parts, fmt.Sprintf("%ds", rate))
 	}
 	if anim := config.NormalizeValueAnimation(cfg.ValueAnimation); anim != config.ValueAnimOff {
-		parts = append(parts, valueAnimShortLabel(anim))
+		parts = append(parts, valueAnimDisplayLabel(anim))
+	}
+	if cfg.NetworkAdapter != "" {
+		parts = append(parts, shortAdapterBadgeLabel(cfg))
 	}
 	if len(parts) == 0 {
 		return "Auto"
@@ -678,6 +667,20 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 	}
 	dlRate := w.app.formatRate(dlBps)
 	ulRate := w.app.formatRate(ulBps)
+	prevDlBps, prevUlBps := dlBps, ulBps
+	prevDlRate, prevUlRate := dlRate, ulRate
+	previewAnimating := w.previewAnimActive &&
+		w.previewAnimType != config.ValueAnimOff &&
+		w.previewAnimType == config.NormalizeValueAnimation(cfg.ValueAnimation) &&
+		w.previewLastScale == cfg.SpeedScale &&
+		w.previewLastDec == cfg.SpeedDecimals &&
+		w.previewLastUnit == cfg.SpeedUnit
+	if previewAnimating {
+		dlBps, ulBps = w.previewNextDnBps, w.previewNextUpBps
+		dlRate, ulRate = w.previewNextDnFmt, w.previewNextUpFmt
+		prevDlBps, prevUlBps = w.previewPrevDnBps, w.previewPrevUpBps
+		prevDlRate, prevUlRate = w.previewPrevDnFmt, w.previewPrevUpFmt
+	}
 
 	padX := s(8)
 	iconGap := s(2)
@@ -742,6 +745,14 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 	ulText := ulRate.Value + " " + ulRate.Unit
 	dlIndW, dlTxtW := measureItem(false, dlText)
 	ulIndW, ulTxtW := measureItem(true, ulText)
+	if previewAnimating {
+		if _, wPrev := measureItem(false, prevDlRate.Value+" "+prevDlRate.Unit); wPrev > dlTxtW {
+			dlTxtW = wPrev
+		}
+		if _, wPrev := measureItem(true, prevUlRate.Value+" "+prevUlRate.Unit); wPrev > ulTxtW {
+			ulTxtW = wPrev
+		}
+	}
 	indColW := dlIndW
 	if ulIndW > indColW {
 		indColW = ulIndW
@@ -749,6 +760,11 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 	valColW := dlTxtW
 	if ulTxtW > valColW {
 		valColW = ulTxtW
+	}
+	spaceWF, _ := gpMeasureString(gfx, prevFont, fmtPrev, " ")
+	prevUnitGap := int32(math.Ceil(float64(spaceWF)))
+	if prevUnitGap < s(2) {
+		prevUnitGap = s(2)
 	}
 	itemW := indColW + iconGap + valColW
 
@@ -813,18 +829,25 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 		}
 	}()
 
-	drawItem := func(ix, iy int32, isUpload bool, text string) {
+	drawItem := func(ix, iy int32, isUpload bool, prevSpeed, speed network.FormattedSpeed, prevBps, nextBps float64) {
 		indBrush := bPrevDownInd
 		valBrush := bPrevDownVal
 		bmp := downBmp
 		wordLbl := "Down"
 		udLbl := "D"
+		baseARGB := prevColors.DownValueARGB
+		indARGB := prevColors.DownARGB
 		if isUpload {
 			indBrush = bPrevUpInd
 			valBrush = bPrevUpVal
 			bmp = upBmp
 			wordLbl = "Up"
 			udLbl = "U"
+			baseARGB = prevColors.UpValueARGB
+			indARGB = prevColors.UpARGB
+		}
+		if baseARGB == 0 {
+			baseARGB = prevColors.TextARGB
 		}
 		if cfg.LabelStyle == config.LabelArrows && bmp != 0 {
 			iyBox := iy + (rowH-iconSz)/2
@@ -845,31 +868,65 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 				X: float32(ix), Y: float32(iy), Width: float32(indColW + s(2)), Height: float32(rowH),
 			})
 		}
-		gpDrawString(gfx, prevFont, fmtPrev, valBrush, text, gpRectF{
-			X: float32(ix + indColW + iconGap), Y: float32(iy), Width: float32(valColW + s(4)), Height: float32(rowH),
-		})
+		valX := float32(ix + indColW + iconGap)
+		rowF := float32(iy)
+		rowHF := float32(rowH)
+		ctx := valueTransitionCtx{
+			anim:       w.previewAnimType,
+			u:          w.previewAnimPos,
+			font:       prevFont,
+			fmtNear:    fmtPrev,
+			fmtCenter:  fmtCenter,
+			rowHeight:  rowH,
+			itemWidth:  indColW + iconGap + valColW,
+			valueWidth: valColW,
+			unitGap:    prevUnitGap,
+			unitWidth:  s(40),
+			accentARGB: valueAnimFallbackAccent(isUpload, prevLight, indARGB, baseARGB),
+			formatRate: w.app.formatRate,
+			clipRight:  stageX + stageW - s(4),
+		}
+		if !previewAnimating || prevSpeed == speed {
+			measW := float32(0)
+			if mw, _ := gpMeasureString(gfx, prevFont, fmtPrev, speed.Value); mw > 0 {
+				measW = float32(math.Ceil(float64(mw)))
+			}
+			gpDrawString(gfx, prevFont, fmtPrev, valBrush, speed.Value, gpRectF{
+				X: valX, Y: rowF, Width: float32(valColW + s(4)), Height: rowHF,
+			})
+			drawUnitOnly(gfx, ctx, ix, valX, iy, rowF, rowHF, speed.Unit, measW, valBrush)
+			return
+		}
+		drawAnimatedSpeedValue(gfx, ctx, ix, valX, iy, rowF, rowHF, prevSpeed, speed, prevBps, nextBps, baseARGB, valBrush)
 	}
 
+	stageClip := rect{Left: stageX + 2, Top: stageY + 2, Right: stageX + stageW - 2, Bottom: stageY + stageH - 2}
+	if !stageClip.Empty() {
+		gpSetClipRect(gfx, stageClip)
+	}
 	switch cfg.DisplayMode {
 	case config.ModeDownload:
-		drawItem(wx+padX, wy+(widgetH-rowH)/2, false, dlText)
+		drawItem(wx+padX, wy+(widgetH-rowH)/2, false, prevDlRate, dlRate, prevDlBps, dlBps)
 	case config.ModeUpload:
-		drawItem(wx+padX, wy+(widgetH-rowH)/2, true, ulText)
+		drawItem(wx+padX, wy+(widgetH-rowH)/2, true, prevUlRate, ulRate, prevUlBps, ulBps)
 	default:
 		switch {
 		case isInline:
 			ry := wy + (widgetH-rowH)/2
-			drawItem(wx+padX, ry, true, ulText)
-			drawItem(wx+padX+itemW+inlineGap, ry, false, dlText)
+			drawItem(wx+padX, ry, true, prevUlRate, ulRate, prevUlBps, ulBps)
+			drawItem(wx+padX+itemW+inlineGap, ry, false, prevDlRate, dlRate, prevDlBps, dlBps)
 		case cfg.Layout == config.LayoutStackedDown:
 			topY := wy + (widgetH-(rowH*2+rowGap))/2
-			drawItem(wx+padX, topY, false, dlText)
-			drawItem(wx+padX, topY+rowH+rowGap, true, ulText)
+			drawItem(wx+padX, topY, false, prevDlRate, dlRate, prevDlBps, dlBps)
+			drawItem(wx+padX, topY+rowH+rowGap, true, prevUlRate, ulRate, prevUlBps, ulBps)
 		default:
 			topY := wy + (widgetH-(rowH*2+rowGap))/2
-			drawItem(wx+padX, topY, true, ulText)
-			drawItem(wx+padX, topY+rowH+rowGap, false, dlText)
+			drawItem(wx+padX, topY, true, prevUlRate, ulRate, prevUlBps, ulBps)
+			drawItem(wx+padX, topY+rowH+rowGap, false, prevDlRate, dlRate, prevDlBps, dlBps)
 		}
+	}
+	if !stageClip.Empty() {
+		gpResetClip(gfx)
 	}
 }
 
@@ -1170,56 +1227,6 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 				{action: actDec2, label: "0.12", selected: cfg.SpeedDecimals == config.Decimals2},
 			})
 			ry += rowStep
-			if bLbl, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textMuted, advP)); err == nil {
-				gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, "Adapter", gpRectF{
-					X: float32(marginX + s(16)), Y: float32(ry), Width: float32(labelColW - s(4)), Height: float32(rowH),
-				})
-				_, _, _ = procGdipDeleteBrush.Call(bLbl)
-			}
-			trigRect := rect{Left: ctrlX, Top: ry, Right: ctrlX + ctrlW, Bottom: ry + rowH}
-			w.adapterTriggerBounds = trigRect
-			if w.customizeAdvancedOpen {
-				w.appendControlInView(uiControl{
-					action: actAdapterDropdown,
-					bounds: trigRect,
-					label:  adapterDisplayLabel(cfg, w.adapterChoices),
-				}, &subClip)
-			}
-			trigR := rowH / 2
-			trigBase := pal.pillBG
-			trigHov := pal.pillHoverBG
-			trigBorder := pal.cardBorder
-			if w.adapterPickerOpen {
-				trigBase = pal.cardBG
-				trigBorder = pal.brandCyan
-			}
-			if bTB, err := gpCreateSolidBrush(scaleARGBAlpha(trigBorder, advP)); err == nil {
-				gpFillRoundedRect(gfx, bTB, trigRect.Left, trigRect.Top, trigRect.Width(), trigRect.Height(), trigR)
-				_, _, _ = procGdipDeleteBrush.Call(bTB)
-			}
-			trigDy := w.fillAnimatedRoundedRect(gfx, 0, scaleARGBAlpha(trigBase, advP), scaleARGBAlpha(trigHov, advP), pal.isLight, actAdapterDropdown, "", dpi, trigRect.Left+1, trigRect.Top+1, trigRect.Width()-2, trigRect.Height()-2, trigR-1)
-			chevSzA := s(11)
-			chevXA := trigRect.Right - s(13) - chevSzA
-			chevYA := trigRect.Top + trigDy + (rowH-chevSzA)/2
-			chevColA := pal.textMuted
-			chevProgA := 0.0
-			if w.adapterPickerOpen {
-				chevColA = pal.brandCyan
-				chevProgA = 1.0
-			}
-			if bChevA, err := gpCreateSolidBrush(scaleARGBAlpha(chevColA, advP)); err == nil {
-				drawRotatingChevron(gfx, bChevA, chevXA, chevYA, chevSzA, chevProgA)
-				_, _, _ = procGdipDeleteBrush.Call(bChevA)
-			}
-			trigText := adapterDisplayLabel(cfg, w.adapterChoices)
-			maxATW := float32(chevXA - (trigRect.Left + s(14)) - s(8))
-			if bAT, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textPrimary, advP)); err == nil {
-				gpDrawString(gfx, w.fontSmall, fmtNear, bAT, fitTextToWidth(gfx, w.fontSmall, fmtTypo, trigText, maxATW), gpRectF{
-					X: float32(trigRect.Left + s(14)), Y: float32(trigRect.Top + trigDy), Width: maxATW, Height: float32(rowH),
-				})
-				_, _, _ = procGdipDeleteBrush.Call(bAT)
-			}
-			ry += rowStep
 			effRate := config.NormalizeSampleRateSec(cfg.SampleRateSec)
 			drawAdvRow(ry, "Refresh", []uiControl{
 				{action: actSampleRate1, label: "1s", selected: effRate == 1},
@@ -1228,6 +1235,7 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 				{action: actSampleRate5, label: "5s", selected: effRate == 5},
 			})
 			ry += rowStep
+			trigR := rowH / 2
 			if bLbl, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textMuted, advP)); err == nil {
 				gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, fitTextToWidth(gfx, w.fontSmall, fmtTypo, "Animation", float32(labelColW-s(4))), gpRectF{
 					X: float32(marginX + s(16)), Y: float32(ry), Width: float32(labelColW - s(4)), Height: float32(rowH),
@@ -1275,6 +1283,55 @@ func (w *SettingsWindow) drawCustomizeScrollableContent(
 					X: float32(animTrigRect.Left + s(14)), Y: float32(animTrigRect.Top + animTrigDy), Width: maxVTW, Height: float32(rowH),
 				})
 				_, _, _ = procGdipDeleteBrush.Call(bVT)
+			}
+			ry += rowStep
+			if bLbl, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textMuted, advP)); err == nil {
+				gpDrawString(gfx, w.fontSmall, fmtNear, bLbl, fitTextToWidth(gfx, w.fontSmall, fmtTypo, "Adapter", float32(labelColW-s(4))), gpRectF{
+					X: float32(marginX + s(16)), Y: float32(ry), Width: float32(labelColW - s(4)), Height: float32(rowH),
+				})
+				_, _, _ = procGdipDeleteBrush.Call(bLbl)
+			}
+			trigRect := rect{Left: ctrlX, Top: ry, Right: ctrlX + ctrlW, Bottom: ry + rowH}
+			w.adapterTriggerBounds = trigRect
+			if w.customizeAdvancedOpen {
+				w.appendControlInView(uiControl{
+					action: actAdapterDropdown,
+					bounds: trigRect,
+					label:  adapterDisplayLabel(cfg, w.adapterChoices),
+				}, &subClip)
+			}
+			trigBase := pal.pillBG
+			trigHov := pal.pillHoverBG
+			trigBorder := pal.cardBorder
+			if w.adapterPickerOpen {
+				trigBase = pal.cardBG
+				trigBorder = pal.brandCyan
+			}
+			if bTB, err := gpCreateSolidBrush(scaleARGBAlpha(trigBorder, advP)); err == nil {
+				gpFillRoundedRect(gfx, bTB, trigRect.Left, trigRect.Top, trigRect.Width(), trigRect.Height(), trigR)
+				_, _, _ = procGdipDeleteBrush.Call(bTB)
+			}
+			trigDy := w.fillAnimatedRoundedRect(gfx, 0, scaleARGBAlpha(trigBase, advP), scaleARGBAlpha(trigHov, advP), pal.isLight, actAdapterDropdown, "", dpi, trigRect.Left+1, trigRect.Top+1, trigRect.Width()-2, trigRect.Height()-2, trigR-1)
+			chevSzA := s(11)
+			chevXA := trigRect.Right - s(13) - chevSzA
+			chevYA := trigRect.Top + trigDy + (rowH-chevSzA)/2
+			chevColA := pal.textMuted
+			chevProgA := 0.0
+			if w.adapterPickerOpen {
+				chevColA = pal.brandCyan
+				chevProgA = 1.0
+			}
+			if bChevA, err := gpCreateSolidBrush(scaleARGBAlpha(chevColA, advP)); err == nil {
+				drawRotatingChevron(gfx, bChevA, chevXA, chevYA, chevSzA, chevProgA)
+				_, _, _ = procGdipDeleteBrush.Call(bChevA)
+			}
+			trigText := adapterDisplayLabel(cfg, w.adapterChoices)
+			maxATW := float32(chevXA - (trigRect.Left + s(14)) - s(8))
+			if bAT, err := gpCreateSolidBrush(scaleARGBAlpha(pal.textPrimary, advP)); err == nil {
+				gpDrawString(gfx, w.fontSmall, fmtNear, bAT, fitTextToWidth(gfx, w.fontSmall, fmtTypo, trigText, maxATW), gpRectF{
+					X: float32(trigRect.Left + s(14)), Y: float32(trigRect.Top + trigDy), Width: maxATW, Height: float32(rowH),
+				})
+				_, _, _ = procGdipDeleteBrush.Call(bAT)
 			}
 			gpSetClipRect(gfx, scrollClip)
 		}
@@ -1984,6 +2041,8 @@ func (w *SettingsWindow) drawValueAnimPickerPopover(
 			Right:  popX + popW - pad,
 			Bottom: listBottom - s(2),
 		}
+		w.valueAnimScrollTrack = trackRect
+		w.controls = append(w.controls, uiControl{action: actValueAnimScrollbar, bounds: trackRect})
 		if bTrack, err := gpCreateSolidBrush(pal.badgeBG); err == nil {
 			gpFillRoundedRect(gfx, bTrack, trackRect.Left, trackRect.Top, trackRect.Width(), trackRect.Height(), trackRect.Width()/2)
 			_, _, _ = procGdipDeleteBrush.Call(bTrack)
@@ -1998,6 +2057,8 @@ func (w *SettingsWindow) drawValueAnimPickerPopover(
 			gpFillRoundedRect(gfx, bThumb, trackRect.Left, thumbY, trackRect.Width(), thumbH, trackRect.Width()/2)
 			_, _, _ = procGdipDeleteBrush.Call(bThumb)
 		}
+	} else {
+		w.valueAnimScrollTrack = rect{}
 	}
 
 	// Constant reserved hint footer prevents height/position flicker across hover changes.

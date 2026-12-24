@@ -391,6 +391,7 @@ func (w *SettingsWindow) hasActiveAnimations() bool {
 		w.adapterScrollAnim.animating ||
 		w.labelScrollAnim.animating ||
 		w.valueAnimScrollAnim.animating ||
+		w.previewAnimActive ||
 		w.hoverFade.animating ||
 		w.prevHoverFade.animating ||
 		w.pressFade.animating

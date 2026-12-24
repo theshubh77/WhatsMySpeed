@@ -275,6 +275,7 @@ func (w *SettingsWindow) tooltipSuppressed() bool {
 		w.activeSlider != actNone ||
 		w.fontScrollDragging ||
 		w.adapterScrollDragging ||
+		w.valueAnimScrollDragging ||
 		w.pageScrollDragging
 }
 
