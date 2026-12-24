@@ -337,7 +337,10 @@ type SettingsWindow struct {
 	previewLastDnFmt   network.FormattedSpeed
 	previewLastScale   config.SpeedScale
 	previewLastDec     config.SpeedDecimals
-	previewLastUnit    config.SpeedUnit
+	previewLastUnit       config.SpeedUnit
+	previewMetricsValid   bool
+	previewMetricsKey     previewMetricsKey
+	previewMetrics        layoutMetrics
 	previewBgOverride     int
 	labelArrowCache       []labelArrowBitmapPair
 	customizeAdvancedOpen bool
@@ -606,6 +609,66 @@ func (w *SettingsWindow) NotifySampleUpdated() {
 func (w *SettingsWindow) stopPreviewAnim() {
 	w.previewAnimActive = false
 	w.previewAnimPos = 1.0
+}
+
+// previewMetricsKey caches real taskbar layout metrics for the Live Preview card.
+type previewMetricsKey struct {
+	dpi           uint32
+	tbW           int32
+	tbH           int32
+	displayMode   config.DisplayMode
+	layout        config.OverlayLayout
+	labelStyle    config.LabelStyle
+	arrowStyle    config.ArrowStyle
+	speedUnit     config.SpeedUnit
+	speedScale    config.SpeedScale
+	speedDecimals config.SpeedDecimals
+	fontFamily    string
+	fontWeight    config.FontWeight
+	fontItalic    bool
+	fontSize      int
+	widgetPadding config.WidgetPadding
+	itemSpacing   int
+	labelGap      int
+}
+
+func (w *SettingsWindow) resolvePreviewMetrics(dpi uint32, cfg config.Config) layoutMetrics {
+	tbW := scaleDPIInt(1920, dpi)
+	tbH := scaleDPIInt(48, dpi)
+	if w.app != nil && w.app.lastTaskbarWidth > w.app.lastTaskbarHeight && w.app.lastTaskbarHeight > 0 {
+		tbW = w.app.lastTaskbarWidth
+		tbH = w.app.lastTaskbarHeight
+	}
+	key := previewMetricsKey{
+		dpi:           dpi,
+		tbW:           tbW,
+		tbH:           tbH,
+		displayMode:   cfg.DisplayMode,
+		layout:        cfg.Layout,
+		labelStyle:    cfg.LabelStyle,
+		arrowStyle:    cfg.ArrowStyle,
+		speedUnit:     cfg.SpeedUnit,
+		speedScale:    cfg.SpeedScale,
+		speedDecimals: cfg.SpeedDecimals,
+		fontFamily:    cfg.FontFamily,
+		fontWeight:    cfg.FontWeight,
+		fontItalic:    cfg.FontItalic,
+		fontSize:      cfg.FontSize,
+		widgetPadding: cfg.WidgetPadding,
+		itemSpacing:   cfg.ItemSpacing,
+		labelGap:      cfg.LabelGap,
+	}
+	if w.previewMetricsValid && w.previewMetricsKey == key {
+		return w.previewMetrics
+	}
+	var m layoutMetrics
+	if w.app != nil {
+		m = w.app.computeMetrics(dpi, tbW, tbH)
+	}
+	w.previewMetricsKey = key
+	w.previewMetrics = m
+	w.previewMetricsValid = true
+	return m
 }
 
 func (w *SettingsWindow) currentPreviewSampleBps() (dlBps, ulBps float64) {

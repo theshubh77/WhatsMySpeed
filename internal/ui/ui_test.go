@@ -4655,6 +4655,41 @@ func TestSampleRateAndValueAnimationBehavior(t *testing.T) {
 		t.Fatalf("expected setting Off to stop active animation: active=%v anim=%q", app.valueFadeActive, app.cfg.ValueAnimation)
 	}
 
+	// Verify Live Preview metrics match real taskbar computeMetrics 1:1 and remain still across speed jumps.
+	app.lastTaskbarWidth = 1920
+	app.lastTaskbarHeight = 48
+	mLow := sw.resolvePreviewMetrics(96, app.cfg)
+	realM := app.computeMetrics(96, 1920, 48)
+	if mLow != realM {
+		t.Fatalf("preview metrics != real taskbar metrics: preview=%+v real=%+v", mLow, realM)
+	}
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 999_900_000, UploadBytesPerSec: 120_000_000}
+	mHigh := sw.resolvePreviewMetrics(96, app.cfg)
+	if mHigh != mLow {
+		t.Fatalf("expected preview metrics to stay fixed across speed jumps: low=%+v high=%+v", mLow, mHigh)
+	}
+	app.currentSample = network.SpeedSample{DownloadBytesPerSec: 2_500_000, UploadBytesPerSec: 400_000}
+	sw.pageScroll[tabCustomize] = 0
+	render(false, "preview_exact_arrows_dark.png")
+	app.cfg.LabelStyle = config.LabelUD
+	render(false, "preview_exact_ud_dark.png")
+	app.cfg.LabelStyle = config.LabelWords
+	render(true, "preview_exact_words_light.png")
+	app.cfg.LabelStyle = config.LabelArrows
+	app.cfg.Layout = config.LayoutInline
+	render(false, "preview_exact_inline_dark.png")
+	app.cfg.Layout = config.LayoutStackedUp
+	if outDir := os.Getenv("WHATSMYSPEED_PREVIEW_DIR"); outDir != "" {
+		app.rebuildDrawingResourcesWithColors(96, ColorsForTheme(false), 1920, 48)
+		var ogfx uintptr
+		if st, _, _ := procGdipGetImageGraphicsContext.Call(app.gpBitmap, uintptr(unsafe.Pointer(&ogfx))); st == 0 && ogfx != 0 {
+			_, _, _ = procGdipGraphicsClear.Call(ogfx, 0xFF171E2C)
+			app.drawOverlayContent(ogfx, app.formatRate(400_000), app.formatRate(2_500_000))
+			_, _, _ = procGdipDeleteGraphics.Call(ogfx)
+			saveSettingsPreviewPNG(&SettingsWindow{pBits: app.pBits, dibW: app.dibW, dibH: app.dibH}, filepath.Join(outDir, "real_overlay_arrows_dark.png"))
+		}
+	}
+
 	// Reset Customize restores 1s and Off.
 	app.cfg.ValueAnimation = config.ValueAnimRoll
 	app.cfg.SampleRateSec = 5
