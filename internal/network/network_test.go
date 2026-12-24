@@ -812,8 +812,8 @@ func TestListAdaptersLiveSmoke(t *testing.T) {
 	}
 	seenOffline := false
 	for _, a := range list {
-		if a.GUID == "" {
-			t.Fatalf("adapter has empty GUID: %+v", a)
+		if a.GUID == "" || a.GUID == "{00000000-0000-0000-0000-000000000000}" {
+			t.Fatalf("adapter has invalid GUID: %+v", a)
 		}
 		if !a.Connected {
 			seenOffline = true
@@ -822,7 +822,26 @@ func TestListAdaptersLiveSmoke(t *testing.T) {
 		}
 	}
 	t.Logf("ListAdapters returned %d selectable adapters", len(list))
-	for _, a := range list {
-		t.Logf("  guid=%s alias=%q desc=%q connected=%v virtual=%v", a.GUID, a.Alias, a.Description, a.Connected, a.IsVirtualOrVPN)
+}
+
+func TestMonitorSampleDiscardsStaleTargetChange(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	var m *Monitor
+	m = &Monitor{
+		targetGUID: "{OLD-1111}",
+		lastByLUID: make(map[uint64]interfaceCounters),
+		nowFn:      func() time.Time { return now },
+		readTargetFn: func(target string) ([]interfaceCounters, error) {
+			// Simulate concurrent target switch while reading counters for OLD.
+			m.SetTargetAdapter("{NEW-2222}")
+			return []interfaceCounters{{luid: 1, inOctets: 99999}}, nil
+		},
+	}
+	s, err := m.Sample()
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if s.DownloadBytesPerSec != 0 || s.ActiveInterfaces != 0 || m.initialized || len(m.lastByLUID) != 0 {
+		t.Fatalf("expected stale sample discarded without initializing baseline, got sample=%+v init=%v len=%d", s, m.initialized, len(m.lastByLUID))
 	}
 }

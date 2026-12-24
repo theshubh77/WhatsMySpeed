@@ -236,6 +236,10 @@ func (m *Monitor) Sample() (SpeedSample, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.targetGUID != target {
+		return SpeedSample{Timestamp: now}, nil
+	}
+
 	if err != nil {
 		m.initialized = false
 		m.lastSample = SpeedSample{}
@@ -660,6 +664,9 @@ func ListAdapters() ([]AdapterInfo, error) {
 	for i := range rows {
 		row := &rows[i]
 		if !isSelectableAdapter(row) {
+			continue
+		}
+		if row.InterfaceGuid == (windows.GUID{}) {
 			continue
 		}
 		guid := NormalizeAdapterGUID(row.InterfaceGuid.String())

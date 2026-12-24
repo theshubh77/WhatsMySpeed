@@ -4098,6 +4098,89 @@ func TestAdapterSelectionUIAndHistoryBadge(t *testing.T) {
 	if sw.adapterPickerScroll != 0 {
 		t.Fatalf("expected adapterPickerScroll=0 at top of track, got %d", sw.adapterPickerScroll)
 	}
+
+	// Verify popover height and placement stay locked across hover changes (no flicker/flip).
+	popBounds := func() rect {
+		for _, c := range sw.controls {
+			if c.action == actFontSearchFocus {
+				return c.bounds
+			}
+		}
+		return rect{}
+	}
+	sw.adapterSideLocked = false
+	sw.hoveredAdapterIdx = -1
+	render(false, "")
+	basePop := popBounds()
+	if basePop.Empty() {
+		t.Fatal("expected non-empty adapter popover bounds")
+	}
+	for _, hIdx := range []int{0, 1, 2, 3, -1} {
+		sw.hoveredAdapterIdx = hIdx
+		render(false, "")
+		curPop := popBounds()
+		if curPop != basePop {
+			t.Fatalf("adapter popover jumped on hover=%d: got %+v, want %+v", hIdx, curPop, basePop)
+		}
+	}
+
+	// Verify smooth scrolling state across all dropdowns.
+	var ds dropdownScrollState
+	ds.snap(0)
+	ds.setTarget(2.5, 5.0, true)
+	if !ds.animating || ds.pos != 0 || ds.target != 2.5 {
+		t.Fatalf("unexpected scroll start: %+v", ds)
+	}
+	if done := ds.step(0.016); done || ds.pos <= 0 || ds.pos >= 2.5 {
+		t.Fatalf("expected intermediate smooth scroll step, done=%v state=%+v", done, ds)
+	}
+	for i := 0; i < 60 && ds.animating; i++ {
+		ds.step(0.016)
+	}
+	if ds.animating || ds.pos != 2.5 {
+		t.Fatalf("expected smooth scroll to settle at 2.5, state=%+v", ds)
+	}
+	sw.fontScrollAnim.setTarget(1, 5, true)
+	if !sw.hasActiveAnimations() {
+		t.Fatal("expected hasActiveAnimations true while font dropdown scrolls")
+	}
+	sw.fontScrollAnim.snap(0)
+	sw.adapterScrollAnim.setTarget(1, 5, true)
+	if !sw.hasActiveAnimations() {
+		t.Fatal("expected hasActiveAnimations true while adapter dropdown scrolls")
+	}
+	sw.adapterScrollAnim.snap(0)
+	sw.labelScrollAnim.setTarget(1, 3, true)
+	if !sw.hasActiveAnimations() {
+		t.Fatal("expected hasActiveAnimations true while label dropdown scrolls")
+	}
+	sw.labelScrollAnim.snap(0)
+
+	// Render a slightly scrolled adapter popover (10 choices) to inspect smooth clip/scrollbar visually.
+	sw.adapterChoices = []network.AdapterInfo{
+		{GUID: "{1111-ETH}", Alias: "Ethernet", Description: "Intel I225-V", Connected: true},
+		{GUID: "{2222-WIFI}", Alias: "Wi-Fi", Description: "Intel AX211", Connected: true},
+		{GUID: "{3333-VPN}", Alias: "WireGuard", Description: "WireGuard Tunnel", Connected: true, IsVirtualOrVPN: true},
+		{GUID: "{4444-BT}", Alias: "Bluetooth Network", Description: "Bluetooth Device (PAN)", Connected: false, IsVirtualOrVPN: true},
+		{GUID: "{5555-VB1}", Alias: "Ethernet 2", Description: "VirtualBox Host-Only Adapter", Connected: false, IsVirtualOrVPN: true},
+		{GUID: "{6666-VB2}", Alias: "Ethernet 6", Description: "VirtualBox Host-Only Adapter", Connected: false, IsVirtualOrVPN: true},
+		{GUID: "{7777-VB3}", Alias: "Ethernet 7", Description: "VirtualBox Host-Only Adapter", Connected: false, IsVirtualOrVPN: true},
+		{GUID: "{8888-PV}", Alias: "ProtonVPN TUN 1", Description: "Wintun Userspace Tunnel", Connected: false, IsVirtualOrVPN: true},
+	}
+	sw.adapterPickerScroll = 1
+	sw.adapterScrollAnim.snap(1.4)
+	sw.hoveredAdapterIdx = 3
+	render(false, "adapter_popover_scrolled_dark.png")
+	sw.adapterPickerScroll = 0
+	sw.adapterScrollAnim.snap(0)
+	sw.hoveredAdapterIdx = -1
+	sw.adapterChoices = []network.AdapterInfo{
+		{GUID: "{1111-ETH}", Alias: "Ethernet", Description: "Intel I225-V", Connected: true, IsVirtualOrVPN: false},
+		{GUID: "{2222-VPN}", Alias: "WireGuard", Description: "WireGuard Tunnel", Connected: true, IsVirtualOrVPN: true},
+		{GUID: "{3333-WIFI}", Alias: "Wi-Fi", Description: "Intel AX211", Connected: false, IsVirtualOrVPN: false},
+	}
+	sw.adapterSideLocked = false
+	render(false, "adapter_popover_open_dark.png")
 	var ethCtrl *uiControl
 	for i := range sw.controls {
 		if sw.controls[i].action == actAdapterOption && sw.controls[i].dataStr == "{1111-ETH}" {
@@ -4147,4 +4230,52 @@ func TestAdapterSelectionUIAndHistoryBadge(t *testing.T) {
 		t.Fatalf("expected reset to clear adapter selection: guid=%q name=%q target=%q open=%v",
 			app.cfg.NetworkAdapter, app.cfg.NetworkAdapterName, app.monitor.TargetAdapter(), sw.customizeAdvancedOpen)
 	}
+
+	// Collapsing Advanced closes adapter picker and snaps any active scroll animation.
+	sw.setCustomizeAdvancedOpen(true, false)
+	sw.adapterPickerOpen = true
+	sw.adapterScrollAnim.setTarget(2, 5, true)
+	sw.handleAction(actCustomizeAdvancedToggle)
+	if sw.adapterPickerOpen || sw.hasActiveAnimations() {
+		t.Fatalf("expected collapsing Advanced to close picker and snap scroll anim, open=%v anim=%v", sw.adapterPickerOpen, sw.hasActiveAnimations())
+	}
+
+	// Dismissing dropdowns snaps active scroll animations immediately.
+	sw.fontPickerOpen = true
+	sw.fontScrollAnim.setTarget(2, 5, true)
+	sw.closeFontPicker(true)
+	if sw.hasActiveAnimations() {
+		t.Fatal("expected closeFontPicker to snap fontScrollAnim")
+	}
+
+	// Renamed adapter label updates cleanly without changing GUID.
+	app.cfg.NetworkAdapter = "{1111-ETH}"
+	app.cfg.NetworkAdapterName = "Old Ethernet"
+	sw.syncSavedAdapterName([]network.AdapterInfo{
+		{GUID: "{1111-ETH}", Alias: "Home LAN", Connected: true},
+	})
+	if app.cfg.NetworkAdapter != "{1111-ETH}" || app.cfg.NetworkAdapterName != "Home LAN" {
+		t.Fatalf("expected renamed alias synced to 'Home LAN', got guid=%q name=%q", app.cfg.NetworkAdapter, app.cfg.NetworkAdapterName)
+	}
+
+	// Ultra-short viewport keeps listClip empty and emits zero row controls.
+	sw.adapterPickerOpen = true
+	sw.adapterSideLocked = false
+	sw.adapterTriggerBounds = rect{Left: 100, Top: 20, Right: 420, Bottom: 56}
+	sw.controls = nil
+	var gfx uintptr
+	st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&gfx)))
+	if st == 0 && gfx != 0 {
+		pal := getDashboardPalette(false)
+		bZero, _ := gpCreateSolidBrush(pal.cardBG)
+		sw.drawAdapterPickerPopover(gfx, pal, 500, 40, 96, app.cfg, bZero, bZero, bZero, bZero, bZero, bZero, bZero, bZero, 0, 0, 0)
+		if bZero != 0 {
+			_, _, _ = procGdipDeleteBrush.Call(bZero)
+		}
+		_, _, _ = procGdipDeleteGraphics.Call(gfx)
+	}
+	if hasControl(actAdapterOption) {
+		t.Fatal("expected zero clickable adapter rows when listClip is empty on ultra-short viewport")
+	}
+	sw.closeAdapterPicker()
 }

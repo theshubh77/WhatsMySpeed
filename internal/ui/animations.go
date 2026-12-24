@@ -31,6 +31,76 @@ type tweenState struct {
 	animating bool
 }
 
+// dropdownScrollState smoothly interpolates vertical list scroll offset (in rows)
+// using exponential easing so rapid mouse-wheel ticks blend seamlessly.
+type dropdownScrollState struct {
+	pos       float64
+	target    float64
+	animating bool
+}
+
+func (ds *dropdownScrollState) snap(val float64) {
+	ds.pos = val
+	ds.target = val
+	ds.animating = false
+}
+
+func (ds *dropdownScrollState) clamp(maxVal float64) {
+	if maxVal < 0 {
+		maxVal = 0
+	}
+	if ds.target < 0 {
+		ds.target = 0
+	} else if ds.target > maxVal {
+		ds.target = maxVal
+	}
+	if ds.pos < 0 {
+		ds.pos = 0
+	} else if ds.pos > maxVal {
+		ds.pos = maxVal
+	}
+	if math.Abs(ds.target-ds.pos) < 0.004 {
+		ds.pos = ds.target
+		ds.animating = false
+	}
+}
+
+func (ds *dropdownScrollState) setTarget(val, maxVal float64, animate bool) {
+	if maxVal < 0 {
+		maxVal = 0
+	}
+	if val < 0 {
+		val = 0
+	} else if val > maxVal {
+		val = maxVal
+	}
+	if !animate {
+		ds.snap(val)
+		return
+	}
+	ds.target = val
+	if math.Abs(ds.target-ds.pos) < 0.004 {
+		ds.pos = ds.target
+		ds.animating = false
+		return
+	}
+	ds.animating = true
+}
+
+func (ds *dropdownScrollState) step(dt float64) (done bool) {
+	if !ds.animating {
+		return true
+	}
+	alpha := 1.0 - math.Exp(-dt/0.065)
+	ds.pos += (ds.target - ds.pos) * alpha
+	if math.Abs(ds.target-ds.pos) < 0.004 {
+		ds.pos = ds.target
+		ds.animating = false
+		return true
+	}
+	return false
+}
+
 func (tw *tweenState) snap(val float64) {
 	tw.pos = val
 	tw.from = val
@@ -108,6 +178,9 @@ func (w *SettingsWindow) syncAllControlAnimations(animate bool) {
 		w.tabEnterAnim.snap(1.0)
 		w.advancedAnim.snap(togglePosFromBool(w.customizeAdvancedOpen))
 		w.tooltipAnim.snap(0.0)
+		w.fontScrollAnim.snap(float64(w.fontPickerScroll))
+		w.adapterScrollAnim.snap(float64(w.adapterPickerScroll))
+		w.labelScrollAnim.snap(float64(w.labelPickerScroll))
 		w.lastTipText = ""
 		w.lastTipAnchor = rect{}
 		w.hoverFade.snap(0.0)
@@ -313,6 +386,9 @@ func (w *SettingsWindow) hasActiveAnimations() bool {
 		w.lockSwitchAnim.animating ||
 		w.advancedAnim.animating ||
 		w.tooltipAnim.animating ||
+		w.fontScrollAnim.animating ||
+		w.adapterScrollAnim.animating ||
+		w.labelScrollAnim.animating ||
 		w.hoverFade.animating ||
 		w.prevHoverFade.animating ||
 		w.pressFade.animating
