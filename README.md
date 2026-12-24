@@ -46,13 +46,17 @@
 
 ## ✨ Features
 
-- **Live taskbar speeds:** Shows download and upload speeds in real time, switching smoothly from `B/s` to `GB/s` or `bps` to `Gbps`. Under **Advanced**, you can lock the unit, set decimal digits, pick a refresh rate (`1s` to `5s`), choose a specific network adapter, or enable optional speed-change animations.
-- **Built-in speed test:** Check Ping, Download, and Upload in one click inside the app.
-- **Usage & speed history:** View hourly data usage, daily totals, and past speed test results, with options to pause or clear history anytime.
-- **Easy customization:** Choose what to show (`Both`, `Download`, `Upload`, `Hide`), label style (arrows, `U / D`, `Up / Down`), layout, font, size, opacity, spacing, and colors with a live preview.
-- **Flexible placement:** Place the meter near the tray or on the left side, drag it along the taskbar, or lock it in place.
-- **Built for Windows 10 & 11:** Matches Light, Dark, and High Contrast themes, works on top, bottom, left, or right taskbars, and hides during fullscreen apps.
-- **Lightweight and private:** Free, open-source, no ads, no tracking, and everything saved only on your PC.
+- **Live taskbar speeds:** See download and upload speeds right on your taskbar, in Bytes/s or Bits/s.
+- **Pick your network adapter:** Track all active connections automatically or watch just Wi-Fi, Ethernet, or a VPN.
+- **Fine-tune how speeds look:** Lock the unit, choose decimal digits, set the refresh rate (`1s` to `5s`), or turn on optional value animations.
+- **Quick right-click menu:** Change layout, labels, position, theme, unit, refresh rate, adapter, or visibility from the widget or tray icon.
+- **Built-in speed test:** Check Ping, Download, and Upload in one click, with Windows proxy support.
+- **Usage & speed history:** View recent hourly usage, daily totals, and past speed tests, or pause and clear history anytime.
+- **Customize with live preview:** Adjust layout, arrows or labels, font, size, opacity, spacing, pill style, and colors.
+- **Flexible placement:** Place it near the tray or on the left, drag it anywhere, nudge its position, or lock it in place.
+- **Made for Windows 10 & 11:** Supports Light, Dark, and High Contrast themes, any taskbar edge, a hover tooltip, and hides in fullscreen apps.
+- **Easy startup & updates:** Optionally start silently with Windows, and check for updates right inside the app.
+- **Lightweight and private:** Free, open source, no ads, no tracking, and everything stays on your PC.
 
 ## 💾 RAM Usage
 
