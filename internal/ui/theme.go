@@ -118,12 +118,6 @@ func DetectTaskbarColors() ThemeColors {
 	return ColorsForTheme(resolveTaskbarIsLightFromSettings(sysLightPtr, appLightPtr, prevPtr, accentPtr))
 }
 
-// DetectTaskbarLightTheme checks Windows taskbar appearance (including dark/light mode,
-// taskbar accent color brightness, and High Contrast mode).
-func DetectTaskbarLightTheme() bool {
-	return DetectTaskbarColors().IsLight
-}
-
 // DetectAppsLightTheme checks Windows app theme preference (AppsUseLightTheme / High Contrast),
 // matching Windows Custom mode where taskbar is Dark while app windows are Light.
 func DetectAppsLightTheme() bool {
@@ -231,11 +225,6 @@ func WidgetColorSwatchARGB(color config.WidgetColor, isLight bool) (primary, sec
 		}
 		return 0xFFF8FAFC, 0xFFF8FAFC
 	}
-}
-
-// ApplyWidgetStyleColors adapts foreground and pill tones for the configured WidgetStyle.
-func ApplyWidgetStyleColors(base ThemeColors, style config.WidgetStyle, highContrast bool) ThemeColors {
-	return ApplyWidgetAppearanceColors(base, style, config.ColorAuto, config.DefaultWidgetOpacity, highContrast)
 }
 
 // ApplyWidgetAppearanceColors applies surface style, legacy tint preset, and opacity while respecting High Contrast.

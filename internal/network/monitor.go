@@ -19,7 +19,6 @@ const (
 	ifTypeSoftwareLoopback uint32 = 24
 	ifTypePropVirtual      uint32 = 53
 	ifTypeIEEE80211        uint32 = 71
-	ifTypeTunnel           uint32 = 131
 	ifTypeWWANPP           uint32 = 243
 	ifTypeWWANPP2          uint32 = 244
 

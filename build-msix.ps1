@@ -166,6 +166,11 @@ Write-Host "Packing $outPath with $makeAppx..."
 & $makeAppx pack /d $stageDir /p $outPath /o
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# Remove temporary staging copy of WhatsMySpeed.exe (~8 MB) once packed.
+if (Test-Path $stageDir) {
+    Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue
+}
+
 if ($SignSelf) {
     $signTool = Find-WindowsSdkTool "signtool.exe"
     if (-not $signTool) {

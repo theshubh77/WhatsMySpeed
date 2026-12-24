@@ -345,6 +345,18 @@ type SettingsWindow struct {
 	previewMetricsValid   bool
 	previewMetricsKey     previewMetricsKey
 	previewMetrics        layoutMetrics
+	previewResValid       bool
+	previewResKey         previewRenderKey
+	previewFont           uintptr
+	previewFmtNear        uintptr
+	previewUpBmp          uintptr
+	previewUpBuf          []byte
+	previewDownBmp        uintptr
+	previewDownBuf        []byte
+	previewDownValBrush   uintptr
+	previewUpValBrush     uintptr
+	previewDownIndBrush   uintptr
+	previewUpIndBrush     uintptr
 	previewBgOverride     int
 	labelArrowCache       []labelArrowBitmapPair
 	customizeAdvancedOpen bool
@@ -689,6 +701,85 @@ func (w *SettingsWindow) resolvePreviewMetrics(dpi uint32, cfg config.Config) la
 	w.previewMetrics = m
 	w.previewMetricsValid = true
 	return m
+}
+
+type previewRenderKey struct {
+	fontFace    string
+	fontWeight  int32
+	fontItalic  bool
+	fontPx      int32
+	arrowStyle  config.ArrowStyle
+	iconSize    int32
+	labelStyle  config.LabelStyle
+	downValARGB uint32
+	upValARGB   uint32
+	downARGB    uint32
+	upARGB      uint32
+}
+
+func (w *SettingsWindow) releasePreviewRenderResources() {
+	if w.previewFont != 0 {
+		_, _, _ = procGdipDeleteFont.Call(w.previewFont)
+		w.previewFont = 0
+	}
+	if w.previewFmtNear != 0 {
+		_, _, _ = procGdipDeleteStringFormat.Call(w.previewFmtNear)
+		w.previewFmtNear = 0
+	}
+	for _, b := range []*uintptr{&w.previewUpBmp, &w.previewDownBmp} {
+		if *b != 0 {
+			_, _, _ = procGdipDisposeImage.Call(*b)
+			*b = 0
+		}
+	}
+	w.previewUpBuf, w.previewDownBuf = nil, nil
+	for _, br := range []*uintptr{&w.previewDownValBrush, &w.previewUpValBrush, &w.previewDownIndBrush, &w.previewUpIndBrush} {
+		if *br != 0 {
+			_, _, _ = procGdipDeleteBrush.Call(*br)
+			*br = 0
+		}
+	}
+	w.previewResValid = false
+	w.previewResKey = previewRenderKey{}
+}
+
+func (w *SettingsWindow) ensurePreviewRenderResources(key previewRenderKey) bool {
+	if w.previewResValid && w.previewResKey == key && w.previewFont != 0 && w.previewFmtNear != 0 {
+		return true
+	}
+	w.releasePreviewRenderResources()
+
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC != 0 {
+		defer procReleaseDC.Call(0, screenDC)
+	}
+	font, fErr := gpCreateFontPxStyled(screenDC, key.fontFace, key.fontPx, key.fontWeight, key.fontItalic)
+	if fErr != nil || font == 0 {
+		font, _ = gpCreateFontPxStyled(screenDC, "Segoe UI", key.fontPx, key.fontWeight, key.fontItalic)
+	}
+	if font == 0 {
+		return false
+	}
+	fmtNear, _ := gpCreateTypographicStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
+	if fmtNear == 0 {
+		_, _, _ = procGdipDeleteFont.Call(font)
+		return false
+	}
+
+	w.previewFont = font
+	w.previewFmtNear = fmtNear
+	w.previewDownValBrush, _ = gpCreateSolidBrush(key.downValARGB)
+	w.previewUpValBrush, _ = gpCreateSolidBrush(key.upValARGB)
+	w.previewDownIndBrush, _ = gpCreateSolidBrush(key.downARGB)
+	w.previewUpIndBrush, _ = gpCreateSolidBrush(key.upARGB)
+	if key.labelStyle == config.LabelArrows && key.iconSize > 0 {
+		upAsset, downAsset := PhosphorArrowAssetPaths(key.arrowStyle)
+		w.previewUpBmp, w.previewUpBuf, _ = RasterizeSVGToBitmap(upAsset, key.iconSize, key.iconSize, key.upARGB)
+		w.previewDownBmp, w.previewDownBuf, _ = RasterizeSVGToBitmap(downAsset, key.iconSize, key.iconSize, key.downARGB)
+	}
+	w.previewResKey = key
+	w.previewResValid = true
+	return true
 }
 
 func (w *SettingsWindow) currentPreviewSampleBps() (dlBps, ulBps float64) {
@@ -4187,6 +4278,7 @@ func (w *SettingsWindow) releaseFontAndIconResources() {
 			}
 		}
 	}
+	w.releasePreviewRenderResources()
 	w.labelArrowCache = nil
 	w.releaseSupportBMCBitmap()
 	w.thIconPx = 0

@@ -588,11 +588,6 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 		return
 	}
 
-	screenDC, _, _ := procGetDC.Call(0)
-	if screenDC != 0 {
-		defer procReleaseDC.Call(0, screenDC)
-	}
-
 	// Compute exact real taskbar metrics (cached per config/DPI) so Live Preview stays
 	// 1:1 with the real overlay and completely still across speed updates and animations.
 	m := w.resolvePreviewMetrics(dpi, cfg)
@@ -600,15 +595,41 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 		return
 	}
 
+	prevColors := ApplyWidgetAppearanceColorsEx(
+		ColorsForTheme(prevLight),
+		cfg.WidgetStyle,
+		cfg.WidgetColor,
+		cfg.DownloadColor,
+		cfg.UploadColor,
+		cfg.ColorTarget,
+		cfg.WidgetOpacity,
+		false,
+	)
+
 	fontFace, fontWeight := ResolveOverlayFontSpec(cfg.FontFamily, cfg.FontWeight)
-	prevFont, fErr := gpCreateFontPxStyled(screenDC, fontFace, m.fontPx, fontWeight, cfg.FontItalic)
-	if fErr != nil || prevFont == 0 {
-		prevFont, _ = gpCreateFontPxStyled(screenDC, "Segoe UI", m.fontPx, fontWeight, cfg.FontItalic)
-	}
-	if prevFont == 0 {
+	if !w.ensurePreviewRenderResources(previewRenderKey{
+		fontFace:    fontFace,
+		fontWeight:  fontWeight,
+		fontItalic:  cfg.FontItalic,
+		fontPx:      m.fontPx,
+		arrowStyle:  cfg.ArrowStyle,
+		iconSize:    m.iconSize,
+		labelStyle:  cfg.LabelStyle,
+		downValARGB: prevColors.DownValueARGB,
+		upValARGB:   prevColors.UpValueARGB,
+		downARGB:    prevColors.DownARGB,
+		upARGB:      prevColors.UpARGB,
+	}) {
 		return
 	}
-	defer procGdipDeleteFont.Call(prevFont)
+	prevFont := w.previewFont
+	fmtPrev := w.previewFmtNear
+	upBmp := w.previewUpBmp
+	downBmp := w.previewDownBmp
+	bPrevDownVal := w.previewDownValBrush
+	bPrevUpVal := w.previewUpValBrush
+	bPrevDownInd := w.previewDownIndBrush
+	bPrevUpInd := w.previewUpIndBrush
 
 	dlBps, ulBps := w.currentPreviewSampleBps()
 	dlRate := w.app.formatRate(dlBps)
@@ -630,28 +651,11 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 
 	arrowTrim := cachedArrowTrimMetrics(cfg.ArrowStyle, m.iconSize)
 
-	fmtPrev, _ := gpCreateTypographicStringFormat(gpStringAlignmentNear, gpStringAlignmentCenter)
-	if fmtPrev == 0 {
-		return
-	}
-	defer procGdipDeleteStringFormat.Call(fmtPrev)
-
 	wx := stageX + (stageW-m.width)/2
 	wy := stageY + (stageH-m.height)/2
 	if wy < stageY+2 {
 		wy = stageY + 2
 	}
-
-	prevColors := ApplyWidgetAppearanceColorsEx(
-		ColorsForTheme(prevLight),
-		cfg.WidgetStyle,
-		cfg.WidgetColor,
-		cfg.DownloadColor,
-		cfg.UploadColor,
-		cfg.ColorTarget,
-		cfg.WidgetOpacity,
-		false,
-	)
 
 	if cfg.WidgetStyle == config.StylePill {
 		if bPB, err := gpCreateSolidBrush(prevColors.HoverBorderARGB); err == nil {
@@ -663,28 +667,6 @@ func (w *SettingsWindow) drawCustomizePreviewCard(
 			_, _, _ = procGdipDeleteBrush.Call(bPF)
 		}
 	}
-
-	upAsset, downAsset := PhosphorArrowAssetPaths(cfg.ArrowStyle)
-	upBmp, _, _ := RasterizeSVGToBitmap(upAsset, m.iconSize, m.iconSize, prevColors.UpARGB)
-	if upBmp != 0 {
-		defer procGdipDisposeImage.Call(upBmp)
-	}
-	downBmp, _, _ := RasterizeSVGToBitmap(downAsset, m.iconSize, m.iconSize, prevColors.DownARGB)
-	if downBmp != 0 {
-		defer procGdipDisposeImage.Call(downBmp)
-	}
-
-	bPrevDownVal, _ := gpCreateSolidBrush(prevColors.DownValueARGB)
-	bPrevUpVal, _ := gpCreateSolidBrush(prevColors.UpValueARGB)
-	bPrevDownInd, _ := gpCreateSolidBrush(prevColors.DownARGB)
-	bPrevUpInd, _ := gpCreateSolidBrush(prevColors.UpARGB)
-	defer func() {
-		for _, br := range []uintptr{bPrevDownVal, bPrevUpVal, bPrevDownInd, bPrevUpInd} {
-			if br != 0 {
-				_, _, _ = procGdipDeleteBrush.Call(br)
-			}
-		}
-	}()
 
 	drawItem := func(ix, iy int32, isUpload bool, prevSpeed, speed network.FormattedSpeed, prevBps, nextBps float64) {
 		indBrush := bPrevDownInd

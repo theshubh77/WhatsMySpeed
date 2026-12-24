@@ -16,7 +16,6 @@ const (
 	wsCaption      = 0x00C00000
 	wsSysMenu      = 0x00080000
 	wsMinimizeBox  = 0x00020000
-	wsMaximize     = 0x01000000
 
 	csVRedraw    = 0x0001
 	csHRedraw    = 0x0002
@@ -61,7 +60,6 @@ const (
 	wmLButtonDblClk         = 0x0203
 	wmRButtonDown           = 0x0204
 	wmRButtonUp             = 0x0205
-	wmMButtonDown           = 0x0207
 	wmMouseWheel            = 0x020A
 	wmCaptureChanged        = 0x0215
 	wmPowerBroadcast        = 0x0218
@@ -165,7 +163,6 @@ const (
 	smCyScreen    = 1
 	smCxSmIcon    = 49
 	smCySmIcon    = 50
-	smCxMenuCheck = 71
 
 	ulwAlpha   = 0x00000002
 	acSrcOver  = 0x00
@@ -203,7 +200,6 @@ const (
 	objidWindow               = 0
 
 	gaParent = 1
-	gaRoot   = 2
 
 	nimAdd    = 0x00000000
 	nimModify = 0x00000001
@@ -213,33 +209,11 @@ const (
 	nifIcon    = 0x00000002
 	nifTip     = 0x00000004
 
-	miimState   = 0x00000001
-	miimID      = 0x00000002
-	miimSubMenu = 0x00000004
-	miimFType   = 0x00000100
-	miimString  = 0x00000040
-	miimData    = 0x00000020
-
-	mftString     = 0x00000000
-	mftOwnerDraw  = 0x00000100
-	mftSeparator  = 0x00000800
-	mftRadioCheck = 0x00000200
-
 	colorMenu          = 4
 	colorMenuText      = 7
 	colorHighlight     = 13
 	colorHighlightText = 14
 	colorGrayText      = 17
-
-	mfsChecked   = 0x00000008
-	mfsUnchecked = 0x00000000
-	mfsDefault   = 0x00001000
-
-	tpmLeftAlign   = 0x0000
-	tpmBottomAlign = 0x0020
-	tpmRightButton = 0x0002
-	tpmReturnCmd   = 0x0100
-	tpmNonotify    = 0x0080
 
 	dpiAwarenessPerMonitorAwareV2 = ^uintptr(3) // -4
 	dpiAwarenessPerMonitorAware   = ^uintptr(2) // -3
@@ -307,7 +281,6 @@ var (
 	procScreenToClient                = modUser32.NewProc("ScreenToClient")
 	procGetWindowLongW                = modUser32.NewProc("GetWindowLongW")
 	procSetWindowLongW                = modUser32.NewProc("SetWindowLongW")
-	procGetWindowLongPtrW             = modUser32.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtrW             = modUser32.NewProc("SetWindowLongPtrW")
 	procCallWindowProcW               = modUser32.NewProc("CallWindowProcW")
 	procWindowFromPoint               = modUser32.NewProc("WindowFromPoint")

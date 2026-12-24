@@ -4932,6 +4932,30 @@ func TestBranchEdgeCasesAndConsistencyMatrix(t *testing.T) {
 		}
 	}
 	sw.closeValueAnimPicker()
+
+	// 7. Verify Live Preview render resources cache stably across frames and release cleanly on hide.
+	sw.pageScroll[tabCustomize] = 0
+	sw.ensureDrawResources(96, false)
+	var r1 uintptr
+	if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&r1))); st == 0 && r1 != 0 {
+		sw.renderScene(r1, sw.clientW, sw.clientH, 96, false)
+		_, _, _ = procGdipDeleteGraphics.Call(r1)
+	}
+	if !sw.previewResValid || sw.previewFont == 0 || sw.previewUpBmp == 0 || sw.previewDownBmp == 0 {
+		t.Fatal("expected preview render resources cached after Customize render")
+	}
+	savedFont, savedUp, savedDown := sw.previewFont, sw.previewUpBmp, sw.previewDownBmp
+	if st, _, _ := procGdipGetImageGraphicsContext.Call(sw.gpBitmap, uintptr(unsafe.Pointer(&r1))); st == 0 && r1 != 0 {
+		sw.renderScene(r1, sw.clientW, sw.clientH, 96, false)
+		_, _, _ = procGdipDeleteGraphics.Call(r1)
+	}
+	if sw.previewFont != savedFont || sw.previewUpBmp != savedUp || sw.previewDownBmp != savedDown {
+		t.Fatal("expected preview font/bitmap handles reused across frames without reallocation")
+	}
+	sw.releaseFontAndIconResources()
+	if sw.previewResValid || sw.previewFont != 0 || sw.previewUpBmp != 0 || sw.previewDownBmp != 0 {
+		t.Fatal("expected releaseFontAndIconResources to free all cached preview handles")
+	}
 }
 
 func TestSupportPromptModalBehaviorAndPreviews(t *testing.T) {
