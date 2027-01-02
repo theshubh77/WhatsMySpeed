@@ -760,17 +760,27 @@ func measureDownload(ctx context.Context, opts Options, onUpdate func(frac, mbps
 	)
 }
 
-var uploadPatternChunk [64 * 1024]byte
+const uploadPatternChunkSize = 64 * 1024
 
-func init() {
-	// Deterministic incompressible pattern so proxies/WAN/VPN compression cannot inflate speeds.
-	state := uint32(0x6d2b79f5)
-	for i := range uploadPatternChunk {
-		state ^= state << 13
-		state ^= state >> 17
-		state ^= state << 5
-		uploadPatternChunk[i] = byte(state >> 24)
-	}
+var (
+	uploadPatternOnce  sync.Once
+	uploadPatternChunk []byte
+)
+
+func getUploadPatternChunk() []byte {
+	uploadPatternOnce.Do(func() {
+		buf := make([]byte, uploadPatternChunkSize)
+		// Deterministic incompressible pattern so proxies/WAN/VPN compression cannot inflate speeds.
+		state := uint32(0x6d2b79f5)
+		for i := range buf {
+			state ^= state << 13
+			state ^= state >> 17
+			state ^= state << 5
+			buf[i] = byte(state >> 24)
+		}
+		uploadPatternChunk = buf
+	})
+	return uploadPatternChunk
 }
 
 var errUploadAborted = errors.New("upload body aborted")
@@ -798,10 +808,11 @@ func (r *uploadPayloadReader) Read(p []byte) (int, error) {
 	if int64(n) > r.remaining {
 		n = int(r.remaining)
 	}
+	pattern := getUploadPatternChunk()
 	written := 0
 	for written < n {
-		chunk := copy(p[written:n], uploadPatternChunk[r.offset:])
-		r.offset = (r.offset + chunk) % len(uploadPatternChunk)
+		chunk := copy(p[written:n], pattern[r.offset:])
+		r.offset = (r.offset + chunk) % len(pattern)
 		written += chunk
 	}
 	r.remaining -= int64(n)

@@ -137,6 +137,7 @@ type App struct {
 	displayPowerNotify          uintptr
 	wtsRegistered               bool
 	taskbarHWND                 uintptr
+	needsUIATray                bool
 	lastTaskbarRect             rect
 	lastMonitorRect             rect
 	forcePopupFallbackForParent uintptr
@@ -279,15 +280,10 @@ func (a *App) Run() error {
 	defer a.settings.Destroy()
 
 	a.startupSettleUntil = time.Now().Add(20 * time.Second)
-	globalTrayProbe.Start(func() {
-		host := a.hostHWNDAtomic.Load()
-		if host != 0 && a.syncPending.CompareAndSwap(false, true) {
-			_, _, _ = procPostMessageW.Call(host, wmSyncOverlay, 0, 0)
-		}
-	})
 	defer globalTrayProbe.Stop()
 
 	a.refreshEnvironment(true)
+	a.triggerUIATrayProbe(0)
 
 	// Take initial baseline reading immediately.
 	if s, err := a.monitor.Sample(); err == nil {
@@ -302,6 +298,7 @@ func (a *App) Run() error {
 		a.OpenSettingsWindow(false)
 	} else {
 		debug.FreeOSMemory()
+		trimProcessWorkingSet()
 	}
 
 	a.ensureWinEventHooks(a.taskbarHWND)
@@ -516,9 +513,7 @@ func (a *App) recoverOverlayAndTaskbar(forceTrayReadd bool, settleDur time.Durat
 	}
 	a.recreateOverlayWindow()
 	a.refreshEnvironment(forceTrayReadd)
-	if a.taskbarHWND != 0 && !a.lastTaskbarRect.Empty() {
-		globalTrayProbe.Trigger(a.taskbarHWND, a.lastTaskbarRect, a.currentDPI, 0)
-	}
+	a.triggerUIATrayProbe(0)
 	a.renderAndPosition()
 	if armDelayed && a.hostHWND != 0 {
 		_, _, _ = procSetTimer.Call(a.hostHWND, timerWakeRecoverID, wakeRecoverDelayMs, 0)
@@ -600,9 +595,7 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 
 	case wmSyncOverlay:
 		a.syncPending.Store(false)
-		if a.taskbarHWND != 0 && !a.lastTaskbarRect.Empty() {
-			globalTrayProbe.Trigger(a.taskbarHWND, a.lastTaskbarRect, a.currentDPI, 150*time.Millisecond)
-		}
+		a.triggerUIATrayProbe(150 * time.Millisecond)
 		a.syncPositionAndZOrder()
 		a.syncTooltipOnTick()
 		_, _, _ = procSetTimer.Call(a.hostHWND, timerReassertID, reassertDelayMs, 0)
@@ -807,9 +800,7 @@ func (a *App) handleMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 			a.recoverOverlayAndTaskbar(false, 15*time.Second, true)
 		} else {
 			a.refreshEnvironment(false)
-			if a.taskbarHWND != 0 && !a.lastTaskbarRect.Empty() {
-				globalTrayProbe.Trigger(a.taskbarHWND, a.lastTaskbarRect, a.currentDPI, 0)
-			}
+			a.triggerUIATrayProbe(0)
 			a.renderAndPosition()
 		}
 		a.syncTooltipOnTick()
@@ -1155,7 +1146,7 @@ func (a *App) onSampleTick() {
 	}
 
 	prevAppLight := a.isAppLightTheme
-	tbInfo := a.refreshEnvironment(false)
+	tbInfo, rebuilt := a.refreshEnvironment(false)
 	nextUpBps := a.currentSample.UploadBytesPerSec
 	nextDownBps := a.currentSample.DownloadBytesPerSec
 	nextUp := a.formatRate(nextUpBps)
@@ -1168,15 +1159,14 @@ func (a *App) onSampleTick() {
 	}
 	a.beginValueFadeIfChanged(hadPrev, prevUp, prevDown, nextUp, nextDown, prevUpBps, prevDownBps, nextUpBps, nextDownBps, allowAnim, time.Now())
 
-	if a.taskbarHWND != 0 && !a.lastTaskbarRect.Empty() {
-		minAge := 2 * time.Second
-		if time.Now().Before(a.startupSettleUntil) {
-			minAge = 500 * time.Millisecond
-		}
-		globalTrayProbe.Trigger(a.taskbarHWND, a.lastTaskbarRect, a.currentDPI, minAge)
+	minAge := 2 * time.Second
+	if time.Now().Before(a.startupSettleUntil) {
+		minAge = 500 * time.Millisecond
 	}
+	a.triggerUIATrayProbe(minAge)
 	a.updateTrayTooltip()
-	a.positionOverlayWithInfo(true, tbInfo)
+	needsRepaint := !hadPrev || rebuilt || a.valueFadeActive || prevUp != nextUp || prevDown != nextDown
+	a.positionOverlayWithInfo(needsRepaint, tbInfo)
 	a.syncTooltipOnTick()
 
 	if a.settings != nil {
@@ -1249,7 +1239,23 @@ func (a *App) resolvedOverlayColors() ThemeColors {
 	)
 }
 
-func (a *App) refreshEnvironment(forceTrayReadd bool) TaskbarInfo {
+// triggerUIATrayProbe lazily initializes and schedules the background UIAutomation tray probe
+// only when the active taskbar hosts a Windows 11 XAML island or Win32 tray detection fell back.
+// Classic Win32 taskbars (Windows 10, StartAllBack) skip loading UIAutomationCore.dll and COM.
+func (a *App) triggerUIATrayProbe(minAge time.Duration) {
+	if !a.needsUIATray || a.cfg.DisplayMode == config.ModeHide || a.taskbarHWND == 0 || a.lastTaskbarRect.Empty() {
+		return
+	}
+	globalTrayProbe.Start(func() {
+		host := a.hostHWNDAtomic.Load()
+		if host != 0 && a.syncPending.CompareAndSwap(false, true) {
+			_, _, _ = procPostMessageW.Call(host, wmSyncOverlay, 0, 0)
+		}
+	})
+	globalTrayProbe.Trigger(a.taskbarHWND, a.lastTaskbarRect, a.currentDPI, minAge)
+}
+
+func (a *App) refreshEnvironment(forceTrayReadd bool) (TaskbarInfo, bool) {
 	info := QueryTaskbarInfoWithExclusion(a.hwnd)
 	dpi := info.DPI
 	if dpi == 0 {
@@ -1269,6 +1275,10 @@ func (a *App) refreshEnvironment(forceTrayReadd bool) TaskbarInfo {
 	}
 	if info.TaskbarHWND != 0 {
 		a.taskbarHWND = info.TaskbarHWND
+	}
+	a.needsUIATray = info.NeedsUIATray
+	if !a.needsUIATray || a.cfg.DisplayMode == config.ModeHide {
+		globalTrayProbe.Stop()
 	}
 
 	needRebuild := a.gpFont == 0 ||
@@ -1295,7 +1305,7 @@ func (a *App) refreshEnvironment(forceTrayReadd bool) TaskbarInfo {
 			_ = a.tray.SyncIcon(dpi, colors, forceTrayReadd)
 		}
 	}
-	return info
+	return info, needRebuild
 }
 
 func (a *App) rebuildDrawingResources(dpi uint32, isLight bool, taskbarWidth, taskbarHeight int32) {
@@ -2185,6 +2195,12 @@ func (a *App) positionOverlayWithInfo(repaint bool, info TaskbarInfo) {
 
 	a.ensureWinEventHooks(info.TaskbarHWND)
 	a.taskbarHWND = info.TaskbarHWND
+	if info.Valid {
+		a.needsUIATray = info.NeedsUIATray
+		if !a.needsUIATray {
+			globalTrayProbe.Stop()
+		}
+	}
 	if info.Valid && !info.TaskbarRect.Empty() {
 		if !a.lastMonitorRect.Empty() && !info.MonitorRect.Empty() && a.lastMonitorRect != info.MonitorRect {
 			// Primary taskbar moved to a different monitor or resolution (e.g., monitor power-cycle or KVM switch).
@@ -3528,6 +3544,11 @@ func (a *App) applyConfig(next config.Config, save bool) {
 		} else {
 			_ = a.tray.SyncIcon(a.currentDPI, colors, false)
 		}
+	}
+	if a.cfg.DisplayMode == config.ModeHide {
+		globalTrayProbe.Stop()
+	} else if wasHidden {
+		a.triggerUIATrayProbe(0)
 	}
 	a.updateTrayTooltip()
 	a.renderAndPosition()

@@ -258,6 +258,8 @@ var (
 	modShcore   = windows.NewLazySystemDLL("shcore.dll")
 
 	procGetModuleHandleW              = modKernel32.NewProc("GetModuleHandleW")
+	procGetCurrentProcess             = modKernel32.NewProc("GetCurrentProcess")
+	procSetProcessWorkingSetSize      = modKernel32.NewProc("SetProcessWorkingSetSize")
 	procSetLastError                  = modKernel32.NewProc("SetLastError")
 	procRtlMoveMemory                 = modKernel32.NewProc("RtlMoveMemory")
 	procRegisterApplicationRestart    = modKernel32.NewProc("RegisterApplicationRestart")
@@ -1204,4 +1206,18 @@ func isShellOrFlyoutWindow(className, exeName string) bool {
 		return true
 	}
 	return false
+}
+
+// trimProcessWorkingSet asks Windows to move cold, unreferenced startup or closed-window
+// pages out of the active working set without altering active allocations.
+func trimProcessWorkingSet() {
+	if procGetCurrentProcess.Find() != nil || procSetProcessWorkingSetSize.Find() != nil {
+		return
+	}
+	hProc, _, _ := procGetCurrentProcess.Call()
+	if hProc == 0 {
+		return
+	}
+	const trimAll = ^uintptr(0)
+	_, _, _ = procSetProcessWorkingSetSize.Call(hProc, trimAll, trimAll)
 }

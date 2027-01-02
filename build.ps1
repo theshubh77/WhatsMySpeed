@@ -10,6 +10,11 @@ $ErrorActionPreference = "Stop"
 $env:CGO_ENABLED = "0"
 $env:GOOS = "windows"
 $env:GOARCH = "amd64"
+# Avoid Go 1.26+/1.27's 32 MiB static FIPS 140-3 DRBG jitter BSS buffer (golang/go#84078),
+# which Windows commits as private memory on load and faults into working set during AV scans.
+if (-not $env:GOFIPS140) {
+    $env:GOFIPS140 = "v1.0.0"
+}
 
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
     $defaultGoBin = "C:\Program Files\Go\bin"

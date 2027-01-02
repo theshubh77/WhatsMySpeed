@@ -6027,3 +6027,60 @@ func TestMenuPositionClampingAndDisabledSubmenuAndConfirmGuard(t *testing.T) {
 		t.Fatalf("expected mismatched mouse release to ignore actConfirmYes, pendingConfirm=%v", sw.pendingConfirm)
 	}
 }
+
+func TestLazyUIATrayProbeAndWorkingSetTrim(t *testing.T) {
+	for _, cls := range []string{
+		"Windows.UI.Composition.DesktopWindowContentBridge",
+		"Windows.UI.Input.InputSite.WindowClass",
+		"DesktopWindowXamlSource",
+	} {
+		if !isXAMLTaskbarIslandClass(cls) {
+			t.Fatalf("expected %q to be recognized as XAML taskbar island", cls)
+		}
+	}
+	for _, cls := range []string{
+		"TrayNotifyWnd",
+		"TrayClockWClass",
+		"SIBTrayButton",
+		"ReBarWindow32",
+		"ToolbarWindow32",
+		"Start",
+	} {
+		if isXAMLTaskbarIslandClass(cls) {
+			t.Fatalf("expected classic class %q not to trigger UIA", cls)
+		}
+	}
+
+	globalTrayProbe.Stop()
+	defer globalTrayProbe.Stop()
+
+	cfg := config.Default()
+	app := NewApp(cfg, filepath.Join(t.TempDir(), "config.json"), network.NewMonitor(), false)
+	app.taskbarHWND = 0x1234
+	app.lastTaskbarRect = rect{Left: 0, Top: 1040, Right: 1920, Bottom: 1080}
+	app.currentDPI = 96
+
+	// Classic taskbar (needsUIATray=false) must not start COM/UIA probe.
+	app.needsUIATray = false
+	app.triggerUIATrayProbe(0)
+	globalTrayProbe.mu.Lock()
+	startedClassic := globalTrayProbe.started
+	globalTrayProbe.mu.Unlock()
+	if startedClassic {
+		t.Fatal("expected triggerUIATrayProbe not to start UIA on classic taskbar")
+	}
+
+	// Hidden display mode must not start UIA even if taskbar is XAML.
+	app.needsUIATray = true
+	app.cfg.DisplayMode = config.ModeHide
+	app.triggerUIATrayProbe(0)
+	globalTrayProbe.mu.Lock()
+	startedHidden := globalTrayProbe.started
+	globalTrayProbe.mu.Unlock()
+	if startedHidden {
+		t.Fatal("expected triggerUIATrayProbe not to start UIA while ModeHide is active")
+	}
+
+	// Smoke-test working-set trim helper.
+	trimProcessWorkingSet()
+}

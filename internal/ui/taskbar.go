@@ -20,6 +20,7 @@ type TaskbarInfo struct {
 	AutoHide           bool
 	TaskbarHidden      bool
 	FullscreenBlocking bool
+	NeedsUIATray       bool
 }
 
 func findWindow(className string) uintptr {
@@ -371,10 +372,22 @@ func isStartSideChromeObstacle(parentCls, cls string, r, tb rect, dpi uint32, is
 	return r.Bottom <= tb.Top+buttonEdgeLimit
 }
 
-func collectWin32TrayRect(shellTray, ignoreHWND uintptr, tb rect, dpi uint32, isRTL bool) (rect, bool, []rect) {
+func isXAMLTaskbarIslandClass(cls string) bool {
+	switch cls {
+	case "Windows.UI.Composition.DesktopWindowContentBridge",
+		"Windows.UI.Input.InputSite.WindowClass",
+		"DesktopWindowXamlSource":
+		return true
+	default:
+		return false
+	}
+}
+
+func collectWin32TrayRect(shellTray, ignoreHWND uintptr, tb rect, dpi uint32, isRTL bool) (rect, bool, []rect, bool) {
 	var out rect
 	var ok bool
 	var widgets []rect
+	var hasXAMLTray bool
 	selfPID := windows.GetCurrentProcessId()
 	tbPID := getWindowProcessID(shellTray)
 
@@ -397,6 +410,9 @@ func collectWin32TrayRect(shellTray, ignoreHWND uintptr, tb rect, dpi uint32, is
 				continue
 			}
 			cls := getWindowClassName(child)
+			if isXAMLTaskbarIslandClass(cls) {
+				hasXAMLTray = true
+			}
 			matchedDeskBand := false
 			r, rOK := getWindowRect(child)
 			if rOK {
@@ -421,10 +437,10 @@ func collectWin32TrayRect(shellTray, ignoreHWND uintptr, tb rect, dpi uint32, is
 	if !ok {
 		trayNotify := findWindowEx(shellTray, 0, "TrayNotifyWnd")
 		if r, rOK := getWindowRect(trayNotify); rOK && !r.Empty() {
-			return r, true, widgets
+			return r, true, widgets, hasXAMLTray
 		}
 	}
-	return out, ok, widgets
+	return out, ok, widgets, hasXAMLTray
 }
 
 // collectTopLevelTaskbarWidgets scans visible top-level third-party windows docked directly inside
@@ -521,11 +537,16 @@ func QueryTaskbarInfoWithExclusion(ignoreHWND uintptr) TaskbarInfo {
 	}
 
 	isRTL := (getWindowExStyle(shellTray) & wsExLayoutRTL) != 0
-	win32TrayRect, win32OK, childWidgets := collectWin32TrayRect(shellTray, ignoreHWND, tbRect, dpi, isRTL)
+	win32TrayRect, win32OK, childWidgets, hasXAMLTray := collectWin32TrayRect(shellTray, ignoreHWND, tbRect, dpi, isRTL)
 	topWidgets := collectTopLevelTaskbarWidgets(shellTray, ignoreHWND, tbRect, dpi)
 	thirdPartyWidgets := append(childWidgets, topWidgets...)
 
-	uiaTrayRect, uiaOK := globalTrayProbe.Snapshot(shellTray, tbRect)
+	needsUIATray := hasXAMLTray || !win32OK
+	var uiaTrayRect rect
+	var uiaOK bool
+	if needsUIATray {
+		uiaTrayRect, uiaOK = globalTrayProbe.Snapshot(shellTray, tbRect)
+	}
 	trayRect, _ := unionRect(win32TrayRect, win32OK, uiaTrayRect, uiaOK)
 
 	if autoHide && !monRect.Empty() {
@@ -555,6 +576,7 @@ func QueryTaskbarInfoWithExclusion(ignoreHWND uintptr) TaskbarInfo {
 		AutoHide:           autoHide,
 		TaskbarHidden:      hidden,
 		FullscreenBlocking: fullscreen,
+		NeedsUIATray:       needsUIATray,
 	}
 }
 

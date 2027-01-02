@@ -662,3 +662,27 @@ func TestMeasureDownloadStopsOnEmpty200(t *testing.T) {
 		t.Fatalf("expected capped 3 empty retries, got %d hits", hits.Load())
 	}
 }
+
+func TestGetUploadPatternChunkLazyAndDeterministic(t *testing.T) {
+	first := getUploadPatternChunk()
+	if len(first) != uploadPatternChunkSize {
+		t.Fatalf("len(getUploadPatternChunk()) = %d, want %d", len(first), uploadPatternChunkSize)
+	}
+	var seen [256]bool
+	for _, b := range first {
+		seen[b] = true
+	}
+	distinct := 0
+	for _, ok := range seen {
+		if ok {
+			distinct++
+		}
+	}
+	if distinct < 200 {
+		t.Fatalf("expected high-entropy incompressible upload pattern, got only %d distinct byte values", distinct)
+	}
+	second := getUploadPatternChunk()
+	if len(second) != len(first) || &second[0] != &first[0] {
+		t.Fatal("expected subsequent calls to reuse the same lazily initialized slice")
+	}
+}

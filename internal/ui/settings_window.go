@@ -1699,6 +1699,7 @@ func (w *SettingsWindow) handleMessage(message uint32, wParam, lParam uintptr) u
 		w.controls = nil
 		w.releaseDrawResources()
 		debug.FreeOSMemory()
+		trimProcessWorkingSet()
 		return 0
 	}
 
